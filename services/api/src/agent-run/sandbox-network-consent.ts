@@ -26,7 +26,8 @@ import { runLog } from "../logging.js";
 export type SandboxNetworkTicketFailureCode =
   | "SANDBOX_NETWORK_AUTHORIZATION_UNKNOWN"
   | "SANDBOX_NETWORK_AUTHORIZATION_FOREIGN"
-  | "SANDBOX_NETWORK_GRANT_REVOKED";
+  | "SANDBOX_NETWORK_GRANT_REVOKED"
+  | "SANDBOX_NETWORK_IDENTITY_CHANGED";
 
 export class SandboxNetworkTicketError extends Error {
   constructor(readonly code: SandboxNetworkTicketFailureCode, message: string) {
@@ -38,6 +39,9 @@ export class SandboxNetworkTicketError extends Error {
 const RETRY = "No code was executed by this decision. For a previous execution, reconcile files and remote side effects first. Then explicitly issue a safe NEW run_shell call with network_authorization_id. Never replay a running or unknown execution. Report required retrieval as blocked until it succeeds; do not silently substitute web_search success.";
 
 export interface SandboxNetworkCommandScope {
+  /** Binding-local execution identity. Never sent to the model or persisted. */
+  identity?: string;
+  githubCredentials?: "settings";
   code: string;
   /** Workspace-relative cwd the blocked execution ran in; empty means the workspace root. */
   cwd: string;
@@ -136,7 +140,8 @@ export function createSandboxNetworkConsent(options: {
         });
       }
     }
-    return { state: "allowed", hosts, authorizationId: authorization.id, instruction: RETRY };
+    return { state: "allowed", hosts, authorizationId: authorization.id, instruction: RETRY + (scope?.githubCredentials === "settings"
+      ? ' Keep github_credentials="settings" on this retry.' : "") };
   };
   return {
     request,
@@ -164,7 +169,7 @@ export function createSandboxNetworkConsent(options: {
       return ticket.scope.code === scope.code && ticket.scope.cwd === scope.cwd
         ? { source: ticket.shellApprovalSource } : undefined;
     },
-    async consume(id: string | undefined, runnerId: string, signal?: AbortSignal): Promise<PermissionEpoch> {
+    async consume(id: string | undefined, runnerId: string, signal?: AbortSignal, identity?: string): Promise<PermissionEpoch> {
       const epoch = options.permission.getEpoch();
       if (!id) return epoch;
       await active(runnerId, signal);
@@ -175,6 +180,12 @@ export function createSandboxNetworkConsent(options: {
         "Unknown, consumed or foreign sandbox network authorization");
       if (ticket.grantId && options.store.getPermissionGrant(ticket.grantId)?.state !== "active") {
         throw new SandboxNetworkTicketError("SANDBOX_NETWORK_GRANT_REVOKED", "Sandbox network grant was revoked");
+      }
+      if (ticket.scope?.identity !== undefined && ticket.scope.identity !== identity) {
+        throw new SandboxNetworkTicketError("SANDBOX_NETWORK_IDENTITY_CHANGED",
+          "The Runner, environment or GitHub credential changed. No command ran. Restore the original selection"
+          + (ticket.scope.githubCredentials ? ' with github_credentials="settings"' : "")
+          + " or obtain fresh approval for the new identity.");
       }
       tickets.delete(id); // Consume before dispatch, including uncertain transport outcomes.
       const base = epochSandboxNetworkAccess(epoch);

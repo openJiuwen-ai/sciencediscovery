@@ -4519,11 +4519,26 @@ export class SessionStore {
 
   private static readonly GITHUB_SANDBOX_SECRET_CONTEXT = "github:sandbox-readonly";
 
+  // Cache only the verdict for this encrypted row. Replacement invalidates it
+  // even when two updates have the same timestamp.
+  private githubTokenCheck?: { encrypted: string; readable: boolean };
+
   getGithubAccessSettings(): GithubAccessSettings {
     if (!this.database) throw new Error("Catalog database is not initialized");
-    const row = this.database.prepare("SELECT updated_at FROM github_sandbox_secret WHERE id = 1")
-      .get() as { updated_at: string } | undefined;
-    return row ? { tokenConfigured: true, updatedAt: row.updated_at } : { tokenConfigured: false };
+    const row = this.database.prepare("SELECT updated_at, encrypted_token FROM github_sandbox_secret WHERE id = 1")
+      .get() as { updated_at: string; encrypted_token: string } | undefined;
+    if (!row) return { tokenConfigured: false };
+    const check = this.githubTokenCheck;
+    return { tokenConfigured: true, updatedAt: row.updated_at,
+      ...(check?.encrypted === row.encrypted_token && !check.readable ? { tokenUnreadable: true } : {}) };
+  }
+
+  /** Prime the same secret-free status for desktop settings and run prompts. */
+  async inspectGithubAccess(): Promise<GithubAccessSettings> {
+    const settings = this.getGithubAccessSettings();
+    if (!settings.tokenConfigured) return settings;
+    await this.getGithubSandboxToken();
+    return this.getGithubAccessSettings();
   }
 
   /**
@@ -4575,10 +4590,13 @@ export class SessionStore {
     if (!row) return undefined;
     // Resolve the master key only when a stored token actually exists, so a
     // data dir with no GitHub token keeps the [W34-①] lazy key behaviour.
-    await this.ensureSecretKey();
     try {
-      return decryptSecretValue(this.secretKey!, SessionStore.GITHUB_SANDBOX_SECRET_CONTEXT, row.encrypted_token);
+      await this.ensureSecretKey();
+      const token = decryptSecretValue(this.secretKey!, SessionStore.GITHUB_SANDBOX_SECRET_CONTEXT, row.encrypted_token);
+      this.githubTokenCheck = { encrypted: row.encrypted_token, readable: Boolean(token.trim()) };
+      return token;
     } catch (error) {
+      this.githubTokenCheck = { encrypted: row.encrypted_token, readable: false };
       apiLog.warn("github_sandbox_token_unreadable", { errorMessage: error instanceof Error ? error.message : String(error) });
       return undefined;
     }
@@ -9228,10 +9246,7 @@ export class SessionStore {
       await this.appendPermissionAuthorizations([authorization]);
       return { allowed: true, authorization: structuredClone(authorization) };
     }
-    // A direct-host consent names the command's class, so a grant for
-    // `gh issue` answers a different `gh issue …` line without a second card —
-    // but only on the same Runner, target, account, workspace and cwd the grant was
-    // made for, which the class key carries.
+    // Host grants use the same operation and execution scope at issue and lookup.
     const directClass = context.description?.kind === "direct-host"
       ? directCommandClass(context.description.command, context.description)
       : undefined;

@@ -79,7 +79,7 @@ test("direct recovery tools describe reachable remote scope and forward consent 
   assert.deepEqual(calls[1], [{ authorizationId: approved.authorizationId, command: approved.command, cwd: approved.cwd, target: approved.target, account: approved.account }, controller.signal, "new-call"]);
 });
 
-test("external workspace Projects omit direct host execution tools while keeping sandbox and execution management", async () => {
+test("external workspace Projects expose direct host execution tools while keeping sandbox and execution management", async () => {
   let directCalls = 0;
   const terminal = { id: "job", state: "completed", provenance: "committed" } as import("@sciencediscovery/schema").AgentShellExecution;
   const tools = createWorkspaceTools(process.cwd(), {
@@ -95,8 +95,8 @@ test("external workspace Projects omit direct host execution tools while keeping
       logs: async () => ({ chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }), cancel: async () => terminal,
     },
   });
-  assert.equal(tools.some((tool) => tool.name === "request_direct_execution"), false);
-  assert.equal(tools.some((tool) => tool.name === "run_direct_shell"), false);
+  assert.equal(tools.some((tool) => tool.name === "request_direct_execution"), true);
+  assert.equal(tools.some((tool) => tool.name === "run_direct_shell"), true);
   assert.ok(tools.some((tool) => tool.name === "run_shell"));
   assert.ok(tools.some((tool) => tool.name === "execution_status"));
   assert.ok(tools.some((tool) => tool.name === "execution_cancel"));
@@ -4346,4 +4346,84 @@ test("analysis handoffs provide exact implementation arguments and keep full eva
   }
   assert.match(full.next_step, /repair the existing implementation package/);
   assert.deepEqual(full.implementation_sources, [{ subagentId: "implementation", paths: ["results.csv"], snapshotFromTaskId: "evaluation-task" }]);
+});
+
+test("gh status reports terminal credential failures without suggesting replays or overriding network results", async () => {
+  let state: "completed" | "unknown" = "completed";
+  let stderr = "GraphQL: Resource not accessible by personal access token (repository)";
+  let githubCredentialSource: "host" | "settings" = "settings";
+  let networkPolicy: "host" | "none" = "none";
+  let denied: string[] = [];
+  const current = () => ({ id: "job", state, runnerId: "local", result: {
+    exitCode: 1, stderr, githubCredentialSource, networkPolicy, networkDeniedHosts: denied,
+  } }) as import("@sciencediscovery/schema").AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unexpected"); },
+    executeShell: async () => { throw new Error("unexpected"); },
+    directExecution: {
+      request: async () => { throw new Error("unexpected consent"); },
+      start: async () => { throw new Error("unexpected replay"); },
+    },
+    shellExecutions: {
+      start: async () => { throw new Error("unexpected dispatch"); },
+      wait: async () => current(), get: async () => current(), list: () => [current()],
+      logs: async () => ({ chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }), cancel: async () => current(),
+    },
+  });
+  const tool = tools.find(item => item.name === "execution_status");
+  assert.ok(tool);
+  const status = async () => JSON.stringify((await tool.execute("status", { execution_id: "job" })).details);
+  assert.match(await status(), /GITHUB_TOKEN_PERMISSION_DENIED.*Verify any write.*request_direct_execution.*run_direct_shell/);
+  stderr = "HTTP 403: API rate limit exceeded";
+  assert.match(await status(), /GITHUB_RATE_LIMITED/);
+  stderr = "HTTP 401: Bad credentials";
+  assert.match(await status(), /GITHUB_CREDENTIAL_INVALID/);
+  networkPolicy = "host";
+  assert.match(await status(), /Check GitHub access in Settings.*Omit github_credentials/);
+  githubCredentialSource = "host";
+  assert.doesNotMatch(await status(), /request_direct_execution|run_direct_shell/);
+  stderr = "You are not logged into any GitHub hosts.";
+  assert.match(await status(), /GITHUB_AUTH_REQUIRED.*gh auth status/);
+  denied = ["api.github.com"];
+  assert.doesNotMatch(await status(), /GITHUB_/);
+  denied = [];
+  state = "unknown";
+  assert.doesNotMatch(await status(), /GITHUB_/);
+  assert.match(await status(), /Do not create a replacement/);
+});
+
+test("direct submission waits once for the approved execution and never replays on observation failure", async () => {
+  let submissions = 0;
+  let waits = 0;
+  const execution = {
+    accepted: true, agentId: "agent", id: "approved", provenance: "committed", queuedAt: "2026-10-30T09:20:40.000Z",
+    result: { exitCode: 0, stdout: "PR 42", stderr: "", networkPolicy: "host" },
+    runnerId: "local", sessionId: "session", state: "completed", turnId: "turn", workspaceId: "workspace",
+  } as import("@sciencediscovery/schema").AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    directExecution: {
+      request: async () => { throw new Error("consent already supplied"); },
+      start: async () => { submissions++; return { id: execution.id, state: "queued" }; },
+    },
+    shellExecutions: {
+      start: async () => { throw new Error("unexpected ordinary shell"); },
+      wait: async (id, ms) => {
+        assert.equal(id, execution.id);
+        assert.ok(ms > 0);
+        if (++waits === 2) throw new Error("offline");
+        return execution;
+      },
+      get: async () => execution, list: () => [], logs: async () => { throw new Error("unused"); }, cancel: async () => execution,
+    },
+  });
+  const tool = tools.find(item => item.name === "run_direct_shell");
+  assert.ok(tool);
+  const scope = { command: "gh pr list", cwd: ".", target: "instance", account: "user" };
+  const done = await tool.execute("first", { ...scope, authorization_id: "one" });
+  assert.match(JSON.stringify(done.content), /PR 42/);
+  const pending = await tool.execute("second", { ...scope, authorization_id: "two" });
+  assert.match(JSON.stringify(pending.details), /approved.*execution_status.*Do not resubmit/);
+  assert.equal(submissions, 2);
+  assert.equal(waits, 2);
 });

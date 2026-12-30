@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
@@ -26,7 +26,7 @@ import { SYSTEM_SHELL_ENVIRONMENT_REVISION_ID, type PermissionEpoch, type Runner
 import { createCanonicalFolder } from "../../../test/support/external-workspace.fixture.js";
 import { EgressGatewayRegistry } from "./egress-gateway.js";
 import type { EnvironmentRuntime, EnvironmentStore } from "./environment-store.js";
-import { assertExternalWorkspaceGrant, effectiveWorkspaceQuota, EXTERNAL_WORKSPACE_QUOTA_BYTES, executePython, executeShell } from "./executor.js";
+import { assertExternalWorkspaceGrant, effectiveWorkspaceQuota, EXTERNAL_WORKSPACE_QUOTA_BYTES, executePython, executeShell, usesHostNetwork } from "./executor.js";
 import { condaActivationPaths } from "./platform/index.js";
 import { RunnerReadiness, hostShellCapability } from "./readiness.js";
 import { loadRunnerConfig, startRunnerServer } from "./server.js";
@@ -328,6 +328,15 @@ test("none-provider run_shell reports an unset Bash variable with its name", asy
   assert.match(result.stderr, /MISSING_VAR: unbound variable/u);
 });
 
+test("an explicitly enabled host HOME is available to the ordinary shell", async context => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const result = await executeShell({ ...noneConfig(dataDir), hostHome: true }, {
+    agentId: "main", code: 'printf "%s" "$HOME"', executionId: "github-host-home", permissionEpoch: epoch(), workspaceRoot,
+  }, undefined, undefined, gatewaysFor(context, dataDir));
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.stdout, userInfo().homedir);
+});
+
 test("none-provider readiness reports the host shell it will actually run", async () => {
   const capability = await new RunnerReadiness("none", "unused", hostShellCapability).get();
   assert.equal(capability.ready, true);
@@ -361,6 +370,13 @@ test("a none-provider Runner advertises the host Shell it will run", async (cont
     headers: { authorization: "Bearer test-token" },
   }).then(response => response.json()) as RunnerExecutionCapability;
   assert.equal(capability.sandbox, "none");
+  assert.equal(capability.shellHome, "isolated");
+  assert.equal(capability.hostNetwork, false);
+  const health = await fetch(`${origin}/health`, {
+    headers: { authorization: "Bearer test-token" },
+  }).then(response => response.json()) as { execution: RunnerExecutionCapability };
+  assert.equal(health.execution.shellHome, capability.shellHome);
+  assert.equal(health.execution.hostNetwork, capability.hostNetwork);
   // Before this probe the none provider reported no Shell field at all on
   // POSIX, so `check_runner` could not tell whether Shell routes worked.
   assert.equal(capability.shell?.name, "bash");
@@ -378,4 +394,91 @@ test("the Runner re-validates a granted external root instead of trusting the re
   // The grant is a finite backstop, not an unlimited quota.
   assert.equal(effectiveWorkspaceQuota(1024, { workspaceExternalRoot: external }), EXTERNAL_WORKSPACE_QUOTA_BYTES);
   assert.equal(effectiveWorkspaceQuota(1024, {}), 1024);
+});
+
+test("executeHostShell isolates HOME by default and uses the OS HOME when hostHome is enabled (#3160)", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const gateways = gatewaysFor(context, dataDir);
+  const request = (executionId: string) => ({
+    agentId: "main",
+    code: "printf 'HOME=%s\\n' \"$HOME\"",
+    executionId,
+    permissionEpoch: epoch(),
+    workspaceRoot,
+  });
+
+  const previous = process.env.GH_CONFIG_DIR;
+  process.env.GH_CONFIG_DIR = resolve(dataDir, "custom-gh");
+  context.after(() => {
+    if (previous === undefined) delete process.env.GH_CONFIG_DIR;
+    else process.env.GH_CONFIG_DIR = previous;
+  });
+  const isolated = await executeShell(noneConfig(dataDir), { ...request("home-isolated"),
+    code: 'test -z "${GH_CONFIG_DIR-}" && ' + request("home-isolated").code }, undefined, undefined, gateways);
+  assert.equal(isolated.exitCode, 0, isolated.stderr);
+  assert.equal(isolated.environmentVariables.HOME, workspaceRoot);
+  assert.match(isolated.stdout, new RegExp(`^HOME=${workspaceRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"));
+
+  const withHostHome = await executeShell(
+    { ...noneConfig(dataDir), hostHome: true },
+    { ...request("home-host"), code: 'test -n "${GH_CONFIG_DIR-}" && ' + request("home-host").code },
+    undefined, undefined, gateways,
+  );
+  assert.equal(withHostHome.exitCode, 0, withHostHome.stderr);
+  assert.equal(withHostHome.environmentVariables.HOME, userInfo().homedir);
+  assert.equal(withHostHome.environmentVariables.GH_CONFIG_DIR, undefined);
+  assert.equal(withHostHome.stdout.trim(), `HOME=${userInfo().homedir}`);
+
+  assert.equal(loadRunnerConfig({ SCIENCE_AGENT_HOST_HOME: "1" }).hostHome, true);
+  assert.equal(loadRunnerConfig({ SCIENCE_AGENT_HOST_HOME: "0" }).hostHome, false);
+  assert.equal(loadRunnerConfig({}).hostHome, false);
+});
+
+test("external host shell gh failures never recommend unavailable direct tools", async (context) => {
+  const { dataDir } = await workspace(context);
+  const external = await createCanonicalFolder(context, "sd-external-gh-");
+  const result = await executeShell(noneConfig(dataDir), {
+    agentId: "main",
+    code: "echo 'You are not logged into any GitHub hosts.' >&2; exit 1",
+    executionId: "external-gh",
+    permissionEpoch: epoch(),
+    workspaceExternalRoot: external,
+    workspaceRoot: external,
+  }, undefined, undefined, gatewaysFor(context, dataDir));
+  assert.equal(result.diagnostic?.code, "GITHUB_AUTH_REQUIRED");
+  assert.doesNotMatch(result.diagnostic.instruction, /request_direct_execution|run_direct_shell/);
+});
+
+test("host networking skips the gateway for local ephemeral Shell and Python only after opt-in", async context => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const config = { ...noneConfig(dataDir), hostHome: true, hostNetwork: true, pythonPath: "python3" };
+  const common = { agentId: "main", permissionEpoch: epoch(), workspaceRoot };
+  const prior = process.env.HTTPS_PROXY;
+  process.env.HTTPS_PROXY = "http://proxy.invalid:3128";
+  context.after(() => {
+    if (prior === undefined) delete process.env.HTTPS_PROXY;
+    else process.env.HTTPS_PROXY = prior;
+  });
+  const shell = { ...common, code: 'printf "%s" "${HTTPS_PROXY-unset}"', executionId: "host-shell" };
+  assert.equal(usesHostNetwork(config, "remote"), false);
+  assert.equal(usesHostNetwork({ ...config, sandboxProvider: "seatbelt" }), false);
+  assert.equal(usesHostNetwork({ ...config, hostHome: false }), false);
+  const env = { SCIENCE_AGENT_HOST_HOME: "1", SCIENCE_AGENT_SANDBOX_PROVIDER: "none", SCIENCE_AGENT_HOST_NETWORK: "1" };
+  assert.equal(usesHostNetwork(loadRunnerConfig(env)), process.platform === "darwin");
+  const restricted = await executeShell({ ...config, hostNetwork: false }, { ...shell, executionId: "restricted" },
+    undefined, undefined, gatewaysFor(context, dataDir));
+  assert.equal(restricted.networkPolicy, "none");
+  assert.match(restricted.stdout, /^http:\/\/127\.0\.0\.1:/);
+  const result = await executeShell(config, { ...shell,
+    code: 'test "$HTTPS_PROXY" = "http://proxy.invalid:3128" && printf "%s" "$HTTPS_PROXY"' });
+  const python = await executePython(config, { ...common, executionId: "host-python",
+    code: 'import os; assert os.environ["HTTPS_PROXY"] == "http://proxy.invalid:3128"; print(os.environ["HTTPS_PROXY"])'  });
+  for (const run of [result, python]) {
+    assert.equal(run.exitCode, 0, run.stderr);
+    assert.equal(run.stdout.trim(), "[REDACTED]");
+    assert.equal(run.environmentVariables.HTTPS_PROXY, undefined);
+    assert.equal(run.networkPolicy, "host");
+    assert.equal(run.networkAccessRevision, undefined);
+    assert.equal(run.networkDeniedHosts, undefined);
+  }
 });

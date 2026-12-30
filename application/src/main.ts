@@ -25,7 +25,7 @@ import {
   epochFromEnv, firstFreeEpoch, healthUrlForPorts, MAX_PORT_EPOCH,
   portsForEpoch, probeHealthyEpoch, stackEnvForPorts, uiUrlForPorts, type StackPorts,
 } from "./ports.ts";
-import { parseRegDword, parseRegQueryValue, parseScutilProxy, proxyEnvFromSystem, type SystemProxySettings as SystemProxySettingsT } from "./proxy.ts";
+import { parseRegDword, parseRegQueryValue, parseScutilProxy, proxyEnvFromSystem, stackProxyEnvironment, type SystemProxySettings as SystemProxySettingsT } from "./proxy.ts";
 import { uninstallFootprints, type DataFootprint } from "./uninstall-data.ts";
 import { COLD_BACKEND_TIMEOUT_MS, killStackTree, spawnStack, startupBudgetMs, stopExternalStack, summarizeStackFailure, waitHealthy, waitHealthyOrExited, type StackHandle } from "./stack.ts";
 import { shouldRetryUiLoad, UI_LOAD_RETRY_LIMIT, uiLoadRetryDelayMs, waitForUiOrigin } from "./ui-retry.ts";
@@ -45,7 +45,7 @@ import {
   runSelfCheck,
 } from "./wizard-api.ts";
 import { runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
-import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
+import { darwinDirectSpawnEnv, readDirectExecution, readDirectSettings, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
 import { SignInFlowController } from "./signin-flow.ts";
 import { classifyInstallMarker, drainBlockedDialog, fileInstallMarkerStore, INSTALL_MARKER_TTL_MS, setupAutoUpdate, updateEnabled, fileChannelStore, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
@@ -478,6 +478,7 @@ async function probeSeatbeltOnce(): Promise<void> {
 // shows the desired state and its hint says a restart applies it; the row
 // states what is running now.
 let directActiveThisSession = false;
+let hostNetworkActiveThisSession = false;
 /** [F20/F21] The session's direct-mode truth, from the two inputs the
  *  spawn env pair itself uses: the shared opt-in file + this session's
  *  probe verdict. Called at every darwin spawn AND at the attach-to-
@@ -491,12 +492,10 @@ function darwinDirectEnv(): NodeJS.ProcessEnv {
   if (!IS_DARWIN) return {};
   // [F20] Assign on EVERY call — this is the mode THIS spawn enters, not a
   // one-way latch (a retry/restart that runs sandboxed must clear it).
-  directActiveThisSession = sessionRunsDirect();
-  if (!directActiveThisSession) return {};
-  return {
-    SCIENCE_AGENT_SANDBOX_PROVIDER: "none",
-    SCIENCE_AGENT_EVOLVE_UNISOLATED: "1",
-  };
+  const { enabled: explicitOptIn, hostNetwork } = readDirectSettings(app.getPath("userData"));
+  hostNetworkActiveThisSession = explicitOptIn && hostNetwork;
+  directActiveThisSession = explicitOptIn || seatbeltProbeFailedThisSession;
+  return darwinDirectSpawnEnv(explicitOptIn, seatbeltProbeFailedThisSession, hostNetwork);
 }
 
 let uiLoadRetries = 0;
@@ -1075,10 +1074,7 @@ async function ensureBackend(
     // traffic (plugin downloads, model connectivity); NO_PROXY keeps loopback
     // direct. If the shell itself inherited proxy vars but no system proxy is
     // configured, still pin the loopback bypass.
-    const loopbackGuard: NodeJS.ProcessEnv = proxyEnv ? {} : {
-      NO_PROXY: "localhost,127.0.0.1",
-      no_proxy: "localhost,127.0.0.1",
-    };
+    const loopbackGuard = stackProxyEnvironment(proxyEnv);
     // Default to in-place venvs and lazy JiuwenSwarm so first/cold start
     // reaches the main UI in ~10-20s instead of minutes. Set on the current
     // process too: bootstrapPackaged reads process.env to decide the unpack
@@ -1100,7 +1096,6 @@ async function ensureBackend(
       ...(dataDir ? { SCIENCE_DISCOVERY_DATA_DIR: dataDir } : {}),
       ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
       ...loopbackGuard,
-      ...(proxyEnv ?? {}),
       ...inplaceEnv,
       ...accountsEnv(),
       ...skillHubEnv(),
@@ -1501,10 +1496,7 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
     const free = await firstFreeEpoch(isPortBindFree, MAX_PORT_EPOCH, useJiuwenAdapter);
     const epoch = free ?? 0;
     const ports = portsForEpoch(epoch);
-    const loopbackGuard: NodeJS.ProcessEnv = proxyEnv ? {} : {
-      NO_PROXY: "localhost,127.0.0.1",
-      no_proxy: "localhost,127.0.0.1",
-    };
+    const loopbackGuard = stackProxyEnvironment(proxyEnv);
     // Default to in-place venvs and lazy JiuwenSwarm so first/cold start
     // reaches the main UI in ~10-20s instead of minutes. Set on the current
     // process too: bootstrapPackaged reads process.env to decide the unpack
@@ -1523,7 +1515,6 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
       SCIENCE_DISCOVERY_DATA_DIR: dataDir,
       ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
       ...loopbackGuard,
-      ...(proxyEnv ?? {}),
       ...inplaceEnv,
       ...accountsEnv(),
       ...skillHubEnv(),
@@ -2308,13 +2299,14 @@ ipcMain.handle("sd-shell:account-signin-cancel", (_event, flowId: unknown) => {
 // surfaces as "the toggle bounced back" instead of a silent stale switch.
 ipcMain.handle("sd-shell:direct-execution-get", () => ({
   available: IS_DARWIN,
-  enabled: IS_DARWIN ? readDirectExecution(app.getPath("userData")) : false,
+  ...(IS_DARWIN ? readDirectSettings(app.getPath("userData")) : { enabled: false }),
 }));
-ipcMain.handle("sd-shell:direct-execution-set", (_event, on: unknown) => {
+ipcMain.handle("sd-shell:direct-execution-set", (_event, on: unknown, hostNetwork: unknown) => {
   if (!IS_DARWIN) return { available: false, enabled: false };
-  const enabled = writeDirectExecution(app.getPath("userData"), on === true);
+  const dir = app.getPath("userData");
+  const enabled = writeDirectExecution(dir, on === true, hostNetwork === true);
   log(`[mac-direct] opt-in ${enabled ? "enabled" : "disabled"} (applies on the next stack start)`);
-  return { available: true, enabled };
+  return { available: true, ...readDirectSettings(dir) };
 });
 
 // [U5] The U4 error-page opt-in handler (sd-shell:seatbelt-opt-in-continue)
@@ -2347,6 +2339,7 @@ ipcMain.handle("sd-shell:seatbelt-status-get", () => {
       diagnostics: seatbeltVerdictThisSession.diagnostics,
       detail: seatbeltVerdictThisSession.detail,
       directActive: directActiveThisSession,
+      hostNetworkActive: !stackAdoptedThisSession && hostNetworkActiveThisSession,
       // [F26] A failed verdict is this session's OWN probe — the fact the
       // row exists to show — so the amber state asserts as before even on
       // an adopted stack (the probe's failure is true regardless of whose
@@ -2358,6 +2351,7 @@ ipcMain.handle("sd-shell:seatbelt-status-get", () => {
     ? {
         ...seatbeltVerdictThisSession,
         directActive: directActiveThisSession,
+        hostNetworkActive: !stackAdoptedThisSession && hostNetworkActiveThisSession,
         // [F26] The ok/optedOut sentences assert the stack's mode; on an
         // adopted stack that mode is an inference from this shell's inputs,
         // not the survivor's actual env — the row hedges (renders the

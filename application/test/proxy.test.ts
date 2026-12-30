@@ -1,7 +1,7 @@
 // System proxy mirroring. Pure functions only.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parseRegDword, parseRegQueryValue, parseScutilProxy, parseScutilValue, proxyEnvFromSystem } from "../src/proxy.ts";
+import { parseRegDword, parseRegQueryValue, parseScutilProxy, parseScutilValue, proxyEnvFromSystem, stackProxyEnvironment } from "../src/proxy.ts";
 
 const REG_SAMPLE = [
   "",
@@ -174,4 +174,12 @@ test("parseScutilProxy: PAC/autoproxy output is not mirrored (v1: static HTTP(S)
 test("parseScutilProxy: enabled proxy with missing host/port → null (defensive)", () => {
   const broken = "<dictionary> {\n  HTTPEnable : 1\n  HTTPSEnable : 0\n}";
   assert.equal(parseScutilProxy(broken), null);
+});
+
+test("stack launches preserve inherited and system bypass entries including loopback", () => {
+  const env = stackProxyEnvironment({ NO_PROXY: "internal.test", HTTPS_PROXY: "http://proxy.test:8080" },
+    { no_proxy: "example.test,internal.test" });
+  assert.equal(env.no_proxy, "internal.test,example.test,localhost,127.0.0.1,::1");
+  assert.equal(env.NO_PROXY, env.no_proxy);
+  assert.equal(env.HTTPS_PROXY, "http://proxy.test:8080");
 });

@@ -463,6 +463,8 @@ export function composeSystemPrompt(
     ...(visibleToolNames ? { visibleToolNames } : {}),
     ...(options.disclosedToolNames ? { disclosedToolNames: options.disclosedToolNames } : {}),
     ...(options.compactFixedPrompt ? { compactFixedPrompt: true } : {}),
+    localExecution: options.githubShell?.execution,
+    unsandboxedExecution: options.unsandboxedExecution,
     localRunnerAllowed: options.localRunnerAllowed,
     ...(options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
     ...(options.managedEnvironmentsAvailable !== undefined
@@ -1431,6 +1433,7 @@ export function buildTools(options: NativeAgentOptions, deferTool?: (name: strin
     ...(options.remoteRunners ? { remoteRunners: options.remoteRunners } : {}),
     ...(options.workspaceTransfers ? { workspaceTransfers: options.workspaceTransfers } : {}),
     ...(options.shellExecutions ? { shellExecutions: options.shellExecutions } : {}),
+    ...(options.githubShell ? { githubShell: options.githubShell } : {}),
     ...(options.sandboxKindFor ? { sandboxKindFor: options.sandboxKindFor } : {}),
     ...(options.timers ? { timers: options.timers } : {}),
     ...(options.schedules ? { schedules: options.schedules } : {}),
@@ -1438,7 +1441,9 @@ export function buildTools(options: NativeAgentOptions, deferTool?: (name: strin
     ...(options.mcpReadiness ? { mcpReadiness: options.mcpReadiness } : {}),
     ...(options.sandboxNetwork ? { sandboxNetwork: options.sandboxNetwork } : {}),
     ...(options.directoryAccess ? { directoryAccess: options.directoryAccess } : {}),
-    ...(options.directExecution ? { directExecution: options.directExecution } : {}),
+    // External Project children operate in separate managed workspaces.
+    ...(options.directExecution && !(options.workspaceExternalRoot && options.subagent)
+      ? { directExecution: options.directExecution } : {}),
     specialists: options.specialists ?? [],
     toolPolicy: options.toolPolicy,
   });

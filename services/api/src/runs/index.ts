@@ -1408,6 +1408,8 @@ async function executeAgentRun(
       return result;
     },
   }));
+  // Readability is local metadata. A missing Settings store must not block other tasks.
+  await store.inspectGithubAccess?.().catch(() => undefined);
   let runnerHealth: RunnerHealth | undefined;
   try {
     runnerHealth = await runnerClient.health();
@@ -2535,6 +2537,7 @@ async function executeAgentRun(
       maxOutputBytes: quotaSettings.runnerMaxOutputBytes,
       maxWorkspaceBytes: quotaSettings.runnerMaxWorkspaceBytes,
       npuBrokerEnabled: runnerNpuBrokerEnabled(runnerHealth),
+      localExecution: runnerHealth?.execution,
       permission: requestExecution.permission,
       permissionScopeLabel: "in the Session workspace",
       provenanceRecorder,
@@ -3127,6 +3130,7 @@ async function executeAgentRun(
               maxOutputBytes: quotaSettings.runnerMaxOutputBytes,
               maxWorkspaceBytes: quotaSettings.runnerMaxWorkspaceBytes,
               npuBrokerEnabled: runnerNpuBrokerEnabled(runnerHealth),
+              localExecution: runnerHealth?.execution,
               permission: childExecution.permission,
               permissionScopeLabel: `in subagent ${subagent.id}`,
               permissionSubagentId: subagent.id,

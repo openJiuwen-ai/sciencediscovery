@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import { createHash, randomUUID } from "node:crypto";
+import { githubCliIntent } from "./auto-approval-policy.js";
 
 import {
   NO_SANDBOX_NETWORK_ACCESS,
@@ -88,15 +89,10 @@ const DANGEROUS_FLAGS = new Set([
   "--hard", "--mirror", "--no-verify", "--privileged",
 ]);
 
-/**
- * How many tokens after the program name its subcommand path is: `gh issue
- * edit` is `gh` plus two, `docker run` is `docker` plus one. A program that does
- * not declare one here is not generalized: only its exact line may match it.
- */
+/** Number of subcommand tokens used for matching by each program. */
 const SUBCOMMAND_DEPTH: Record<string, number> = {
   cargo: 1,
   docker: 1,
-  gh: 2,
   kubectl: 2,
   npm: 1,
   pnpm: 1,
@@ -106,19 +102,8 @@ const SUBCOMMAND_DEPTH: Record<string, number> = {
 /**
  * The class a host command belongs to, for an "allow similar" consent.
  *
- * A direct-host consent used to be keyed on the exact command string, so the
- * answer could not even re-match itself in a later run and the button promised
- * something it could not do (#2136). A grant now names a declared operation of
- * the tool: `gh issue edit 1` and `gh issue edit 2` share `gh issue edit`,
- * `docker run ubuntu` and `docker run alpine` share `docker run`, while
- * `gh issue close 2` is its own class. `git` declares no depth, so every `git`
- * line is its own class.
- *
- * The depth is the tool's own, not "the first two words": `gh` and `kubectl`
- * declare two tokens (`issue edit`, `get pods`), the other listed programs one.
- * A flag before that depth is complete hides which operation the line is
- * (`gh --repo x issue edit 1`), so the line stays whole; flags after it and the
- * operands behind it never enter the key.
+ * GitHub operations use exact, versioned keys. Flags, input and repository
+ * arguments can all change which operation a GitHub command performs.
  *
  * A program without a declared subcommand is not generalized at all: `rm`,
  * `chmod`, `dd` and `curl` are matched by their exact line, because their first
@@ -140,6 +125,8 @@ const SUBCOMMAND_DEPTH: Record<string, number> = {
  * authorize the same words on another Runner or target, account or workspace.
  */
 export interface DirectHostScope {
+  executeAfterApproval?: boolean;
+  externalScopeId?: string;
   account: string;
   cwd: string;
   runnerId: string;
@@ -149,13 +136,24 @@ export interface DirectHostScope {
 
 /** The part of a direct-host grant that must not travel: where it runs. */
 export function directHostScopeKey(scope: DirectHostScope): string {
+  const fields = [scope.runnerId, scope.target, scope.account, scope.workspaceRoot, scope.cwd];
+  // Preserve existing managed grants. Replacing an external directory revokes its scope.
+  if (scope.externalScopeId) fields.push(scope.externalScopeId);
   return createHash("sha256")
-    .update(JSON.stringify([scope.runnerId, scope.target, scope.account, scope.workspaceRoot, scope.cwd]))
+    .update(JSON.stringify(fields))
     .digest("hex")
     .slice(0, 16);
 }
 
 export function directCommandClass(command: string, scope?: DirectHostScope): string {
+  // Keep the original command intact, including whitespace inside quoted
+  // bodies. A distinct namespace invalidates earlier broad gh grants.
+  const github = githubCliIntent(command);
+  if (github) {
+    const digest = createHash("sha256").update(JSON.stringify([command, scope?.executeAfterApproval === true])).digest("hex");
+    const key = `github-v2:${github.operation}:${digest}`;
+    return scope ? `${key}@${directHostScopeKey(scope)}` : key;
+  }
   // Collapse horizontal whitespace only: a newline separates commands and must
   // stay in the line so COMPOUND_LINE can see it, and so two different lines
   // never share one exact key.
@@ -177,7 +175,7 @@ export function directCommandClass(command: string, scope?: DirectHostScope): st
     const words: string[] = [];
     for (const token of tokens.slice(1)) {
       // A flag before the subcommand is complete hides the operation
-      // (`gh --repo x issue edit 1`), so the line stays whole.
+      // (`kubectl --context x get pods`), so the line stays whole.
       if (token.startsWith("-")) return exact;
       words.push(token);
       if (words.length === depth) return `direct-class:${program} ${words.join(" ")}`;

@@ -56,12 +56,12 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
   language: ({ language, remoteHostAlias, subagentId }) => `${permissionWhere(remoteHostAlias, subagentId)}运行 ${language} 代码`,
   "file-copy": ({ fileCount }) => `在已授权的工作区之间复制 ${fileCount} 个选中的文件`,
   npu: ({ operation, subject, subagentId }) => `在${permissionWorkspace(subagentId)}中${operation === "run" ? "运行" : "取消"}主机 NPU 任务 ${subject}`,
-  "direct-host": ({ account, command, cwd, runnerId, subagentId, target, workspaceRoot }) =>
+  "direct-host": ({ account, command, cwd, executeAfterApproval, runnerId, subagentId, target, workspaceRoot }) =>
     `直接在主机上执行：Runner ${runnerId}，目标 ${target}，账号 ${account}，工作区 ${workspaceRoot}，目录 ${cwd || "."}`
     + `${subagentId ? `，子代理 ${subagentId}` : ""}。不会隔离文件系统、进程或网络，主机凭据可能可被访问；`
     + `沙箱网络模式与域名白名单对它不生效，沙箱里刚被拒绝的主机仍可能经此通道访问；`
-    + `主机上的影响无法全部追踪或回滚。「允许同类操作」覆盖本会话内同一类命令（程序加该 CLI 声明的子命令，例如 gh issue edit、kubectl get pods；未声明子命令的程序只按整条命令），且只对同一个 Runner、目标、账号、工作区和目录生效，直到在设置中撤销；子命令未取全就遇到 flag、串联或经包装执行的行只按原样覆盖。没有固定有效期。`
-    + `批准不会执行命令。命令：\n${command}`,
+    + `主机上的影响无法全部追踪或回滚。「允许同类操作」覆盖本会话内同一类命令（程序加该 CLI 声明的子命令，例如 kubectl get pods；未声明子命令的程序只按整条命令），且只对同一个 Runner、目标、账号、工作区和目录生效，直到在设置中撤销；子命令未取全就遇到 flag、串联或经包装执行的行只按原样覆盖。gh 仅匹配完全相同的命令和提交方式。没有固定有效期。`
+    + `${executeAfterApproval ? "批准后将立即执行一次。" : "批准不会执行命令。"}命令：\n${command}`,
   "specialist-runtime": ({ runtime, workspaceRoot }) =>
     `在 API 主机上直接运行 ${runtime}（${workspaceRoot}）。这会移除本任务的外层沙箱；平台工具仍各自需要授权。`,
   network: ({ hosts, purpose, runnerId }) =>
@@ -2228,7 +2228,7 @@ export const ZH = {
           + "本设置只作用于 run_shell 与沙箱内的代码。「完全访问」批准方式下，这类请求不会弹出卡片、会被自动批准。拒绝不会改动这里的设置，只阻止沙箱内的通道——主机直执行不受沙箱网络策略约束；「无网络」模式下一次批准也会让该次执行临时获得仅含这些主机的允许域名。",
         /** [mac-direct] 安装级 opt-in。开启后本地代码执行不再经过沙箱：
          *  影响范围是整个本地执行栈——Agent 的临时 Shell/Python 与程序
-         *  演进的候选程序都以你本人的文件、网络与环境权限运行；持久
+         *  演进的候选程序都以你本人的文件与环境权限运行；持久
          *  Shell 会话与持久内核仅在沙箱可用时提供，无沙箱时不可用；
          *  程序演进每次运行前仍会单独确认。仅 macOS 壳层显示。
          *  文案红线：如实描述完整影响范围，不得缩窄为「仅候选程序」
@@ -2240,11 +2240,14 @@ export const ZH = {
          *  反馈（状态行在下次 spawn 前一直报 spawn 时的模式），条款是
          *  唯一能解释拨动后窗口期的文字——在唯一要紧的时刻必须常显。 */
         directExecution: {
+          hostNetwork: "使用宿主机网络",
+          hostNetworkActive: "当前本地临时 Shell 和 Python 正在使用宿主机网络。关闭后需重启应用才能恢复沙箱网络策略。",
+          hostNetworkHint: "开启后，所有工作区的本地临时 Shell 和 Python 都可直接访问本机、内网和互联网，不经过沙箱网络代理和域名限制。重启应用后生效。",
           heading: "沙箱",
           field: "无沙箱运行本地代码",
           hint: "开启后，本地代码执行不经过沙箱。重启应用后生效。",
           hintDetails: [
-            "代码以你本人的文件、网络与环境权限运行（含 Agent 的临时 Shell/Python 与程序演进的候选程序）",
+            "代码以你本人的文件与环境权限运行（含 Agent 的临时 Shell/Python 与程序演进的候选程序）",
             "持久 Shell 会话与持久内核需要沙箱，届时不可用",
             "R 语言执行需要沙箱，开启后不可用（直跑通道仅支持 Python）",
             "程序演进每次运行前仍会单独确认",
@@ -2302,11 +2305,14 @@ export const ZH = {
      *  page's point of view: the server only answers whether one is stored
      *  and when it last changed, never the value. */
     githubAccess: {
+      hostLogin: "本地 Shell 默认使用宿主机的 gh 登录。只有明确选择设置中的令牌时，才会用它读取 GitHub 数据。",
+      hostNetwork: "当前本地 Shell 使用宿主机网络，不受沙箱域名列表限制。",
       heading: "GitHub 只读令牌",
       eyebrow: "GitHub 访问",
       description:
         "沙箱内命令（run_shell）用这个令牌以只读身份访问 GitHub。令牌加密保存，不显示在页面与日志中；写操作仍需授权并在宿主执行。",
-      rowTitle: "沙箱内 GitHub 只读访问",
+      rowTitle: "GitHub 只读令牌",
+      statusUnreadable: "无法读取，请替换令牌",
       statusConfigured: "已配置",
       statusUnconfigured: "未配置",
       updatedPrefix: "更新时间：",

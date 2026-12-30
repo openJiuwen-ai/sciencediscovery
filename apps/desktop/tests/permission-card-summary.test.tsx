@@ -380,3 +380,11 @@ test("Invalid PTC keys keep the connector fallback and never show a partial gran
   assert.match(html, /使用连接器/);
   assert.doesNotMatch(html, /PubMed|hidden|ptc-permission/);
 });
+
+test("direct-host immediate submission is disclosed before approval", () => {
+  const html = card(request({ kind: "direct-host", command: "gh pr list", account: "user", cwd: ".",
+    runnerId: "local", target: "instance", workspaceRoot: "/project", executeAfterApproval: true }, "host"));
+  assert.match(html, /gh 仅匹配完全相同的命令和提交方式|For gh, only the exact command and submission mode match/);
+  assert.match(html, /批准后将立即执行一次|Approval immediately runs this command once/);
+  assert.doesNotMatch(html, /批准不会执行命令|Approval does not execute/);
+});

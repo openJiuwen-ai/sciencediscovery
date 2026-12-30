@@ -36,3 +36,9 @@ export function parsePlatformDecision(output: string, tools: SpecialistRuntimeRe
   });
   return { summary: decision.summary, calls };
 }
+
+/** Once a command could have run, switching runtimes could repeat its effects. */
+export function mayDispatch(name: string, args: Record<string, unknown>): boolean {
+  return (name === "request_direct_execution" && args.execute_after_approval === true)
+    || ["run_shell", "run_python", "run_scientific", "run_direct_shell", "declare_artifact"].includes(name);
+}

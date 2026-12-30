@@ -328,6 +328,8 @@ export const SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID = "system-shell-seatb
 
 /** Explicit direct-path consent, carried only by the authenticated control plane. */
 export interface DirectExecutionAuthorization {
+  /** Runner identity of the external root and cwd, bound at consent. */
+  externalScopeId?: string;
   /** Logical remote workspace selected at consent; absent for local execution. */
   runnerWorkspaceKey?: string;
   authorizationId: string;
@@ -341,6 +343,8 @@ export interface DirectExecutionAuthorization {
 }
 
 export interface DirectExecutionCapability {
+  /** Runner identity of the external root and cwd, bound at consent. */
+  externalScopeId?: string;
   /** Target-validated scope, present when a workspace probe was requested. */
   workspaceRoot?: string;
   /** Workspace-relative directory; the workspace root is ".", never "". */
@@ -473,7 +477,7 @@ export type SandboxPtcBridge =
 export interface ShellExecutionDiagnostic {
   code: "COMMAND_NOT_FOUND" | "SHELL_UNBOUND_VARIABLE" | "WINDOWS_STORE_PYTHON_ALIAS"
     | "SANDBOX_WRITE_DENIED" | "SANDBOX_PATH_DENIED" | "SANDBOX_XCRUN_CACHE_DENIED" | "CURL_WRITE_FAILED"
-    | "SANDBOX_NETWORK_DISABLED" | "SANDBOX_LOOPBACK_REFUSED";
+    | "SANDBOX_NETWORK_DISABLED" | "SANDBOX_LOOPBACK_REFUSED" | "GITHUB_AUTH_REQUIRED";
   /** The missing command for `COMMAND_NOT_FOUND`, or the unset variable for `SHELL_UNBOUND_VARIABLE`. */
   command?: string;
   /** The path a sandbox refused to access, for the `SANDBOX_*` codes. */
@@ -482,6 +486,8 @@ export interface ShellExecutionDiagnostic {
 }
 
 export interface ShellExecutionResult extends Omit<ScientificExecutionResult, "environmentRevisionId" | "language"> {
+  /** Credential source offered to gh, not a claim that login or repository access succeeded. */
+  githubCredentialSource?: "host" | "settings" | "isolated";
   /** Rooted publication receipt; separate from the content tree. */
   workspaceVersion?: ScientificExecutionResult["workspaceSnapshot"];
   /** Actionable interpretation of a Shell failure; stderr remains the source evidence. */
@@ -761,6 +767,10 @@ export interface SandboxNetworkCapability {
 
 /** Reported by the Runner process, never inferred from its installation shell. */
 export interface RunnerExecutionCapability {
+  /** Effective HOME of ordinary ephemeral POSIX shells. Absent on older Runners. */
+  shellHome?: "host" | "isolated";
+  /** Local ephemeral Shell and Python bypass sandbox egress policy. */
+  hostNetwork?: boolean;
   instanceId: string;
   checkedAt: string;
   sandbox: SandboxKind;
@@ -878,11 +888,8 @@ export interface RunnerHealth {
   availableCpuCores: number;
   /** CPU core IDs this Runner may bind processes to, sorted. */
   allowedCpuIds: number[];
-  /**
-   * Default sandbox network mode: an execution only leaves this mode when its
-   * Permission Epoch carries a `domain-allowlist` or `open` policy snapshot.
-   */
-  networkPolicy: "none";
+  /** Default before per-execution sandbox policy, or explicit host networking. */
+  networkPolicy: "none" | "host";
   /** Linux Bubblewrap sets no-new-privileges; Seatbelt reports false. */
   noNewPrivileges: boolean;
   npuBroker: NpuBrokerCapability;

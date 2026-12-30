@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   DIRECT_EXECUTION_FILE,
+  darwinDirectSpawnEnv,
   parseDirectExecutionFlag,
   readDirectExecution,
+  readDirectSettings,
   renderDirectExecutionFlag,
   writeDirectExecution,
 } from "../src/direct-execution.ts";
@@ -81,4 +83,45 @@ test("a failed write (unpersisted state) must read OFF so no consumer trusts it"
   await writeFile(join(dir, DIRECT_EXECUTION_FILE), "garbage", "utf8");
   assert.equal(readDirectExecution(dir), false, "a non-'1' file must never read as opted-in");
   assert.equal(writeDirectExecution(dir, true), true, "a retry after the failure is still repairable");
+});
+
+test("darwinDirectSpawnEnv enables SCIENCE_AGENT_HOST_HOME only on explicit opt-in (#3160)", () => {
+  assert.deepEqual(darwinDirectSpawnEnv(false, false), { SCIENCE_AGENT_HOST_HOME: "0", SCIENCE_AGENT_HOST_NETWORK: "0" });
+  assert.deepEqual(darwinDirectSpawnEnv(true, false), {
+    SCIENCE_AGENT_SANDBOX_PROVIDER: "none",
+    SCIENCE_AGENT_EVOLVE_UNISOLATED: "1",
+    SCIENCE_AGENT_HOST_NETWORK: "0",
+    SCIENCE_AGENT_HOST_HOME: "1",
+  });
+  // An automatic Seatbelt probe-failure fallback must keep HOME isolated to
+  // the workspace instead of silently exposing the user's real HOME.
+  const fallback = darwinDirectSpawnEnv(false, true);
+  assert.deepEqual(fallback, {
+    SCIENCE_AGENT_HOST_NETWORK: "0",
+    SCIENCE_AGENT_HOST_HOME: "0",
+    SCIENCE_AGENT_SANDBOX_PROVIDER: "none",
+    SCIENCE_AGENT_EVOLVE_UNISOLATED: "1",
+  });
+  const inherited = { SCIENCE_AGENT_HOST_HOME: "1" };
+  assert.equal({ ...inherited, ...fallback }.SCIENCE_AGENT_HOST_HOME, "0");
+  assert.deepEqual(darwinDirectSpawnEnv(true, true), {
+    SCIENCE_AGENT_SANDBOX_PROVIDER: "none",
+    SCIENCE_AGENT_EVOLVE_UNISOLATED: "1",
+    SCIENCE_AGENT_HOST_NETWORK: "0",
+    SCIENCE_AGENT_HOST_HOME: "1",
+  });
+});
+
+test("host networking requires a separate opt-in and clears with direct execution", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "direct-network-"));
+  await writeFile(join(dir, DIRECT_EXECUTION_FILE), "1");
+  assert.deepEqual(readDirectSettings(dir), { enabled: true, hostNetwork: false });
+  writeDirectExecution(dir, true, true);
+  assert.deepEqual(readDirectSettings(dir), { enabled: true, hostNetwork: true });
+  assert.equal(darwinDirectSpawnEnv(true, false, true).SCIENCE_AGENT_HOST_NETWORK, "1");
+  assert.equal(darwinDirectSpawnEnv(false, true, true).SCIENCE_AGENT_HOST_NETWORK, "0");
+  writeDirectExecution(dir, false, true);
+  assert.deepEqual(readDirectSettings(dir), { enabled: false, hostNetwork: false });
+  writeDirectExecution(dir, true);
+  assert.equal(readDirectSettings(dir).hostNetwork, false);
 });

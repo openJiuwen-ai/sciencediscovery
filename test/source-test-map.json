@@ -4973,6 +4973,35 @@
       ]
     },
     {
+      "source": "packages/workspace/src/github-shell.ts",
+      "risk": "P2",
+      "owner": "workspace",
+      "tests": [
+        {
+          "source": "packages/workspace/src/github-shell.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/agent-run/github-read-token.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "packages/workspace/src/index.ts",
+      "risk": "P2",
+      "owner": "workspace",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/github-read-token.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "packages/workspace/src/mcp-result-view.ts",
       "risk": "P2",
       "owner": "workspace",
@@ -5003,6 +5032,11 @@
       "tests": [
         {
           "source": "packages/workspace/src/prompt.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/agent-run/hyperbot-tool-docs.test.ts",
           "layer": "ut",
           "complexity": "C2"
         }
@@ -5460,6 +5494,23 @@
           "source": "services/api/src/agent-run/hyperbot-agent.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/agent-run/sandbox-network-consent.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/sandbox-network-consent.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/agent-run/github-read-token.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
         }
       ]
     },
@@ -7001,6 +7052,11 @@
           "source": "services/runner/src/local-context-mounts.test.ts",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "services/runner/src/direct-execution-host-shell.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -7174,6 +7230,11 @@
           "source": "services/runner/src/server.test.ts",
           "layer": "st",
           "complexity": "C3"
+        },
+        {
+          "source": "services/runner/src/direct-execution-host-shell.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },

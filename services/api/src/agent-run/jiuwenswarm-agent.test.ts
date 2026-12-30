@@ -152,7 +152,7 @@ test("JiuwenSwarm non-compact prompt avoids unoffered deferred tools without dis
   }
 });
 
-test("JiuwenSwarm external workspace receives no direct-execution tools and the matching prompt rule", async () => {
+test("JiuwenSwarm external workspace exposes local direct tools", async () => {
   const adapter = await fakeAdapter((_request, response) => {
     response.writeHead(200);
     response.end(line({ done: { finalText: "Checked." } }));
@@ -167,12 +167,12 @@ test("JiuwenSwarm external workspace receives no direct-execution tools and the 
     })).execute("List the folder.");
     const body = adapter.requests[0]?.body;
     const names = (body.tools ?? []).map((tool: { name: string }) => tool.name);
-    assert.equal(names.includes("request_direct_execution"), false);
-    assert.equal(names.includes("run_direct_shell"), false);
+    assert.equal(names.includes("request_direct_execution"), true);
+    assert.equal(names.includes("run_direct_shell"), true);
     assert.ok(names.includes("run_shell"));
     assert.match(body.systemPrompt, /external host workspace folder/);
-    assert.match(body.systemPrompt, /not available for an external workspace Project/);
-    assert.doesNotMatch(body.systemPrompt, /Sandbox and direct tools are peers/);
+    assert.match(body.systemPrompt, /Only the local Runner/);
+    assert.match(body.systemPrompt, /Sandbox and direct tools are peers/);
   } finally {
     await adapter.close();
   }
@@ -1932,7 +1932,16 @@ test(`unsandboxed execution hides Swarm-native subagent tools with ${prompt} pro
   const adapter = await fakeAdapter(async ({ body }, response) => { sent = body; response.writeHead(200); response.end(line({ done: { finalText: "ok" } })); });
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, prompt, subagents: "jiuwenswarm" })(
-      withRunSubagent({ unsandboxedExecution: true })).execute("go");
+      withRunSubagent({ unsandboxedExecution: true, githubShell: {
+        execution: { sandbox: "none", shellHome: "host", hostNetwork: true },
+        status: () => ({ tokenConfigured: true, apiAllowed: false }),
+        operation: () => undefined, capability: async () => undefined,
+      } })).execute("go");
+    assert.doesNotMatch(sent.systemPrompt, /run in the sandbox through run_shell|Runner local: sandbox|system Shell sandbox/);
+    for (const text of [sent.systemPrompt, sent.tools.find((tool: { name: string }) => tool.name === "run_shell").description]) {
+      assert.match(text, /Local execution: host.*Shell HOME: host account.*Network: host.*GitHub credentials: host account/);
+      assert.match(text, /Use run_shell for gh commands/);
+    }
     // Native subagent delegation is withheld: the model must use the governed platform task tool.
     assert.equal("nativeTools" in sent, false);
     for (const name of ["subagent_spawn", "subagent_wait", "task_tool", "subagent_list", "subagent_send_input", "subagent_close", "subagent_resume"]) {
@@ -4214,5 +4223,27 @@ test("a small context window clamps the actual request output budget and keeps t
       }
       await adapter.close();
     }
+  }
+});
+
+test("JiuwenSwarm run_shell advertises local GitHub state without unavailable escalation", async () => {
+  const adapter = await fakeAdapter((_request, response) => {
+    response.writeHead(200);
+    response.end(line({ done: { finalText: "Checked." } }));
+  });
+  try {
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({
+      githubShell: {
+        status: () => ({ tokenConfigured: false, apiAllowed: false }),
+        capability: async () => undefined, operation: () => undefined,
+      },
+      directExecution: undefined,
+    })).execute("List pull requests.");
+    const shell = adapter.requests[0]?.body.tools.find((tool: { name: string }) => tool.name === "run_shell");
+    assert.match(shell.description, /No Settings read token/);
+    assert.doesNotMatch(shell.description, /run_direct_shell/);
+    assert.match(JSON.stringify(shell), /github_credentials/);
+  } finally {
+    await adapter.close();
   }
 });

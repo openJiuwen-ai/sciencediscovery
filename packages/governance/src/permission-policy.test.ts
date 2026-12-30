@@ -77,25 +77,19 @@ test("cleanLabel supplies a fallback and bounds oversized reasons", () => {
 });
 
 test("a host command's class is the program and its declared subcommands (#2136)", () => {
-  // gh declares two tokens: the command group and the verb. The operand after
-  // them does not enter the key; the sibling verb is a different class.
-  assert.equal(directCommandClass("gh issue edit 2136"), "direct-class:gh issue edit");
-  assert.equal(directCommandClass("gh issue edit 999"), "direct-class:gh issue edit");
-  assert.equal(directCommandClass("gh issue edit 1 --title x"), "direct-class:gh issue edit",
-    "a flag after the subcommand is complete does not cancel the class");
-  assert.equal(directCommandClass("gh issue close 99"), "direct-class:gh issue close");
-  assert.notEqual(directCommandClass("gh issue close 99"), directCommandClass("gh issue edit 2136"),
-    "a sibling subcommand is a different class and asks on its own");
-  assert.notEqual(directCommandClass("gh issue view 1"), directCommandClass("gh pr view 1"));
-  assert.equal(directCommandClass("gh --repo x issue edit 1"), "direct-class:gh --repo x issue edit 1",
-    "a flag before the subcommand is complete keeps the line whole");
+  for (const [first, next] of [
+    ["gh api repos/o/r/issues", "gh api repos/o/r/issues --method POST --raw-field title=test"],
+    ["gh pr review 1 --comment -b hi", "gh pr review 1 --approve"],
+    ["gh pr view 1 -R o/a", "gh pr view 1 -R o/b"],
+    ["gh pr comment 1 -b 'hello world'", "gh pr comment 1 -b 'hello  world'"],
+    ["gh issue edit 1", "gh issue edit 2"], ["gh issue edit 1", "gh issue close 1"],
+  ] as const) assert.notEqual(directCommandClass(first), directCommandClass(next));
   // git is not declared: every git line is its own class, because its
   // destructive power sits in flags, separators and later operands.
   assert.notEqual(directCommandClass("git commit -m x"), directCommandClass("git commit --amend"));
   assert.notEqual(directCommandClass("git clean -fdx"), directCommandClass("git clean -n"));
   assert.notEqual(directCommandClass("git checkout -- ."), directCommandClass("git checkout main"));
   // An ordinary flag still stays out of the key where a program declares depth.
-  assert.equal(directCommandClass("gh issue edit 1 --title x"), directCommandClass("gh issue edit 2"));
   assert.equal(directCommandClass("kubectl get pods -n prod"), "direct-class:kubectl get pods");
   assert.equal(directCommandClass("git push origin feat"), "direct-class:git push origin feat");
   assert.equal(directCommandClass("git -C repo commit -m x"), "direct-class:git -C repo commit -m x");
@@ -112,8 +106,8 @@ test("a host command's class is the program and its declared subcommands (#2136)
   assert.notEqual(directCommandClass("git reset --hard"), directCommandClass("git reset"));
   assert.notEqual(directCommandClass("docker run --privileged -v /:/host ubuntu"), directCommandClass("docker run ubuntu"));
   assert.notEqual(directCommandClass("kubectl delete pods --all"), directCommandClass("kubectl delete pods api-0"));
-  assert.equal(directCommandClass("gh issue edit 1 --title x"), directCommandClass("gh issue edit 2"),
-    "an ordinary flag still stays out of the key");
+  assert.notEqual(directCommandClass("gh issue edit 1 --title x"), directCommandClass("gh issue edit 2"),
+    "GitHub operands and flags are part of the key");
   // docker and kubectl use their own declared depth.
   assert.equal(directCommandClass("docker run ubuntu"), "direct-class:docker run");
   assert.equal(directCommandClass("docker run alpine"), "direct-class:docker run");
@@ -126,18 +120,21 @@ test("a host command's class is the program and its declared subcommands (#2136)
   assert.notEqual(directCommandClass("chmod 777 /etc/shadow"), directCommandClass("chmod 777 notes.txt"));
   assert.notEqual(directCommandClass("dd if=/dev/zero of=/dev/sda"), directCommandClass("dd if=/dev/zero of=/dev/sdb"));
   assert.equal(directCommandClass("curl https://example.org"), "direct-class:curl https://example.org");
-  // Whitespace is not identity: the same line in a later run is the same class.
-  assert.equal(directCommandClass("  gh   issue   edit 1  "), "direct-class:gh issue edit");
+  // Preserve whitespace for exact GitHub grants.
+  assert.notEqual(directCommandClass("  gh   issue   edit 1  "), directCommandClass("gh issue edit 1"));
 });
 
 test("a host command's class carries the host it runs on (#2136)", () => {
   const scope = { account: "user:1000:1000", cwd: "", runnerId: "local", target: "machine:instance", workspaceRoot: "/workspace" };
   const granted = directCommandClass("gh issue edit 1", scope);
-  assert.equal(directCommandClass("gh issue edit 2", scope), granted, "the same subcommand on the same host: one grant");
+  const external = directCommandClass("gh issue edit 1", { ...scope, externalScopeId: "original" });
+  assert.notEqual(external, granted);
+  assert.notEqual(external, directCommandClass("gh issue edit 1", { ...scope, externalScopeId: "replacement" }));
+  assert.equal(directCommandClass("gh issue edit 1", scope), granted);
+  assert.notEqual(directCommandClass("gh issue edit 1", { ...scope, executeAfterApproval: true }), granted);
   assert.notEqual(directCommandClass("gh issue close 2", scope), granted, "a sibling subcommand is a different class");
-  assert.match(granted, /^direct-class:gh issue edit@[0-9a-f]{16}$/);
-  assert.equal(directCommandClass("gh issue edit 1"), "direct-class:gh issue edit",
-    "without a scope the class names the operation only");
+  assert.match(granted, /^github-v2:write:[0-9a-f]{64}@[0-9a-f]{16}$/);
+  assert.notEqual(granted, directCommandClass("gh issue edit 1"));
   for (const moved of [
     { ...scope, runnerId: "build-01" },
     { ...scope, target: "machine:builder-07" },
@@ -154,19 +151,18 @@ test("a host command's class only generalizes a line it can read as one command 
   const chained = directCommandClass("gh issue edit 1; rm -rf /");
   assert.notEqual(chained, directCommandClass("gh issue edit 1"),
     "an appended command must not inherit the approved class");
-  assert.equal(chained, directCommandClass("  gh issue edit 1; rm -rf / "), "trimming does not make it match another line");
+  assert.notEqual(chained, directCommandClass("  gh issue edit 1; rm -rf / "));
   for (const line of ["sudo -u root rm -rf /", "env A=1 rm -rf /", "sh -c 'rm -rf /'", "rm -rf build > /dev/null"]) {
     assert.equal(directCommandClass(line), `direct-class:${line}`, `${line} is matched only as itself`);
   }
   // A newline separates commands: it survives the whitespace collapse so the
   // appended line cannot inherit the first line's class.
   const newline = directCommandClass("gh issue edit 1\nbash /tmp/payload.sh");
-  assert.equal(newline, "direct-class:gh issue edit 1\nbash /tmp/payload.sh");
+  assert.match(newline, /^github-v2:unknown:/);
   assert.notEqual(newline, directCommandClass("gh issue edit 1"));
-  assert.equal(directCommandClass("gh issue edit 1 # note\nbash /tmp/payload.sh"),
-    "direct-class:gh issue edit 1 # note\nbash /tmp/payload.sh");
+  assert.notEqual(directCommandClass("gh issue edit 1 # note\nbash /tmp/payload.sh"), newline);
   // A flagged line has no shape to generalize, and a path stays part of the class.
   assert.equal(directCommandClass("ls -la"), "direct-class:ls -la");
   assert.notEqual(directCommandClass("/usr/bin/rm build"), directCommandClass("/tmp/rm build"));
-  assert.equal(directCommandClass("  gh   issue   edit 1  "), "direct-class:gh issue edit");
+  assert.notEqual(directCommandClass("  gh   issue   edit 1  "), directCommandClass("gh issue edit 1"));
 });

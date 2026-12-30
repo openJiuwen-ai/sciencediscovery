@@ -56,12 +56,12 @@ const PERMISSION_DESCRIPTIONS: PermissionDescriptionRenderers = {
   npu: ({ operation, subject, subagentId }) => operation === "run"
     ? `Run host NPU workload ${subject} ${permissionScope(subagentId)}`
     : `Cancel host NPU job ${subject} ${permissionScope(subagentId)}`,
-  "direct-host": ({ account, command, cwd, runnerId, subagentId, target, workspaceRoot }) =>
+  "direct-host": ({ account, command, cwd, executeAfterApproval, runnerId, subagentId, target, workspaceRoot }) =>
     `DIRECT HOST EXECUTION: Runner ${runnerId}, ${target}, account ${account}, workspace ${workspaceRoot}, cwd ${cwd || "."}`
     + `${subagentId ? `, subagent ${subagentId}` : ""}. No sandbox filesystem, process or network isolation; host credentials may be accessible.`
     + ` The sandbox network mode and domain allowlist do not apply here, so a host just denied in the sandbox may still be reached through this channel.`
-    + ` Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus the subcommands its CLI declares (for example gh issue edit, kubectl get pods), or this exact line for a program with no declared subcommand — for the rest of this Session on the same Runner, target, account, workspace and cwd, until it is revoked in settings; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. There is no fixed TTL.`
-    + ` Approval does not execute. Command:\n${command}`,
+    + ` Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus the subcommands its CLI declares (for example kubectl get pods), or this exact line for a program with no declared subcommand — for the rest of this Session on the same Runner, target, account, workspace and cwd, until it is revoked in settings; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. For gh, only the exact command and submission mode match. There is no fixed TTL.`
+    + ` ${executeAfterApproval ? "Approval immediately runs this command once." : "Approval does not execute."} Command:\n${command}`,
   "specialist-runtime": ({ runtime, workspaceRoot }) =>
     `Run ${runtime} directly on the API host in ${workspaceRoot}. This removes the outer sandbox for this task; platform tools retain their own permissions.`,
   network: ({ hosts, purpose, runnerId }) =>
@@ -2195,7 +2195,7 @@ export const EN: Text = {
         /** [mac-direct] Installation-level opt-in. With it on, local code
          *  execution leaves the sandbox: the full local execution stack is
          *  affected — the Agent's own ephemeral Shell/Python and evolution
-         *  candidates run with your own file, network and environment access;
+         *  candidates run with your own file and environment access;
          *  persistent shell sessions and persistent kernels are offered only
          *  when a sandbox is available, so they are unavailable without one;
          *  evolution runs still ask to confirm each time. macOS shell only.
@@ -2211,11 +2211,14 @@ export const EN: Text = {
          *  is the only thing that explains the window right after the flip —
          *  the one moment it matters, it must be always visible. */
         directExecution: {
+          hostNetwork: "Use host networking",
+          hostNetworkActive: "Local ephemeral Shell and Python currently use host networking. Restart after switching it off to restore sandbox network policy.",
+          hostNetworkHint: "Local ephemeral Shell and Python in all workspaces can reach localhost, private networks and the internet without the sandbox proxy or domain restrictions. Applies after a restart.",
           heading: "Sandbox",
           field: "Run local code without a sandbox",
           hint: "With this on, local code execution leaves the sandbox. Applies after a restart.",
           hintDetails: [
-            "Code runs with your own file, network and environment access (including the Agent's own ephemeral Shell/Python and evolution candidates)",
+            "Code runs with your own file and environment access (including the Agent's own ephemeral Shell/Python and evolution candidates)",
             "Persistent shell sessions and persistent kernels need a sandbox, so they are unavailable",
             "R execution needs a sandbox and is unavailable while this is on (the direct channel supports Python only)",
             "Evolution runs still ask to confirm each time",
@@ -2269,11 +2272,14 @@ export const EN: Text = {
      *  page's point of view: the server only answers whether one is stored
      *  and when it last changed, never the value. */
     githubAccess: {
+      hostLogin: "Local Shell commands default to the host gh login. The Settings token is used for GitHub reads only when explicitly selected.",
+      hostNetwork: "Local Shell commands currently use host networking without sandbox domain restrictions.",
       heading: "GitHub read-only token",
       eyebrow: "GitHub access",
       description:
         "Sandboxed commands (run_shell) use this token to access GitHub with read-only permissions. The token is stored encrypted and never shown on the page or in logs; write operations still require authorization and run on the host.",
-      rowTitle: "Read-only GitHub access in the sandbox",
+      rowTitle: "GitHub read-only token",
+      statusUnreadable: "Unreadable. Replace the token.",
       statusConfigured: "Configured",
       statusUnconfigured: "Not configured",
       updatedPrefix: "Updated: ",

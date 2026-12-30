@@ -30,6 +30,7 @@ import {
   type SandboxProcMode,
 } from "@sciencediscovery/sandbox-capability";
 import {
+  hasGithubCliEvidence,
   DENIED_DIRECTORY_MOUNT_ROOTS as SCHEMA_DENIED_DIRECTORY_MOUNT_ROOTS,
   DENIED_DIRECTORY_MOUNT_ROOT_ALIASES as SCHEMA_DENIED_DIRECTORY_MOUNT_ROOT_ALIASES,
   isDeniedDirectoryMountRoot,
@@ -158,6 +159,16 @@ export interface ExecutorConfig extends SandboxRuntimeConfig {
   npuDeviceProbe?: (requested: readonly number[]) => Promise<NpuInventory>;
   /** Packaged Python interpreter used when no managed environment is selected. */
   pythonPath?: string;
+  /**
+   * Use the OS account's real `HOME` (`userInfo().homedir`) for POSIX
+   * `executeHostShell` runs instead of isolating `HOME` to `workspaceRoot`.
+   * Enabled only when the operator explicitly opted into unsandboxed host
+   * execution (`SCIENCE_AGENT_HOST_HOME=1`), never on automatic probe-failure
+   * fallbacks (#3160).
+   */
+  hostHome?: boolean;
+  /** Separate desktop opt-in for local ephemeral Shell and Python. */
+  hostNetwork?: boolean;
   /** Wall-clock limit for a single execution. */
   execTimeoutMs: number;
   /** Workspace total quota in bytes; 0 disables. */
@@ -242,6 +253,11 @@ export function executorSandboxKind(config: SandboxRuntimeConfig): SandboxKind {
   // Programmatic callers that predate multi-platform support keep the Linux
   // contract. The process entrypoint always resolves and sets the provider.
   return config.sandboxProvider ?? "bubblewrap";
+}
+
+export function usesHostNetwork(config: ExecutorConfig, runnerWorkspaceKey?: string): boolean {
+  return config.hostNetwork === true && config.hostHome === true && executorSandboxKind(config) === "none"
+    && process.platform !== "win32" && runnerWorkspaceKey === undefined;
 }
 
 export function executionTimeoutMs(value: number | undefined, fallback: number): number {
@@ -1235,6 +1251,51 @@ export class ProcessTerminationUnverifiedError extends Error {
   }
 }
 
+function withUserBin(path: string, home: string): string {
+  const localBin = resolve(home, ".local", "bin");
+  return path.split(delimiter).includes(localBin) ? path : [path, localBin].filter(Boolean).join(delimiter);
+}
+
+function hostEnvironment(home: boolean, network: boolean): Record<string, string> {
+  const env: Record<string, string> = {};
+  if (home) {
+    for (const key of ["GH_CONFIG_DIR", "XDG_CONFIG_HOME"]) {
+      const value = process.env[key];
+      if (value && isAbsolute(value)) env[key] = value;
+    }
+  }
+  if (!network) return env;
+  for (const key of ["SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO"]) {
+    const value = process.env[key];
+    if (value && value.split(delimiter).every(entry => isAbsolute(entry))) env[key] = value;
+  }
+  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) {
+    for (const name of [key, key.toLowerCase()]) {
+      const value = process.env[name];
+      if (value) env[name] = value;
+    }
+  }
+  const bypass = [process.env.NO_PROXY, process.env.no_proxy, "localhost", "127.0.0.1", "::1"]
+    .flatMap(value => value?.split(",") ?? []).map(value => value.trim()).filter(Boolean);
+  env.NO_PROXY = env.no_proxy = [...new Set(bypass)].join(",");
+  return env;
+}
+
+function proxySecrets(env: Record<string, string> | undefined): string[] {
+  const secrets: string[] = [];
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (!/^(https?|all)_proxy$/i.test(key)) continue;
+    secrets.push(value);
+    try {
+      const url = new URL(value);
+      if (url.password) secrets.push(url.password, decodeURIComponent(url.password));
+    } catch {
+      // Non-URL proxy spellings still get whole-value redaction.
+    }
+  }
+  return secrets;
+}
+
 async function runSandboxed(
   config: ExecutorConfig,
   launch: SandboxLaunch,
@@ -1252,6 +1313,7 @@ async function runSandboxed(
   secrets: readonly string[] = [],
 ): Promise<{ exitCode: number; stderr: string; stdout: string }> {
   try {
+    const protectedValues = launch.hostEnv ? [...secrets, ...proxySecrets(launch.hostEnv)] : secrets;
     return await new Promise<{ exitCode: number; stderr: string; stdout: string }>((resolveRun, reject) => {
       let child: ChildProcessWithoutNullStreams | undefined;
       let stdout = "";
@@ -1262,8 +1324,8 @@ async function runSandboxed(
       const stderrDecoder = new StringDecoder("utf8");
       // One value-level redactor per stream: a secret split across pipe chunks
       // must still be replaced before it reaches the result or the live log.
-      const stdoutRedactor = createSecretValueRedactor(secrets);
-      const stderrRedactor = createSecretValueRedactor(secrets);
+      const stdoutRedactor = createSecretValueRedactor(protectedValues);
+      const stderrRedactor = createSecretValueRedactor(protectedValues);
       const emit = (stream: "stdout" | "stderr", text: string) => {
         if (!text) return;
         try { onOutput?.(stream, Buffer.from(text)); } catch (error) { stop(error instanceof Error ? error : new Error(String(error))); }
@@ -1463,6 +1525,8 @@ export interface SandboxLaunch {
    */
   commandPrefix: string[];
   env: Record<string, string>;
+  /** Only merged at spawn. Never serialize host routing or configuration into provenance. */
+  hostEnv?: Record<string, string>;
   sandbox?: SandboxKind;
   /** Paths inside this launch that are writable, as the command sees them. */
   writableRoots?: string[];
@@ -1934,6 +1998,9 @@ export function buildDirectLaunch(options: {
   envProfile?: SessionEnvProfile;
   /** Read-only GitHub token exported as GH_TOKEN for this execution only. */
   githubReadToken?: string;
+  hostNetwork?: boolean;
+  /** Override `HOME` for explicit host-mode runs; defaults to `workspaceRoot`. */
+  home?: string;
   executable: string;
   language: "python" | "r" | "shell";
   pathEnv: string;
@@ -1951,7 +2018,7 @@ export function buildDirectLaunch(options: {
     }
   }
   env.PATH = options.pathEnv;
-  env.HOME = options.workspaceRoot;
+  env.HOME = options.home ?? options.workspaceRoot;
   if (options.language === "python") env.PYTHONNOUSERSITE = "1";
   if (options.skillRoots) {
     env[SKILL_PACKAGES_ENVIRONMENT_VARIABLE] = options.skillRoots.packagesRoot;
@@ -1975,6 +2042,8 @@ export function buildDirectLaunch(options: {
     chdir: options.chdir,
     commandPrefix: [],
     env,
+    ...(options.home || options.hostNetwork
+      ? { hostEnv: hostEnvironment(Boolean(options.home), Boolean(options.hostNetwork)) } : {}),
     executable: options.executable,
     hostCwd: options.chdir,
     sandbox: "none",
@@ -2271,7 +2340,7 @@ export async function spawnSandboxProcess(
         : [...launch.commandPrefix, ...commandArguments];
       const child = spawn(executable, args, {
         cwd: launch.hostCwd,
-        env: launch.env,
+        env: launch.hostEnv ? { ...launch.env, ...launch.hostEnv } : launch.env,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         ...(ownGroup ? { detached: true } : {}),
@@ -2335,9 +2404,10 @@ export async function executePython(
   if (!request.code.trim()) throw new Error(`${language === "python" ? "Python" : "R"} code is required`);
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
   if (kernelMode !== "ephemeral") throw new Error("Persistent execution requires the kernel manager");
+  const hostNetwork = usesHostNetwork(config, request.runnerWorkspaceKey);
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
   // One execution owns this gateway. A shared policy gateway cannot attribute denials.
-  const networkAccess = baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? baseNetworkAccess : {
+  const networkAccess = hostNetwork || (baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap") ? baseNetworkAccess : {
     ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
@@ -2397,7 +2467,7 @@ export async function executePython(
   const hostPython = !runtime && language === "python" ? await nativePythonPath(config, sandbox) : undefined;
   const npu = await resolveExecutionNpu(config, request.npuDevices,
     async () => await sandboxLaunchProfile(config.bwrapPath));
-  const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy);
+  const egress = hostNetwork ? undefined : await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy);
   const externalRoots = runtime?.revision.provisioner === "external"
     ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
     : [];
@@ -2407,6 +2477,7 @@ export async function executePython(
         cpuAffinity: cpuAffinity?.cpuAffinity,
         assignedCpuCores: cpuAffinity?.assignedCpuCores,
         egress,
+        hostNetwork,
         envProfile,
         executable: runtime ? runtime.interpreterPath : hostPython!,
         language,
@@ -2517,9 +2588,11 @@ export async function executePython(
     kernelId: `ephemeral:${request.executionId}`,
     kernelMode,
     language,
-    networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision),
-    networkAccessRevision: baseNetworkAccess.revision,
-    networkPolicy: networkAccess.mode,
+    ...(hostNetwork ? {} : {
+      networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision),
+      networkAccessRevision: baseNetworkAccess.revision,
+    }),
+    networkPolicy: hostNetwork ? "host" : networkAccess.mode,
     runnerVersion: RUNNER_VERSION,
     sandbox,
     startedAt,
@@ -2544,9 +2617,10 @@ export async function executeShell(
   if (request.workspaceExternalRoot) await assertExternalWorkspaceGrant(config.dataDir, request.workspaceExternalRoot);
   if (!request.code.trim()) throw new Error("Shell code is required");
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
+  const hostNetwork = usesHostNetwork(config, request.runnerWorkspaceKey);
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
   // One execution owns this gateway. A shared policy gateway cannot attribute denials.
-  const networkAccess = baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? baseNetworkAccess : {
+  const networkAccess = hostNetwork || (baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap") ? baseNetworkAccess : {
     ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
@@ -2564,11 +2638,12 @@ export async function executeShell(
     // POSIX/darwin Provider A has no managed shell contract: it uses the host
     // /bin/bash, exactly as the Seatbelt path does, and only borrows a managed
     // environment's activation paths so its interpreter resolves.
-    const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, "none", request.sandboxEgressProxy);
+    const egress = hostNetwork ? undefined : await prepareSandboxEgress(config.dataDir, networkAccess, gateways, "none", request.sandboxEgressProxy);
     const ptc = await prepareSandboxPtc(config.dataDir, request.ptcBridge, "none");
     const result = await (process.platform === "win32"
       ? executeEnvironmentShell(config, request, signal, envProfile, egress, ptc, runtime, onOutput, environmentStore)
       : executeHostShell(config, request, signal, envProfile, egress, ptc, runtime, onOutput));
+    if (hostNetwork) return result;
     return { ...result, networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision) };
   }
 
@@ -2722,6 +2797,8 @@ export async function executeShell(
     command: request.code,
     cwd: launch.hostCwd ?? launch.chdir,
     platform: process.platform,
+    externalWorkspace: Boolean(request.workspaceExternalRoot),
+    remoteRunner: Boolean(request.runnerWorkspaceKey),
     networkPolicy: networkAccess.mode,
     ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
   });
@@ -2736,6 +2813,7 @@ export async function executeShell(
       .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
       .map(([path]) => path), relatedPaths);
   return {
+    ...githubCredentialSource(request, false, processResult.stderr),
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),
     cgroupMode: RESOURCE_LIMIT_MODE,
@@ -2780,8 +2858,15 @@ export async function directExecutionCapability(): Promise<import("@sciencedisco
 }
 
 /** Validate the consent workspace on the machine that will execute it. No code runs. */
-export async function directExecutionWorkspace(config: Pick<ExecutorConfig, "dataDir">, root: string, cwdValue: string) {
-  const workspaceRoot = await validatedWorkspace(config.dataDir, root);
+export async function directExecutionWorkspace(
+  config: Pick<ExecutorConfig, "dataDir">, root: string, cwdValue: string, workspaceExternalRoot?: string,
+) {
+  if (workspaceExternalRoot !== undefined) {
+    if (workspaceExternalRoot !== root) throw new Error("Direct external workspace must match the local workspace root");
+    await assertExternalWorkspaceGrant(config.dataDir, workspaceExternalRoot);
+  }
+  const workspaceRoot = await validatedWorkspace(config.dataDir, root, workspaceExternalRoot ? [workspaceExternalRoot] : []);
+  if (workspaceExternalRoot && workspaceRoot !== workspaceExternalRoot) throw new Error("Direct external workspace changed");
   if (isAbsolute(cwdValue)) throw new Error("Direct cwd must be workspace-relative");
   const directory = await realpath(resolve(workspaceRoot, cwdValue));
   // "." is the one canonical form of the workspace root. An empty string is the
@@ -2791,7 +2876,14 @@ export async function directExecutionWorkspace(config: Pick<ExecutorConfig, "dat
   if (cwd === ".." || cwd.startsWith(`..${sep}`) || isAbsolute(cwd) || !(await stat(directory)).isDirectory()) {
     throw new Error("Direct cwd must be inside the approved workspace");
   }
-  return { workspaceRoot, cwd };
+  if (!workspaceExternalRoot) return { workspaceRoot, cwd };
+  // A path alone cannot distinguish a directory replaced while the card was open.
+  const identity = createHash("sha256");
+  for (const path of [workspaceRoot, directory]) {
+    const entry = await stat(path, { bigint: true });
+    identity.update(`${entry.dev}:${entry.ino}:${entry.birthtimeNs};`);
+  }
+  return { workspaceRoot, cwd, externalScopeId: identity.digest("hex") };
 }
 
 /** Only called through the separately authenticated direct-execution endpoint. */
@@ -2810,10 +2902,16 @@ export async function executeDirectShell(
     || request.environmentId || request.kernelMode === "persistent") {
     throw new Error("Direct execution requires current target/account authorization and an ephemeral shell");
   }
-  const { workspaceRoot, cwd: canonicalCwd } = await directExecutionWorkspace(config, request.workspaceRoot, authorization.cwd);
-  if (authorization.workspaceRoot !== workspaceRoot || authorization.cwd !== canonicalCwd) throw new Error("Direct workspace scope changed");
+  const validateScope = async () => {
+    if (request.workspaceExternalRoot && request.runnerWorkspaceKey !== undefined) throw new Error("External workspace requires a local Runner");
+    const scope = await directExecutionWorkspace(config, request.workspaceRoot, authorization.cwd, request.workspaceExternalRoot);
+    if (authorization.workspaceRoot !== scope.workspaceRoot || authorization.cwd !== scope.cwd
+      || authorization.externalScopeId !== scope.externalScopeId) throw new Error("Direct workspace scope changed");
+    return scope;
+  };
+  const { workspaceRoot, cwd: canonicalCwd } = await validateScope();
   const cwd = resolve(workspaceRoot, canonicalCwd);
-  const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
+  const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
   const cpuAffinity = await resolveRunnerCpuAffinity(request, config);
   const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
@@ -2822,11 +2920,14 @@ export async function executeDirectShell(
   // Do not inject Runner service credentials into the process environment. Host
   // filesystem/network access is still unrestricted and is disclosed at consent.
   const env = { PATH: "/usr/bin:/bin", HOME: userInfo().homedir, LANG: "C.UTF-8", PYTHONUNBUFFERED: "1" };
+  // Preserve system tool precedence without inheriting the Runner service PATH.
+  env.PATH = withUserBin(env.PATH, env.HOME);
   const launch: SandboxLaunch = {
     args: [],
     chdir: cwd,
     commandPrefix: [],
     env,
+    hostEnv: hostEnvironment(true, true),
     executable: "/bin/bash",
     hostCwd: cwd,
     sandbox: "none",
@@ -2838,10 +2939,11 @@ export async function executeDirectShell(
   const result = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(config, launch, [], request.code,
     executionTimeoutMs(request.executionTimeoutMs, config.execTimeoutMs), workspaceRoot, signal,
     "Direct shell execution", workspaceLimit, maxOutputBytes, "baseline", onOutput, async () => {
+      if (request.workspaceExternalRoot) await validateScope();
       signal.throwIfAborted();
       return await spawnSandboxProcess(config, launch, ["--noprofile", "--norc", "-euo", "pipefail", "-s"], "baseline");
     }));
-  const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none");
+  const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none", { hostHome: true });
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const allPaths = [...after.keys()];
   const relatedPaths = [...new Set([...before.keys(), ...allPaths])];
@@ -2857,6 +2959,7 @@ export async function executeDirectShell(
     environmentRevisionId: "system-shell-direct-v1", environmentVariables: env, executionId: request.executionId,
     finishedAt: new Date().toISOString(), kernelId: `ephemeral:${request.executionId}`, kernelMode: "ephemeral",
     language: "shell", networkPolicy: "host", runnerVersion: RUNNER_VERSION, sandbox: "none",
+    ...githubCredentialSource(request, true, result.stderr),
     directAuthorization: authorization, startedAt, workingDirectory: cwd };
 }
 
@@ -2971,6 +3074,7 @@ async function executeHostShell(
   return await runDirectShell(config, request, signal, envProfile, egress, ptc, onOutput, {
     environmentRevisionId: runtime?.revision.id ?? SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
     executable,
+    ...(config.hostHome ? { home: userInfo().homedir } : {}),
     pathEnv: [
       ...(runtime ? condaActivationPaths(runtime.prefixPath) : []),
       process.env.PATH ?? "",
@@ -2982,6 +3086,7 @@ async function executeHostShell(
 interface DirectShellSource {
   environmentRevisionId: string;
   executable: string;
+  home?: string;
   pathEnv: string;
 }
 
@@ -3009,6 +3114,7 @@ async function runDirectShell(
   const before = await workspaceSnapshot(workspaceRoot);
   const startedAt = new Date().toISOString();
   const networkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
+  const networkPolicy = usesHostNetwork(config, request.runnerWorkspaceKey) ? "host" : networkAccess.mode;
   let chdir = workspaceRoot;
   if (request.cwd !== undefined) {
     if (isAbsolute(request.cwd)) throw new Error("cwd must be workspace-relative");
@@ -3021,6 +3127,7 @@ async function runDirectShell(
     chdir = directory;
   }
   const skillRoots = await resolveSandboxSkillRoots(config.dataDir, workspaceRoot, request.skillPackagesRoot);
+  const pathEnv = source.home ? withUserBin(source.pathEnv, source.home) : source.pathEnv;
   const launch = buildDirectLaunch({
     chdir,
     cpuAffinity: cpuAffinity?.cpuAffinity,
@@ -3028,9 +3135,11 @@ async function runDirectShell(
     egress,
     envProfile,
     githubReadToken: request.githubReadToken,
+    ...(source.home ? { home: source.home } : {}),
+    hostNetwork: networkPolicy === "host",
     executable: source.executable,
     language: "shell",
-    pathEnv: source.pathEnv,
+    pathEnv,
     ptc,
     skillRoots,
     workspaceRoot,
@@ -3056,8 +3165,11 @@ async function runDirectShell(
     shellSecrets,
   ));
   const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none", {
-    ...directShellFailureContext(request.code, chdir, process.platform, source.pathEnv),
-    networkPolicy: networkAccess.mode,
+    ...directShellFailureContext(request.code, chdir, process.platform, pathEnv),
+    hostHome: source.home !== undefined,
+    externalWorkspace: Boolean(request.workspaceExternalRoot),
+    remoteRunner: Boolean(request.runnerWorkspaceKey),
+    networkPolicy,
   });
 
   const after = await workspaceSnapshot(workspaceRoot);
@@ -3071,6 +3183,7 @@ async function runDirectShell(
       .map(([path]) => path)
       .toSorted(), relatedPaths);
   return {
+    ...githubCredentialSource(request, Boolean(source.home), processResult.stderr),
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),
     // The direct host shell hits the same shims; it was the third path left
@@ -3089,11 +3202,20 @@ async function runDirectShell(
     kernelMode: "ephemeral",
     language: "shell",
     modifiedFiles,
-    networkAccessRevision: networkAccess.revision,
-    networkPolicy: networkAccess.mode,
+    ...(networkPolicy === "host" ? {} : { networkAccessRevision: networkAccess.revision }),
+    networkPolicy,
     runnerVersion: RUNNER_VERSION,
     sandbox: "none",
     startedAt,
     workingDirectory: launch.hostCwd ?? launch.chdir,
   };
+}
+
+/** Keep recovery accurate even when execution_status has no original command. */
+export function githubCredentialSource(
+  request: Pick<ShellExecutionRequest, "code" | "githubReadToken" | "directAuthorization">, hostHome: boolean, stderr = "",
+): Pick<ShellExecutionResult, "githubCredentialSource"> {
+  if (!/^\s*gh\s/u.test(request.code) && !hasGithubCliEvidence(stderr)) return {};
+  if (request.directAuthorization) return { githubCredentialSource: "host" };
+  return { githubCredentialSource: request.githubReadToken ? "settings" : hostHome ? "host" : "isolated" };
 }

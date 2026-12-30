@@ -32,6 +32,15 @@ export interface ShellFailureContext {
    * historical behavior.
    */
   networkPolicy?: SandboxNetworkMode | "host";
+  /**
+   * True when an unsandboxed execution passes the OS account's real `HOME`
+   * (`userInfo().homedir`) rather than isolating `HOME` to the workspace
+   * (#3160). Used to distinguish missing host logins from isolated `HOME`
+   * when `gh` reports it is unauthenticated.
+   */
+  hostHome?: boolean;
+  externalWorkspace?: boolean;
+  remoteRunner?: boolean;
 }
 
 /**
@@ -923,6 +932,42 @@ function sandboxLoopbackRefused(
   };
 }
 
+const GITHUB_CLI_UNAUTHENTICATED =
+  /To get started with GitHub CLI, please run:\s+gh auth login|not logged into any GitHub hosts/iu;
+
+/**
+ * Guide `gh` authentication failures toward host-credential escalation instead
+ * of asking users to manually paste a PAT (#3160). Matches only `gh`'s own
+ * unauthenticated messages so unrelated tools do not trigger this diagnostic.
+ */
+function githubAuthRequired(
+  exitCode: number,
+  stderr: string,
+  sandbox: SandboxKind | undefined,
+  context?: ShellFailureContext,
+): ShellExecutionDiagnostic | undefined {
+  if (exitCode === 0) return undefined;
+  if (!GITHUB_CLI_UNAUTHENTICATED.test(stderr)) return undefined;
+  const steps: string[] = [];
+  if (sandbox === "none" && context?.hostHome) {
+    steps.push("gh is using the host HOME. Check `gh auth status` and run `gh auth login` in a terminal on the same Runner as the same account.");
+  } else {
+    const platform = context?.platform;
+    steps.push(sandbox === "none"
+      ? "gh is not authenticated. HOME is isolated to the workspace."
+      : "gh is not authenticated in the sandbox.");
+    if (!context?.externalWorkspace && (!platform || platform === "linux" || platform === "darwin")) {
+      steps.push("If direct execution is available, use request_direct_execution on the same Runner for the exact command and cwd. Only after approval, call run_direct_shell with the approved scope to use that Runner account's login.");
+    }
+    if (context?.remoteRunner) {
+      steps.push("Ask the user to check GitHub authentication on the remote Runner. Local GitHub settings are not forwarded.");
+    } else {
+      steps.push("For read-only access, configure GH_TOKEN in Settings -> Connection -> GitHub access and allow api.github.com in sandbox network settings.");
+    }
+  }
+  return { code: "GITHUB_AUTH_REQUIRED", command: "gh", instruction: steps.join(" ") };
+}
+
 /**
  * Interpret a Shell failure. `stderr` stays the evidence; this only adds the
  * conclusion and the next step, and only where the wording is unambiguous.
@@ -939,5 +984,6 @@ export function shellFailureDiagnostic(
     ?? sandboxWriteDenied(exitCode, stderr, sandbox, context)
     ?? sandboxCurlWriteDenied(exitCode, stderr, sandbox, context)
     ?? sandboxNetworkDisabled(exitCode, stderr, context)
-    ?? sandboxLoopbackRefused(exitCode, stderr, context);
+    ?? sandboxLoopbackRefused(exitCode, stderr, context)
+    ?? githubAuthRequired(exitCode, stderr, sandbox, context);
 }

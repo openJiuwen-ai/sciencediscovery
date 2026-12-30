@@ -288,23 +288,8 @@ function decideShell(command: string, input: AutoApprovalInput): AutoApprovalDec
  * decide whether the request writes.
  */
 function decideGithubCli(argv: string[]): AutoApprovalDecision {
-  let index = 1;
-  // Leading global flags only select the target; any other global flag asks.
-  while (index < argv.length) {
-    const arg = argv[index]!;
-    if (arg === "-R" || arg === "--repo" || arg === "--hostname") {
-      if (index + 1 >= argv.length) return githubAsk();
-      index += 2;
-      continue;
-    }
-    if (arg.startsWith("--repo=") || arg.startsWith("--hostname=")) {
-      index += 1;
-      continue;
-    }
-    if (arg.startsWith("-")) return githubAsk();
-    break;
-  }
-  if (index >= argv.length) return githubAsk();
+  const index = githubCommandIndex(argv);
+  if (index < 0) return githubAsk();
   const command = argv[index]!;
   let rest = argv.slice(index + 1);
   if (command === "api") return decideGithubApi(rest);
@@ -316,6 +301,136 @@ function decideGithubCli(argv: string[]): AutoApprovalDecision {
   if (!Object.hasOwn(GH_READ_ONLY_COMMANDS, table)) return githubAsk();
   rest = [...rest.slice(0, subIndex), ...rest.slice(subIndex + 1)];
   return githubArguments(table, rest);
+}
+
+function githubCommandIndex(argv: string[]): number {
+  let index = 1;
+  // Leading global flags only select the target; any other global flag asks.
+  while (index < argv.length) {
+    const arg = argv[index]!;
+    if (arg === "-R" || arg === "--repo" || arg === "--hostname") {
+      if (index + 1 >= argv.length) return -1;
+      index += 2;
+      continue;
+    }
+    if (arg.startsWith("--repo=") || arg.startsWith("--hostname=")) {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) return -1;
+    break;
+  }
+  if (index >= argv.length) return -1;
+  return index;
+}
+
+const GITHUB_WRITES = new Set([
+  "pr create", "pr comment", "pr edit", "pr close", "pr reopen", "pr merge", "pr review", "pr ready", "pr update-branch", "pr lock", "pr unlock",
+  "issue create", "issue comment", "issue edit", "issue close", "issue reopen", "issue delete",
+  "release create", "release edit", "release delete", "release upload", "workflow run", "run cancel", "run rerun",
+]);
+
+export type GithubOperation = "local" | "read" | "write" | "unknown";
+interface GithubIntent {
+  operation: GithubOperation;
+  purpose?: "auth-status" | "checks";
+}
+
+/** This is a routing decision only. It never grants Shell approval. */
+export function githubCliIntent(command: string): GithubIntent | undefined {
+  if (!/\bgh\s/u.test(command)) return undefined;
+  const stages: string[][] = [];
+  const last = splitShell(command.trim(), "linux", stages);
+  if (!last) {
+    // Compound commands and expansions cannot be certified as Settings reads.
+    return /(?:^|[\s/;&|(])gh\s/u.test(command) ? { operation: "unknown" } : undefined;
+  }
+  const parts = [...stages, last];
+  const github = parts.filter(argv => /(?:^|\/)gh$/u.test(argv[0] ?? "")).map(githubStage);
+  if (parts.some(argv => (argv[0] === "env" || argv[0] === "command" || argv[0]?.includes("="))
+    && argv.slice(1).some(arg => /(?:^|\/)gh$/u.test(arg)))) return { operation: "unknown" };
+  if (!github.length) return undefined;
+  if (!stages.length) return github[0];
+  if (github.some(item => item.operation === "write")) return { operation: "write" };
+  // Never promote a mixed pipeline to a read because one stage reads GitHub.
+  const filters = new Set(["cat", "head", "tail", "grep", "jq", "cut", "wc", "tr"]);
+  if (github.every(item => item.operation === "read")
+    && parts.every(argv => argv[0] === "gh" || filters.has(argv[0] ?? ""))) return { operation: "read" };
+  return { operation: "unknown" };
+}
+
+export function githubCliOperation(command: string): GithubOperation | undefined {
+  return githubCliIntent(command)?.operation;
+}
+
+function githubStage(argv: string[]): GithubIntent {
+  const unknown: GithubIntent = { operation: "unknown" };
+  if (argv.length === 2 && ["--version", "version", "help", "--help", "-h"].includes(argv[1] ?? "")) return { operation: "local" };
+  // -R may appear before, inside or after the subcommand. Only a github.com
+  // repository can use the local Settings credential.
+  const args = ["gh"];
+  for (let i = 1; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--hostname" || arg.startsWith("--hostname=")) {
+      if ((arg === "--hostname" ? argv[++i] : arg.slice(11)) !== "github.com") return unknown;
+      continue;
+    }
+    if (arg === "-R" || arg === "--repo" || arg.startsWith("--repo=")) {
+      const repo = arg.startsWith("--repo=") ? arg.slice(7) : argv[++i];
+      if (!repo || !/^[\w.-]+\/[\w.-]+$/u.test(repo)) return unknown;
+    } else args.push(arg);
+  }
+  const [, group, verb] = args;
+  if (group === "auth" && verb === "status") {
+    if (args.some((arg, i) => arg === "-h" && args[i + 1] !== "github.com")) return unknown;
+    return decideGithubCli(args).outcome === "allow" ? { operation: "read", purpose: "auth-status" } : unknown;
+  }
+  if (args.includes("--help") || args.includes("-h")) return unknown;
+  if (group === "api") return { operation: githubApiOperation(args.slice(2)) };
+  if (verb?.includes("://") || (args[3]?.includes("://") && !args[3].startsWith("https://github.com/") && !args[3].startsWith("-"))) return unknown;
+  if (GITHUB_WRITES.has(group + " " + verb)) return { operation: "write" };
+  if (decideGithubCli(args).outcome !== "allow") return unknown;
+  return group === "pr" && verb === "checks" ? { operation: "read", purpose: "checks" } : { operation: "read" };
+}
+
+function githubApiOperation(args: string[]): GithubOperation {
+  let endpoint: string | undefined;
+  let method: string | undefined;
+  let body = false;
+  let query: string | undefined;
+  const values = new Set(["-q", "--jq", "-t", "--template", "-p", "--preview", "--cache",
+    "-H", "--header", "-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"]);
+  const switches = new Set(["--paginate", "--slurp", "-i", "--include", "--silent", "--verbose", "--allow-escape-sequences"]);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (!arg.startsWith("-")) {
+      if (endpoint || arg.includes("://")) return "unknown";
+      endpoint = arg;
+      continue;
+    }
+    if (switches.has(arg)) continue;
+    const name = arg.startsWith("--") ? arg.split("=")[0]! : arg.slice(0, 2);
+    if (!values.has(name)) return "unknown";
+    const value = arg === name ? args[++i] : arg.slice(name.length).replace(/^=/u, "");
+    if (!value) return "unknown";
+    if (name === "-H" || name === "--header") {
+      if (!/^(?:Accept|X-GitHub-Api-Version|Content-Type):/iu.test(value)) return "unknown";
+    } else if (name === "-X" || name === "--method") {
+      if (method) return "unknown";
+      method = value.toUpperCase();
+    } else if (["-f", "-F", "--field", "--raw-field", "--input"].includes(name)) {
+      body = true;
+      if (value.startsWith("query=")) query = value.slice(6);
+    }
+  }
+  if (!endpoint) return "unknown";
+  if (/^\/?graphql(?:\?|$)/iu.test(endpoint)) {
+    // A document may contain multiple operations. Never assume a read from
+    // the HTTP method, an operation name or an opaque file reference.
+    return query && /\bmutation\b/iu.test(query) ? "write" : "unknown";
+  }
+  if (!method) return body ? "write" : "read";
+  return /^(GET|HEAD)$/u.test(method) ? "read" : /^(POST|PUT|PATCH|DELETE)$/u.test(method) ? "write" : "unknown";
 }
 
 function githubAsk(): AutoApprovalDecision {
@@ -1003,13 +1118,17 @@ function resolveOrFallback(resolve: (candidate: string) => string | undefined, c
  * line becomes `ask`.
  */
 export function tokenizeShell(command: string, platform: AutoApprovalPlatform = "linux"): string[] | undefined {
+  return splitShell(command, platform);
+}
+
+function splitShell(command: string, platform: AutoApprovalPlatform, stages?: string[][]): string[] | undefined {
   const argv: string[] = [];
   let current = "";
   let started = false;
   let quote: "'" | '"' | undefined;
   for (let index = 0; index < command.length; index += 1) {
     const character = command[index]!;
-    if (character === "\n" || character === "\r") return undefined;
+    if ((character === "\n" || character === "\r") && !(stages && quote)) return undefined;
     if (quote === "'") {
       if (character === "'") quote = undefined;
       else current += character;
@@ -1032,6 +1151,14 @@ export function tokenizeShell(command: string, platform: AutoApprovalPlatform = 
     if (character === "'" || character === '"') {
       quote = character;
       started = true;
+      continue;
+    }
+    if (stages && character === "|") {
+      if (started) argv.push(current);
+      if (!argv.length) return undefined;
+      stages.push(argv.splice(0));
+      current = "";
+      started = false;
       continue;
     }
     // A bare backslash is an escape in the managed POSIX-style bash on every

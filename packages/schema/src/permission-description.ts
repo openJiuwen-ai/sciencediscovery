@@ -48,6 +48,8 @@ export type PermissionDescription =
     command: string;
     cwd: string;
     kind: "direct-host";
+    executeAfterApproval?: boolean;
+    externalScopeId?: string;
     runnerId: string;
     subagentId?: string;
     target: string;
@@ -232,11 +234,14 @@ export function normalizePermissionDescription(value: unknown): PermissionDescri
       const command = text(raw.command, MAX_COMMAND);
       if (!runnerId || !command) return undefined;
       const subagentId = text(raw.subagentId);
+      const externalScopeId = text(raw.externalScopeId);
       return {
         account: text(raw.account) ?? "",
         command,
         cwd: text(raw.cwd, MAX_PATH) ?? "",
         kind: "direct-host",
+        ...(raw.executeAfterApproval === true ? { executeAfterApproval: true } : {}),
+        ...(externalScopeId ? { externalScopeId } : {}),
         runnerId,
         ...(subagentId ? { subagentId } : {}),
         target: text(raw.target) ?? "",

@@ -56,7 +56,7 @@ test("a subagent in an external-workspace Project hides direct tools and keeps i
   assert.equal(toolNames.has("run_shell"), true);
   const { systemPrompt } = composeSystemPrompt(agentOptions, toolNames, []);
   assert.match(systemPrompt, /external host workspace folder/);
-  assert.match(systemPrompt, /Direct host execution \(request_direct_execution \/ run_direct_shell\) is not available for an external workspace Project/);
+  assert.match(systemPrompt, /Direct host execution is unavailable to subagents/);
   assert.doesNotMatch(systemPrompt, /Sandbox and direct tools are peers/);
 
   let privileges = 0;
@@ -98,7 +98,7 @@ test("a subagent in an external-workspace Project hides direct tools and keeps i
   });
   await assert.rejects(
     bindings.directExecution!.request({ command: "ls -1", cwd: "" }),
-    /Direct host execution is not available for an external workspace Project; run the command in the sandboxed workspace instead/,
+    /Direct host execution is unavailable to subagents/,
   );
   assert.equal(privileges, 0, "direct execution is refused before consent");
   await assert.rejects(

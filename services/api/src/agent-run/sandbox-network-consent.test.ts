@@ -274,3 +274,16 @@ test("transport errors and observed rejection preserve incomplete outcomes, incl
   const result = await f.consent.observe({ networkDeniedHosts: input.hosts }, "local");
   assert.equal(result.networkPermission?.state, "blocked"); assert.match(result.networkPermission!.instruction, /user denied/);
 });
+
+test("scoped network retry rejects changed execution identity without spending consent", async () => {
+  const f = fixture();
+  const scope = { code: "gh run view 1 --log", cwd: "", identity: "runner-a", githubCredentials: "settings" as const };
+  const result = await f.consent.observe({ networkDeniedHosts: input.hosts }, "local", undefined, scope, "user_once");
+  const id = result.networkPermission?.authorizationId;
+  assert.ok(id);
+  assert.doesNotMatch(JSON.stringify(result), /runner-a/);
+  await assert.rejects(f.consent.consume(id, "local", undefined, "runner-b"), /credential changed/);
+  assert.equal(f.consent.isAuthorizationActive(id), true);
+  await f.consent.consume(id, "local", undefined, "runner-a");
+  assert.equal(f.consent.isAuthorizationActive(id), false);
+});

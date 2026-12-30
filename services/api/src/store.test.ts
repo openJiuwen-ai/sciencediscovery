@@ -6778,14 +6778,24 @@ test("Always Allow covers host commands, and a matching grant covers the command
   assert.equal(first.allowed, false);
   if (first.allowed) throw new Error("Expected consent");
   const decision = await store.decidePermissionRequest(first.request.id, "allow_matching");
-  assert.match(decision.grant?.resource ?? "", /^direct-class:gh issue edit@[0-9a-f]{16}$/,
-    "the grant covers the command class on the host it was made for, not the exact string #2136 rejected");
-
-  // The same subcommand runs without a second card, and a flag after it does
-  // not cancel the class; a sibling subcommand, another program, or the same
-  // words on another Runner or workspace asks.
-  assert.equal((await ask("gh issue edit 2", "direct:edit-2")).allowed, true);
-  assert.equal((await ask("gh issue edit 3 --title y", "direct:edit-flag")).allowed, true);
+  assert.match(decision.grant?.resource ?? "", /^github-v2:write:[0-9a-f]{64}@[0-9a-f]{16}$/);
+  assert.equal((await ask("gh issue edit 2136", "direct:same")).allowed, true);
+  const fresh = async (command: string) => {
+    const result = await ask(command, "direct:" + command);
+    if (result.allowed) throw new Error("Expected separate GitHub consent");
+    await store.decidePermissionRequest(result.request.id, "deny");
+  };
+  await fresh("gh issue edit 2");
+  await fresh("gh issue edit 3 --title y");
+  for (const [read, write] of [
+    ["gh api repos/o/r/issues", "gh api repos/o/r/issues --method POST --raw-field title=test"],
+    ["gh pr review 1 --comment -b hi", "gh pr review 1 --approve"],
+  ] as const) {
+    const initial = await ask(read, "direct:" + read);
+    if (initial.allowed) throw new Error("Expected fresh consent");
+    await store.decidePermissionRequest(initial.request.id, "allow_matching");
+    await fresh(write);
+  }
   const sibling = await ask("gh issue close 1", "direct:close");
   assert.equal(sibling.allowed, false, "gh issue close is its own class, not gh issue edit");
   if (sibling.allowed) throw new Error("Expected consent");
@@ -6820,7 +6830,7 @@ test("Always Allow covers host commands, and a matching grant covers the command
 
   // Revoking the grant puts the class back behind a card.
   await store.revokePermissionGrant(decision.grant!.id);
-  const revoked = await ask("gh issue edit 3", "direct:revoked");
+  const revoked = await ask("gh issue edit 2136", "direct:revoked");
   assert.equal(revoked.allowed, false);
   if (revoked.allowed) throw new Error("Expected consent");
 

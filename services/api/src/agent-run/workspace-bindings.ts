@@ -26,12 +26,12 @@ import type {
   RunStreamEvent,
 } from "@sciencediscovery/schema";
 import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
-import { RunnerUnavailableError } from "@sciencediscovery/workspace";
-import { epochDirectoryMounts, epochSandboxNetworkAccess, normalizePermissionDescription, redactPermissionCommand } from "@sciencediscovery/schema";
+import { GithubSettingsUnavailableError, RunnerUnavailableError, shellUsesHostLogin } from "@sciencediscovery/workspace";
+import { allowedDomainMatches, epochDirectoryMounts, epochSandboxNetworkAccess, normalizePermissionDescription, redactPermissionCommand } from "@sciencediscovery/schema";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
-import { createOperationalLogger, shortErrorMessage } from "@sciencediscovery/operational-logging";
+import { createOperationalLogger } from "@sciencediscovery/operational-logging";
 
 import { prepareShellExecutionContext, type ProvenanceRecorder } from "@sciencediscovery/provenance";
 import type { McpGovernanceBroker } from "@sciencediscovery/data-source";
@@ -39,7 +39,7 @@ import { listPtcAllowedTools, ptcToolKey, type McpSourceRegistry } from "@scienc
 import type { RunnerClient } from "@sciencediscovery/executor";
 import type { SessionStore } from "../store.js";
 import { resolveEnvironmentInstallRequest } from "../environment-sources.js";
-import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
+import { githubCliIntent, githubCliOperation, type AgentPermissionRuntime } from "@sciencediscovery/governance";
 import { defaultPtcSocketDir, startPtcBridge, type PtcBridgeOptions } from "../mcp/ptc-bridge.js";
 import { createSandboxNetworkConsent } from "./sandbox-network-consent.js";
 import { createDirectoryConsent } from "./directory-consent.js";
@@ -50,7 +50,7 @@ import { ScheduleError } from "../schedule/errors.js";
 
 type ExecutionBindings = Pick<
   WorkspaceAgentOptions,
-  "sandboxNetwork" | "directoryAccess" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "schedules" | "runnerReadiness"
+  "githubShell" | "sandboxNetwork" | "directoryAccess" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "schedules" | "runnerReadiness"
 >;
 
 // Only dispatched executions own a listener. Admission can reject, replay an
@@ -144,6 +144,7 @@ export interface WorkspaceExecutionBindingOptions {
    *  Project's direct-host-execution and local-Runner limits without sending
    *  the external folder to the Runner as this workspace's root. */
   externalWorkspaceProject?: boolean;
+  localExecution?: import("@sciencediscovery/schema").LocalShellMode;
   /** Optional governed PTC bridge dependencies for `run_shell(ptc_sources=...)`. */
   ptc?: {
     broker: Pick<McpGovernanceBroker, "invoke">;
@@ -204,30 +205,33 @@ export function createWorkspaceExecutionBindings(
    * Spread into the recorder options, which keeps the field absent — rather
    * than explicitly undefined — for a sandbox with no network.
    */
-  const sandboxEgressProxy = (epoch = options.permission.getEpoch()): { sandboxEgressProxy?: ResolvedProxy } => {
+  const sandboxEgressProxy = (hostNetwork: boolean | undefined, epoch = options.permission.getEpoch()): { sandboxEgressProxy?: ResolvedProxy } => {
+    // Host networking never dials through the sandbox proxy. Do not decrypt
+    // its credentials or let a stale proxy configuration block this route.
+    if (hostNetwork) return {};
     const resolved = options.store.resolveSandboxEgressProxy(epoch);
     return resolved ? { sandboxEgressProxy: resolved } : {};
   };
-  /**
-   * The read-only GitHub token the local Runner exports as GH_TOKEN to a
-   * sandboxed shell. Read per execution so a settings change lands on the next
-   * run without an epoch rotation; a remote Runner never receives it (the token
-   * belongs to this host and is not shipped to another machine). Spread into
-   * the recorder options, which strips it from the persisted execution context
-   * and removes it from the restart-safe digest. A token that cannot be read
-   * degrades to no injection instead of failing the shell.
-   */
-  const githubReadToken = async (runnerId: string): Promise<{ githubReadToken?: string }> => {
-    if (runnerId !== "local") return {};
-    const read = options.store.getGithubSandboxToken;
-    if (typeof read !== "function") return {};
-    try {
-      const token = await read.call(options.store);
-      return token ? { githubReadToken: token } : {};
-    } catch (error) {
-      executionLogger().warn("github_read_token_unavailable", { errorMessage: shortErrorMessage(error) });
+  // Resolve once, after approval and readiness. Only the dispatch request
+  // carries the token. The recorder strips it from restart-safe context.
+  const githubReadToken = async (
+    target: { runnerId: string; hostLogin?: boolean }, requested?: "settings",
+  ): Promise<{ githubReadToken?: string }> => {
+    if (target.runnerId !== "local") {
+      if (requested) throw new GithubSettingsUnavailableError();
       return {};
     }
+    if (target.hostLogin && !requested) return {};
+    try {
+      const token = await options.store.getGithubSandboxToken?.();
+      if (token?.trim()) return { githubReadToken: token };
+    } catch {
+      executionLogger().warn("github_read_token_unavailable", {});
+    }
+    // A missing default must not break unrelated sandbox commands. An
+    // explicit choice must never silently fall through to a different account.
+    if (requested) throw new GithubSettingsUnavailableError();
+    return {};
   };
   /**
    * The NPU cards the operator ticked for whichever Runner this execution
@@ -250,6 +254,10 @@ export function createWorkspaceExecutionBindings(
     runnerId: string;
     runnerClient: RunnerClient;
     runnerWorkspaceKey?: string;
+    hostNetwork?: boolean;
+    hostLogin?: boolean;
+    runnerInstance?: string;
+    sandbox?: SandboxKind;
     skillPackagesRoot?: string;
   } => {
     const requested = machine?.trim();
@@ -504,6 +512,11 @@ export function createWorkspaceExecutionBindings(
     }
     options.store.assertSessionWritable(options.sessionId);
     signal?.throwIfAborted();
+    target.runnerInstance = runner.capability?.instanceId;
+    target.sandbox = runner.capability?.sandbox;
+    target.hostLogin = shellUsesHostLogin(runner.capability);
+    target.hostNetwork = target.runnerId === "local" && runner.capability?.sandbox === "none"
+      && runner.capability.hostNetwork === true;
     return target;
   };
   const networkConsent = createSandboxNetworkConsent({ ...options,
@@ -585,7 +598,7 @@ export function createWorkspaceExecutionBindings(
       signal?: AbortSignal,
       toolCallId?: string,
       machine?: string,
-      environment?: { environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] } & import("@sciencediscovery/schema").ShellRecoveryOptions,
+      environment?: { githubCredentials?: "settings"; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] } & import("@sciencediscovery/schema").ShellRecoveryOptions,
     ) => {
       options.store.assertSessionWritable(options.sessionId);
       let target = resolveExecutionTarget(machine);
@@ -681,6 +694,26 @@ export function createWorkspaceExecutionBindings(
           turnId: options.executionId,
         };
       }
+      // A planned Settings read must not silently dispatch without its credential
+      // when decryption fails. Resolve before spending either one-use ticket.
+      const settingsRoute = target.runnerId === "local" && (!target.hostLogin || environment?.githubCredentials === "settings");
+      const operation = settingsRoute ? githubCliOperation(code) : undefined;
+      const requiresSettings = environment?.githubCredentials === "settings" || (operation && operation !== "local"
+        && options.store.getGithubAccessSettings?.().tokenConfigured);
+      const cannotInject = operation === "write" || operation === "unknown";
+      if (cannotInject && requiresSettings) {
+        throw new GithubSettingsUnavailableError("Settings credentials cannot be used for this write or unverified operation. Request host consent or use the host login. No command ran.");
+      }
+      const credentials = cannotInject ? {} : await githubReadToken(target, requiresSettings ? "settings" : undefined);
+      // A retry can reuse approval only on the original execution route.
+      // Compare the actual credential after readiness, including token rotation.
+      const networkScope = {
+        ...scope,
+        githubCredentials: environment?.githubCredentials,
+        identity: createHash("sha256").update(JSON.stringify([target.runnerInstance, target.sandbox,
+          target.hostLogin, target.hostNetwork, target.runnerWorkspaceKey, environmentId, kernelMode,
+          credentials.githubReadToken])).digest("hex"),
+      };
       // D1: consume the directory ticket after the shell approval so a
       // blocked/denied shell card never burns a one-use mount authorization.
       // The mounts ride the epoch, not the request: the derived epoch is the
@@ -689,7 +722,7 @@ export function createWorkspaceExecutionBindings(
       const permissionEpoch = permissionEpochForRunner(
         environment?.directoryAuthorizationId !== undefined
           ? await directoryConsent.consume(environment.directoryAuthorizationId, target.runnerId, signal)
-          : await networkConsent.consume(environment?.networkAuthorizationId, target.runnerId, signal),
+          : await networkConsent.consume(environment?.networkAuthorizationId, target.runnerId, signal, networkScope.identity),
         target.runnerId,
       );
       return {
@@ -716,15 +749,15 @@ export function createWorkspaceExecutionBindings(
         ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
         ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}),
         ...(!target.runnerWorkspaceKey && options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
-        ...sandboxEgressProxy(permissionEpoch),
-        ...await githubReadToken(target.runnerId),
+        ...sandboxEgressProxy(target.hostNetwork, permissionEpoch),
+        ...credentials,
         sessionId: options.sessionId,
         signal,
         ...(toolCallId ? { toolCallId } : {}),
         turnId: options.executionId,
         workspaceRoot: options.workspaceRoot,
         parentSubagentId: options.parentSubagentId, explicitHandoff: options.explicitHandoff,
-      }, shellApprovalSource };
+      }, shellApprovalSource, networkScope };
   };
   const executionOwner = { sessionId: options.sessionId, agentId: options.agentId };
   const reconcileExecution = (id: string, signal?: AbortSignal) => options.store.shellExecutions.reconcile(id, executionOwner, {
@@ -763,7 +796,7 @@ export function createWorkspaceExecutionBindings(
     return job;
   };
   // Per-binding tickets cannot be inherited by a child or a later Agent run.
-  const directTickets = new Map<string, { command: string; cwd: string; target: string; account: string; workspaceRoot: string; runnerId: string; runnerWorkspaceKey?: string; grantId?: string }>();
+  const directTickets = new Map<string, { command: string; cwd: string; target: string; account: string; workspaceRoot: string; runnerId: string; runnerWorkspaceKey?: string; externalScopeId?: string; grantId?: string }>();
   // An approval dispatches once, so a consumed id must not be reported as one
   // that never existed. Keep a bounded record of this run's consumed ids.
   const consumedDirectTickets = new Set<string>();
@@ -777,8 +810,8 @@ export function createWorkspaceExecutionBindings(
   };
   const directScope = async (runnerId: string, cwdValue: string, signal?: AbortSignal) => {
     signal?.throwIfAborted();
-    if (externalWorkspaceProject) {
-      throw new Error("Direct host execution is not available for an external workspace Project; run the command in the sandboxed workspace instead");
+    if (options.externalWorkspaceProject) {
+      throw new Error("Direct host execution is unavailable to subagents of external workspace Projects");
     }
     const target = resolveExecutionTarget(runnerId);
     options.store.assertSessionWritable(options.sessionId);
@@ -788,12 +821,26 @@ export function createWorkspaceExecutionBindings(
     if (options.store.shellExecutions.list(executionOwner).some(record => record.runnerId === runnerId && record.state === "unknown")) {
       throw new Error("Reconcile the unknown target execution outcome before authorizing more host side effects");
     }
+    const external = options.workspaceExternalRoot;
+    if (external) {
+      const session = options.store.getSession(options.sessionId);
+      const status = session && await options.store.projectWorkspaceStatus(session.projectId);
+      if (status?.workspaceKind !== "external" || !status.exists || !status.writable
+        || options.workspaceRoot !== external || options.store.externalRootForSession(options.sessionId) !== external) {
+        throw new Error("External workspace changed or is unavailable. Check the Project folder before requesting consent.");
+      }
+    }
     const runner = await checkRunner(runnerId, signal, true);
     if (!runner.connected) throw new Error("Direct execution requires a reachable Runner. Ask the user or network administrator to check the Runner service, connection and authentication; SSH repair is not provided.");
     const capability = await target.runnerClient.directExecutionCapability(signal, {
-      ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : { workspaceRoot: options.workspaceRoot }), cwd: cwdValue,
+      ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : { workspaceRoot: options.workspaceRoot }),
+      ...(external ? { workspaceExternalRoot: external } : {}), cwd: cwdValue,
     });
     if (!capability.available || capability.workspaceRoot === undefined || capability.cwd === undefined) throw new Error("Target direct shell workspace capability is unavailable");
+    if (external && (capability.workspaceRoot !== external || !capability.externalScopeId
+      || options.store.externalRootForSession(options.sessionId) !== external)) {
+      throw new Error("Runner did not confirm the current external workspace");
+    }
     // Re-resolve after network I/O: removal from the Session must revoke access.
     resolveExecutionTarget(runnerId);
     signal?.throwIfAborted();
@@ -801,6 +848,7 @@ export function createWorkspaceExecutionBindings(
     // or stored. A Runner that still reports "" is normalized here so the card,
     // the description and the ticket can never carry different roots (#1696).
     return { cwd: capability.cwd || ".", workspaceRoot: capability.workspaceRoot, target: capability.target, account: capability.account,
+      ...(external ? { externalScopeId: capability.externalScopeId } : {}),
       runnerId, ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}) };
   };
   const common: ExecutionBindings = {
@@ -815,12 +863,14 @@ export function createWorkspaceExecutionBindings(
         if (!input.command.trim() || input.command.length > 20000) throw new Error("Provide a nonempty command of at most 20000 characters");
         const scope = await directScope(runnerId, input.cwd, signal);
         const resource = "direct:" + createHash("sha256").update(JSON.stringify({ ...scope,
-          run: options.executionId, agent: options.agentId, session: options.sessionId, command: input.command })).digest("hex");
+          run: options.executionId, agent: options.agentId, session: options.sessionId, command: input.command, executeAfterApproval: input.executeAfterApproval })).digest("hex");
         const authorization = await options.permission.requirePrivilege({ action: "direct_code", executionId: options.executionId,
           toolCallId, resource, signal,
-          summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its declared subcommands, or the exact line for a program with no declared subcommand — for the rest of this Session on this same Runner, target, account, workspace and cwd, until it is revoked; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. There is no fixed TTL. Approval does not execute. Command:\n${input.command}`,
+          summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its declared subcommands, or the exact line for a program with no declared subcommand — for the rest of this Session on this same Runner, target, account, workspace and cwd, until it is revoked; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. For gh, only the exact command and submission mode match. There is no fixed TTL. ${input.executeAfterApproval ? "Approval immediately runs this command once." : "Approval does not execute."} Command:\n${input.command}`,
           description: {
             account: scope.account, command: input.command, cwd: scope.cwd, kind: "direct-host",
+            ...(input.executeAfterApproval ? { executeAfterApproval: true } : {}),
+            ...(scope.externalScopeId ? { externalScopeId: scope.externalScopeId } : {}),
             runnerId: scope.runnerId, target: scope.target, workspaceRoot: scope.workspaceRoot, ...permissionScope(),
           } });
         signal?.throwIfAborted();
@@ -830,7 +880,7 @@ export function createWorkspaceExecutionBindings(
         if (directTickets.size >= 128) throw new Error("Too many unused direct approvals in this run");
         directTickets.set(authorization.id, { ...scope, command: input.command, grantId: authorization.permissionGrantId });
         return { authorizationId: authorization.id, ...scope, command: input.command, dispatched: false,
-          instruction: "No code executed. Confirm these values in a NEW run_direct_shell call. Use a new consent request for any changed scope." };
+          instruction: "No code executed. In a NEW run_direct_shell call, use authorizationId as authorization_id and copy command, cwd, target and account exactly. It waits briefly for completion. Check execution_status only if still pending. Changed scope requires new consent." };
       },
       start: async (input, signal, toolCallId) => {
         signal?.throwIfAborted();
@@ -854,7 +904,8 @@ export function createWorkspaceExecutionBindings(
         directTickets.delete(input.authorizationId);
         noteConsumedDirectTicket(input.authorizationId);
         const scope = await directScope(ticket.runnerId, input.cwd, signal);
-        if (scope.runnerWorkspaceKey !== ticket.runnerWorkspaceKey || scope.cwd !== ticket.cwd || scope.workspaceRoot !== ticket.workspaceRoot || scope.target !== ticket.target || scope.account !== ticket.account) throw new Error("Direct target/account/workspace changed");
+        if (scope.externalScopeId !== ticket.externalScopeId || scope.runnerWorkspaceKey !== ticket.runnerWorkspaceKey
+          || scope.cwd !== ticket.cwd || scope.workspaceRoot !== ticket.workspaceRoot || scope.target !== ticket.target || scope.account !== ticket.account) throw new Error("Direct target/account/workspace changed");
         if (ticket.grantId && options.store.getPermissionGrant(ticket.grantId)?.state !== "active") throw new Error("Direct execution grant was revoked");
         signal?.throwIfAborted();
         const directAuthorization = { authorizationId: input.authorizationId, ...scope, runId: options.executionId, agentId: options.agentId };
@@ -869,6 +920,7 @@ export function createWorkspaceExecutionBindings(
           artifactPathPrefix: options.artifactPathPrefix, parentSubagentId: options.parentSubagentId, explicitHandoff: options.explicitHandoff,
           permissionEpoch: permissionEpochForRunner(options.permission.getEpoch(), ticket.runnerId), runnerId: ticket.runnerId, runnerClient: resolveExecutionTarget(ticket.runnerId).runnerClient,
           ...(ticket.runnerWorkspaceKey ? { runnerWorkspaceKey: ticket.runnerWorkspaceKey } : {}),
+          ...(options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
           ...(resolveExecutionTarget(ticket.runnerId).remoteHostAlias ? { remoteHostAlias: resolveExecutionTarget(ticket.runnerId).remoteHostAlias } : {}),
           sessionId: options.sessionId, toolCallId, turnId: options.executionId, workspaceRoot: ticket.workspaceRoot,
         })));
@@ -1128,7 +1180,7 @@ export function createWorkspaceExecutionBindings(
         ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
         ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}),
         ...(!target.runnerWorkspaceKey && options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
-        ...sandboxEgressProxy(),
+        ...sandboxEgressProxy(target.hostNetwork),
         sessionId: options.sessionId,
         signal,
         ...(toolCallId ? { toolCallId } : {}),
@@ -1138,15 +1190,44 @@ export function createWorkspaceExecutionBindings(
       });
     },
     executeShell: async (...args) => {
-      const { ptcOptions, prepared, shellApprovalSource } = await prepareShell(...args);
+      const { ptcOptions, prepared, shellApprovalSource, networkScope } = await prepareShell(...args);
       return withPtcBridge(ptcOptions, async (bridge) =>
         networkConsent.observe(await options.provenanceRecorder.executeShell({ ...prepared, ...bridge }), prepared.runnerId, args[2],
-          { code: prepared.code, cwd: prepared.cwd ?? "" }, shellApprovalSource));
+          networkScope, shellApprovalSource));
     },
     sandboxKindFor,
+    githubShell: {
+      execution: options.localExecution,
+      externalSubagent: options.externalWorkspaceProject,
+      operation: githubCliOperation,
+      purpose: command => githubCliIntent(command)?.purpose,
+      status: () => {
+        // Tool construction must still work when local settings storage is unavailable.
+        if (!options.store.getGithubAccessSettings) return undefined;
+        let settings: import("@sciencediscovery/schema").GithubAccessSettings;
+        try {
+          settings = options.store.getGithubAccessSettings();
+        } catch {
+          return undefined;
+        }
+        const access = epochSandboxNetworkAccess(options.permission.getEpoch());
+        return {
+          tokenConfigured: settings.tokenConfigured,
+          tokenUnreadable: settings.tokenUnreadable,
+          apiAllowed: access.mode === "open" || (access.mode === "domain-allowlist"
+            && allowedDomainMatches(access.allowedDomains, "api.github.com", 443)),
+        };
+      },
+      capability: async signal => {
+        const timeout = AbortSignal.timeout(SANDBOX_KIND_TIMEOUT_MS);
+        return resolveExecutionTarget("local").runnerClient
+          .executionCapability(false, signal ? AbortSignal.any([signal, timeout]) : timeout)
+          .catch(() => undefined);
+      },
+    },
     shellExecutions: {
       start: async (code, environment, signal, toolCallId, runnerId) => {
-        const { ptcOptions, prepared, shellApprovalSource } = await prepareShell(code, "ephemeral", signal, toolCallId, runnerId, environment);
+        const { ptcOptions, prepared, shellApprovalSource, networkScope } = await prepareShell(code, "ephemeral", signal, toolCallId, runnerId, environment);
         const workspaceId = options.store.workspaceIdentity(options.sessionId, options.agentId, prepared.runnerId).id;
         return delivered(await options.store.shellExecutions.start(executionOwner, {
           background: environment.background,
@@ -1156,7 +1237,7 @@ export function createWorkspaceExecutionBindings(
         }, () => resolveExecutionTarget(runnerId).runnerClient,
         (id, dispatch, completionStatus) => withPtcBridge(ptcOptions, async (bridge) =>
           networkConsent.observe(await options.provenanceRecorder.executeShell({ ...prepared, ...bridge, signal: undefined, executionId: id, dispatch, completionStatus }), prepared.runnerId, undefined,
-              { code: prepared.code, cwd: prepared.cwd ?? "" }, shellApprovalSource)),
+              networkScope, shellApprovalSource)),
         (id) => prepareShellExecutionContext({ ...prepared, executionId: id }),
         (context, failure) => options.provenanceRecorder.commitExistingShellExecutionFailure(context, failure),
         environment.recoveryContext ? { context: environment.recoveryContext,
@@ -1330,7 +1411,7 @@ export function createWorkspaceExecutionBindings(
           ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
           ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}),
           ...(!target.runnerWorkspaceKey && options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
-          ...sandboxEgressProxy(),
+          ...sandboxEgressProxy(target.hostNetwork),
           sessionId: options.sessionId,
           signal,
           ...(toolCallId ? { toolCallId } : {}),

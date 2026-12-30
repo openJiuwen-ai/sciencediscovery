@@ -14,6 +14,7 @@
 
 import { lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
+import { GithubSettingsUnavailableError, githubFailure, githubGuidance, planGithubShell, type GithubShell } from "./github-shell.js";
 import { ArtifactPublicationError, type ArtifactPublicationFailure } from "./publication-error.js";
 import { RunnerUnavailableError, runnerBlockedModelText } from "./runner-readiness.js";
 import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -172,6 +173,9 @@ function directoryArgumentRecovery(error: unknown) {
 
 function sandboxNetworkArgumentRecovery(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof Error && "code" in error && error.code === "SANDBOX_NETWORK_IDENTITY_CHANGED") {
+    return invalidToolArguments(message);
+  }
   if (SANDBOX_NETWORK_PURPOSE_ERROR.test(message)) {
     return invalidToolArguments(
       "Invalid request_sandbox_network arguments: purpose must be a short reason from 1 to 100 characters. "
@@ -191,17 +195,22 @@ function sandboxNetworkArgumentRecovery(error: unknown) {
 /** Keep the model-facing Shell result focused on facts it can act on.
  * The execution ledger and provenance store retain the complete record. */
 function shellExecutionModelView(execution: Pick<AgentShellExecution,
-  "error" | "finalization" | "id" | "observation" | "outcome" | "recovery" | "result" | "state">): Record<string, unknown> {
+  "error" | "finalization" | "id" | "observation" | "outcome" | "recovery" | "result" | "state" | "command">,
+  direct = false, runnerId?: string, githubShell?: GithubShell): Record<string, unknown> {
   const result = execution.result;
+  const github = result && execution.state === "completed"
+    ? githubFailure(result, execution.command, runnerId, direct, githubShell?.externalSubagent, githubShell) : undefined;
   const pending = execution.state === "queued" || execution.state === "running";
   // Records written before `outcome` existed carry none, so derive it from the
   // same rule the runner used rather than treating a non-zero exit as failure.
   const outcome = execution.outcome ?? executionOutcome(execution.state, result);
+  const checksPending = github?.code === "GITHUB_CHECKS_PENDING";
   const lastError = execution.observation?.lastError;
   const instruction = execution.state === "unknown"
     ? `Original execution outcome is unconfirmed. Use execution_status to re-synchronize the same ID and execution_logs for retained output. Do not create a replacement or resume from a checkpoint while its process state is unknown. If execution_status cannot confirm the outcome, call execution_cancel(execution_id="${execution.id}") to explicitly settle it as cancelled (it may have run; inspect workspace side effects before continuing) so this workspace accepts new work.`
     : pending
       ? `Execution is still running or queued. The wait ended, not the command. Wait with execution_status(execution_id="${execution.id}", wait_ms=120000) (up to ${MAX_EXECUTION_STATUS_WAIT_MS}) or do independent non-shell work first; read logs without a shell lock via read_file or execution_logs. Never run sleep, tail, sed, or another run_shell to check on it, and do not resubmit it.`
+      : checksPending ? github.instruction
       : outcome === "command-failed"
         // The distinction #2058 asked for: the runner worked, the command said no.
         ? "The command ran to completion and exited non-zero. That is the command's own result, not an execution failure: read exitCode, stdout and stderr before deciding what to do next, and do not retry the same command unchanged."
@@ -212,16 +221,17 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
   return {
     executionId: execution.id,
     state: execution.state,
-    ...(outcome ? { outcome } : {}),
+    ...(checksPending ? { outcome: "checks-pending" } : outcome ? { outcome } : {}),
     ...(result ? {
       exitCode: result.exitCode,
+      ...(result.githubCredentialSource ? { githubCredentialSource: result.githubCredentialSource } : {}),
       // The effective policy is a fact the model needs to explain a blocked
       // command (#1593): without it a `none`-mode resolver error reads as a
       // DNS outage. `host` marks unrestricted direct execution.
       ...(result.networkPolicy !== undefined ? { networkPolicy: result.networkPolicy } : {}),
       ...(result.stdout !== undefined ? { stdout: result.stdout } : {}),
       ...(result.stderr !== undefined ? { stderr: result.stderr } : {}),
-      ...(result.diagnostic ? { diagnostic: {
+      ...(github ? { diagnostic: github } : result.diagnostic ? { diagnostic: {
         code: result.diagnostic.code,
         ...(result.diagnostic.command !== undefined ? { command: result.diagnostic.command } : {}),
         ...(result.diagnostic.path !== undefined ? { path: result.diagnostic.path } : {}),
@@ -311,8 +321,8 @@ function shellExecutionAuditView(execution: AgentShellExecution, modelView: Reco
  * of repeatedly copying retained stdout/stderr and the complete Runner record.
  * Timing is carried alongside the state so callers can tell how long a finished
  * command took without re-running it (#2406). */
-function shellExecutionStatusView(execution: AgentShellExecution): Record<string, unknown> {
-  const view = shellExecutionModelView(execution);
+function shellExecutionStatusView(execution: AgentShellExecution, direct: boolean, githubShell?: GithubShell): Record<string, unknown> {
+  const view = shellExecutionModelView(execution, direct, execution.runnerId, githubShell);
   const { stdout: _stdout, stderr: _stderr, ...status } = view;
   const startedAt = execution.startedAt ?? execution.result?.startedAt;
   const finishedAt = execution.finishedAt ?? execution.result?.finishedAt;
@@ -569,6 +579,7 @@ function scheduleTimingFromParams(params: {
 }
 
 export interface WorkspaceToolOptions {
+  githubShell?: GithubShell;
   /** Model-facing name when the executor has a native attachment reader. */
   projectArtifactReadTool?: "read_project_artifact";
   /** Derived by the executor when its mounted MCP tools include a PTC-eligible source. */
@@ -620,7 +631,7 @@ export interface WorkspaceToolOptions {
   };
 
   directExecution?: {
-    request(input: { operationId?: string; runnerId?: string; command: string; cwd: string }, signal?: AbortSignal, toolCallId?: string): Promise<unknown>;
+    request(input: { executeAfterApproval?: boolean; operationId?: string; runnerId?: string; command: string; cwd: string }, signal?: AbortSignal, toolCallId?: string): Promise<unknown>;
     start(input: { authorizationId: string; command: string; cwd: string; target: string; account: string }, signal?: AbortSignal, toolCallId?: string): Promise<unknown>;
   };
   runnerReadiness?: {
@@ -655,7 +666,7 @@ export interface WorkspaceToolOptions {
     }, signal?: AbortSignal): Promise<unknown>;
   };
   shellExecutions?: {
-    start(code: string, input: { background?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
+    start(code: string, input: { githubCredentials?: "settings"; background?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     wait(id: string, waitMs: number, signal?: AbortSignal): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     list(): import("@sciencediscovery/schema").AgentShellExecution[];
     get(id: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
@@ -703,7 +714,7 @@ export interface WorkspaceToolOptions {
     signal?: AbortSignal,
     toolCallId?: string,
     machine?: string,
-    environment?: { environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] },
+    environment?: { githubCredentials?: "settings"; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] },
   ) => Promise<ShellExecutionResult>;
   executeScientific?: (
     language: ScientificLanguage,
@@ -2365,29 +2376,74 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     };
     tools.push(requestDirectory);
   }
-  // Direct host execution is refused at runtime for external workspace
-  // Projects, so never offer its tools there; the prompt states the same limit.
-  if (options.directExecution && !options.workspaceExternalRoot) {
-    const consentParameters = Type.Object({ operation_id: Type.Optional(Type.String()), runner_id: Type.Optional(runnerIdParameter), command: Type.String({ minLength: 1, maxLength: 20000 }), cwd: Type.String() });
+  if (options.directExecution) {
+    const canSubmit = policyAllows("run_direct_shell");
+    const consentParameters = Type.Object({
+      ...(canSubmit ? { execute_after_approval: Type.Optional(Type.Boolean({
+        description: "For gh, prefer true to submit the exact approved command once and return its result. Never submit it again.",
+      })) } : {}),
+      operation_id: Type.Optional(Type.String()), runner_id: Type.Optional(runnerIdParameter), command: Type.String({ minLength: 1, maxLength: 20000 }), cwd: Type.String() });
     const consent: AgentTool<typeof consentParameters> = {
       name: "request_direct_execution", label: "Request host execution consent", parameters: consentParameters,
-      description: "Prefer sandbox execution. When the user asks to skip the sandbox or you judge it unsuitable, request separate explicit user consent on a configured, reachable local or remote Runner for an exact host shell command and workspace-relative cwd. Explain its purpose. Shows target/account and loss of isolation. Always Allow authorizes a host command like any other action. Matching consent keeps a Session-scoped grant on the command's class — the program plus its declared subcommands (for example `gh issue edit`, `kubectl get pods`), or the exact line for a program with no declared subcommand — on the same Runner, target, account, workspace and cwd, which covers later runs and child Agents of the same Session until revoked, without a fixed TTL; a flag before the subcommand is complete, a chained line or a wrapped line is matched only as itself. Returns a decision only; NEVER executes. Do not batch with dependent execution. Direct shell uses PATH=/usr/bin:/bin, loads no shell startup profiles and does not inherit conda activation. For Homebrew or conda Python, include the installed absolute interpreter path in the command submitted for consent. Changing that path requires new consent. Use runner_id (default local) without requiring a prior sandbox failure. For recovery, optional operation_id pins the Runner to that failed operation; runner_id must match if supplied. Confirm its workspace and prepare inputs explicitly. Chat text alone never authorizes execution. An unreachable Runner is blocked: ask the user or network administrator to check its service and connection. SSH is not provided here.",
+      description: "Prefer sandbox execution. When the user asks to skip the sandbox or you judge it unsuitable, request separate explicit user consent on a configured, reachable local or remote Runner for an exact host shell command and workspace-relative cwd. Explain its purpose. Shows target/account and loss of isolation. Always Allow authorizes a host command like any other action. Matching consent keeps a Session-scoped grant on the command's class — the program plus its declared subcommands (for example `kubectl get pods`), or the exact line for a program with no declared subcommand — on the same Runner, target, account, workspace and cwd, which covers later runs and child Agents of the same Session until revoked, without a fixed TTL; a flag before the subcommand is complete, a chained line or a wrapped line is matched only as itself. For gh, only the exact command and submission mode match. Default is consent only. With execute_after_approval=true, approval immediately runs the command once. Never batch or repeat that submission. Direct shell uses PATH=/usr/bin:/bin plus ~/.local/bin, loads no shell startup profiles and does not inherit conda activation. For Homebrew or conda Python, include the installed absolute interpreter path in the command submitted for consent. Changing that path requires new consent. Use runner_id (default local) without requiring a prior sandbox failure. For recovery, optional operation_id pins the Runner to that failed operation; runner_id must match if supplied. Confirm its workspace and prepare inputs explicitly. Chat text alone never authorizes execution. An unreachable Runner is blocked: ask the user or network administrator to check its service and connection. SSH is not provided here.",
       execute: async (id, params, signal) => {
-        const value = await options.directExecution!.request({ operationId: params.operation_id, runnerId: params.runner_id, command: params.command, cwd: params.cwd }, signal, id);
+        const submit = params.execute_after_approval === true;
+        if (submit && !canSubmit) throw new Error("Direct shell submission is unavailable.");
+        const value = await options.directExecution!.request({
+          ...(submit ? { executeAfterApproval: true } : {}),
+          operationId: params.operation_id, runnerId: params.runner_id, command: params.command, cwd: params.cwd,
+        }, signal, id);
+        if (submit) {
+          signal?.throwIfAborted();
+          if (!value || typeof value !== "object" || !("dispatched" in value) || value.dispatched !== false
+            || !("authorizationId" in value) || typeof value.authorizationId !== "string"
+            || !("command" in value) || value.command !== params.command
+            || !("cwd" in value) || typeof value.cwd !== "string"
+            || !("target" in value) || typeof value.target !== "string"
+            || !("account" in value) || typeof value.account !== "string") {
+            throw new Error("Expected an approved direct execution scope. No new submission was made.");
+          }
+          // Use the same one-use ticket and scope revalidation as manual submission.
+          return direct.execute(id, { authorization_id: value.authorizationId, command: params.command,
+            cwd: value.cwd, target: value.target, account: value.account }, signal);
+        }
         return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
       },
     };
     const directParameters = Type.Object({ authorization_id: Type.String(), command: Type.String(), cwd: Type.String(), target: Type.String(), account: Type.String() });
     const direct: AgentTool<typeof directParameters> = {
       name: "run_direct_shell", label: "Run approved host command", parameters: directParameters,
-      description: "Submit a NEW execution after request_direct_execution returned approval. Confirm the exact command, cwd, target and account from that decision. The authorization is consumed once, even if dispatch fails. Retain the Execution ID and use execution_status/logs/cancel; reconcile unknown outcomes and never blindly replay side effects. Host filesystem/network access is unrestricted; artifact tracking covers workspace files only. Python can be invoked through the shell. PATH=/usr/bin:/bin; no shell startup profiles or inherited conda activation. Use the installed absolute interpreter path for Homebrew or conda Python, exactly as approved; changing it requires new consent.",
+      description: "Submit a NEW execution after request_direct_execution returned approval. Confirm the exact command, cwd, target and account from that decision. The authorization is consumed once, even if dispatch fails. Retain the Execution ID and use execution_status/logs/cancel; reconcile unknown outcomes and never blindly replay side effects. Host filesystem/network access is unrestricted; artifact tracking covers workspace files only. Python can be invoked through the shell. PATH=/usr/bin:/bin plus ~/.local/bin; no shell startup profiles or inherited conda activation. Use the installed absolute interpreter path for Homebrew or conda Python, exactly as approved; changing it requires new consent.",
       execute: async (id, params, signal) => {
         const value = await options.directExecution!.start({ authorizationId: params.authorization_id, command: params.command, cwd: params.cwd, target: params.target, account: params.account }, signal, id);
+        // The dispatch already consumed consent. Observe this same execution
+        // once so a short command does not require a separate status call.
+        if (options.shellExecutions && value && typeof value === "object" && "id" in value && typeof value.id === "string"
+          && "state" in value && (value.state === "running" || value.state === "queued" || "result" in value)) {
+          const observed = await options.shellExecutions.wait(value.id, DEFAULT_SHELL_FOREGROUND_WAIT_MS, signal)
+            .catch(() => undefined);
+          if (observed) {
+            const view = shellExecutionModelView({ ...observed, command: params.command }, false, observed.runnerId, options.githubShell);
+            return {
+              isError: shellExecutionIsError(observed.state, observed.outcome ?? executionOutcome(observed.state, observed.result)),
+              content: [{ type: "text", text: shellExecutionModelText(view) }],
+              details: shellExecutionAuditView(observed, view),
+            };
+          }
+          signal?.throwIfAborted();
+          const pending = { executionId: value.id, instruction: "Dispatch accepted. Check execution_status with this ID. Do not resubmit." };
+          return { content: [{ type: "text", text: JSON.stringify(pending) }], details: pending };
+        }
         return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
       },
     };
     tools.push(consent, direct);
   }
+  const githubTools = {
+    direct: process.platform !== "win32" && ["request_direct_execution", "run_direct_shell"]
+      .every(name => policyAllows(name) && tools.some(tool => tool.name === name)),
+    network: Boolean(options.sandboxNetwork && policyAllows("request_sandbox_network")),
+  };
   if (options.runnerReadiness) {
     const checkParameters = Type.Object({ runner_id: Type.Optional(Type.String({ minLength: 1 })) });
     const check: AgentTool<typeof checkParameters> = {
@@ -2413,6 +2469,11 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     const ptcEnabled = options.ptcSourcesEnabled === true
       || (options.mcpTools?.some((tool) => tool.ptcEligible === true && filterTools([tool], options.toolPolicy).length > 0) ?? false);
     const shellParameters = Type.Object({
+      ...(options.githubShell ? {
+        github_credentials: Type.Optional(Type.Literal("settings", {
+          description: "Require the Settings token for a local GitHub read. Missing or unreadable credentials block dispatch.",
+        })),
+      } : {}),
       recovery_metadata_path: Type.Optional(Type.String({ minLength: 1, maxLength: 1000, description: options.compactFixedPrompt ? "Optional adapter recovery metadata path." : "Workspace-relative adapter JSON written by this execution for optional recovery evidence after failure." })),
       recovery_context: Type.Optional(Type.Object({
         parentExecutionId: Type.String({ minLength: 1 }), recoveryPointId: Type.String({ minLength: 1 }),
@@ -2453,7 +2514,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       arguments: Type.Optional(Type.Array(Type.String({ maxLength: 512 }), { maxItems: 32, description: "Arguments passed to command or scriptPath, each quoted as one word." })),
       command: Type.Optional(Type.String({ maxLength: 20_000, minLength: 1 })),
       environment_id: Type.Optional(Type.String({
-        description: options.compactFixedPrompt
+        description: options.githubShell?.execution?.sandbox === "none"
+          ? "Omit for the selected local environment or host shell. Copy explicit environment IDs from environment_list."
+          : options.compactFixedPrompt
           ? "Optional environment id copied from the discovered environment catalog; never guess one. Omitted uses the active Session/global selection or the Shell sandbox; an explicit id overrides it."
           : `Optional. Omit to use an active external Session selection or global-default external environment on the local Runner, or otherwise the system Shell sandbox (a Managed Session selection on the local Runner resolves to no environment id, i.e., the system Shell sandbox). To use a specific managed or external environment, copy an exact id from environment_list; never guess an id. On the local Runner, an active external Session selection, global-default external environment, or Managed Session selection suppresses an explicit environment_id.`,
         minLength: 1,
@@ -2497,6 +2560,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           : ` Retain executionId, use ${joinToolNames(eagerExecution)} to inspect logs or cancel, and discover ${joinToolNames(deferredExecution)} with tool_search.`;
     const runShell: AgentTool<typeof shellParameters> = {
       description: "Run code, tests or batched MCP lookups in a fresh Runner Shell."
+        + (options.githubShell && options.localRunnerAllowed !== false ? githubGuidance(options.githubShell, githubTools) : "")
         + (ptcEnabled ? " For multiple read-only lookups on a local Runner, set ptc_sources and use sd_tools.batch_call in Python." : "")
         + " Supply exactly one of command or scriptPath. scriptPath only accepts Bash scripts with /usr/bin/bash; run Python/R through command with explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\". Copy exact runner_id or environment_id from its catalog (omit environment_id unless needed). cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell state does not persist. Linux/macOS background children stop when the command ends. Same-workspace shell calls serialize: background:true only for independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. "
         + (options.compactFixedPrompt ? "The discovered Runner capability record is authoritative for platform, sandbox, Shell and utilities." : "The target check_runner capability is authoritative for platform, sandbox, Shell and utilities.")
@@ -2564,8 +2628,22 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         const ptcSources = Array.isArray((params as { ptc_sources?: unknown }).ptc_sources)
           ? (params as { ptc_sources?: string[] }).ptc_sources
           : undefined;
+        const local = !params.runner_id || params.runner_id.trim() === "local";
+        if (params.github_credentials !== undefined && (!local || params.github_credentials !== "settings" || !options.githubShell)) {
+          return invalidToolArguments("github_credentials only supports settings on the local Runner. No command ran.",
+            { constraint: "local Settings credentials", field: "github_credentials" });
+        }
+        const github = options.githubShell && params.command && local
+          && !ptcSources?.length && !params.recovery_context && !params.recovery_metadata_path && !params.directory_authorization_id
+          ? await planGithubShell(options.githubShell, githubTools, code, params.network_authorization_id !== undefined,
+            params.github_credentials === "settings", signal) : undefined;
+        if (github) {
+          return { isError: true, content: [{ type: "text", text: JSON.stringify(github.blocked) }], details: github.blocked };
+        }
+        const credentials: { githubCredentials?: "settings" } = params.github_credentials ? { githubCredentials: params.github_credentials } : {};
         if (options.shellExecutions) {
           let execution = await options.shellExecutions.start(code, {
+            ...credentials,
             background: params.background ?? false,
             ...(params.recovery_metadata_path ? { recoveryMetadataPath: params.recovery_metadata_path } : {}),
             ...(params.recovery_context ? { recoveryContext: params.recovery_context as import("@sciencediscovery/schema").RecoveryContext } : {}),
@@ -2600,7 +2678,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
               remainingMs = Math.max(0, deadline - Date.now());
             } while (remainingMs > 0);
           }
-          const modelView = shellExecutionModelView(execution);
+          const modelView = shellExecutionModelView({ ...execution, command: code }, githubTools.direct, params.runner_id, options.githubShell);
           return {
             // A command's own non-zero exit is a result, not a tool failure: the
             // exit code is already in the payload and the view explains it. Only
@@ -2613,10 +2691,11 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         }
         if (params.background || params.wait_ms !== undefined || params.recovery_context || params.recovery_metadata_path) throw new Error("Managed Shell Execution is unavailable on this runtime");
         const result = await options.executeShell!(code, "ephemeral", signal, toolCallId, params.runner_id, {
+          ...credentials,
           environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}), ...(params.directory_authorization_id !== undefined ? { directoryAuthorizationId: params.directory_authorization_id } : {}), ...(ptcSources?.length ? { ptcSources } : {}),
         });
         // The command ran and returned; its exit code is the command's verdict.
-        const modelView = shellExecutionModelView({ id: result.executionId, result, state: "completed" });
+        const modelView = shellExecutionModelView({ id: result.executionId, result, state: "completed", command: code }, githubTools.direct, params.runner_id, options.githubShell);
         return {
           isError: shellExecutionIsError("completed", executionOutcome("completed", result)),
           content: [{ type: "text", text: shellExecutionModelText(modelView) }],
@@ -2631,6 +2710,10 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     runShell.execute = async (...args) => {
       try { return await execute(...args); }
       catch (error) {
+        if (error instanceof GithubSettingsUnavailableError) {
+          const details = { code: "GITHUB_SETTINGS_UNAVAILABLE", dispatched: false, instruction: error.message };
+          return { isError: true, content: [{ type: "text", text: JSON.stringify(details) }], details };
+        }
         const recovery = sandboxNetworkArgumentRecovery(error);
         if (recovery) return recovery;
         if (!(error instanceof RunnerUnavailableError)) throw error;
@@ -2782,12 +2865,12 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           ? await manager.wait(params.execution_id, params.wait_ms ?? DEFAULT_EXECUTION_STATUS_WAIT_MS, signal)
           : manager.list();
         if (Array.isArray(value)) {
-          const executions = value.map((execution) => shellExecutionStatusView(execution));
+          const executions = value.map((execution) => shellExecutionStatusView(execution, githubTools.direct, options.githubShell));
           // The list branch has no audit view of its own, so the one-use network
           // token leaves the details here as it does in the single branch below.
           return { content: [{ type: "text", text: JSON.stringify({ executions }) }], details: { executions: executions.map((execution) => withoutNetworkAuthorization(execution)) } };
         }
-        const modelView = shellExecutionStatusView(value);
+        const modelView = shellExecutionStatusView(value, githubTools.direct, options.githubShell);
         return { content: [{ type: "text", text: JSON.stringify(modelView) }], details: shellExecutionAuditView(value, modelView) };
       },
     };
@@ -2810,7 +2893,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       parameters: cancelParameters,
       execute: async (_id, params) => {
         const value = await manager.cancel(params.execution_id);
-        const modelView = shellExecutionStatusView(value);
+        const modelView = shellExecutionStatusView(value, githubTools.direct, options.githubShell);
         return { content: [{ type: "text", text: JSON.stringify(modelView) }], details: shellExecutionAuditView(value, modelView) };
       },
     };

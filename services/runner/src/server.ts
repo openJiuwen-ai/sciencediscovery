@@ -62,6 +62,7 @@ import {
   executePython,
   executeShell,
   executorSandboxKind,
+  usesHostNetwork,
   MAX_RUNNER_FILE_BYTES,
   RESOURCE_LIMIT_MODE,
   RUNNER_VERSION,
@@ -404,6 +405,8 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
       return roots.length ? { extraWorkspaceRoots: roots } : {};
     })()),
     execTimeoutMs,
+    hostNetwork: process.platform === "darwin" && env.SCIENCE_AGENT_HOST_NETWORK === "1",
+    hostHome: /^(?:1|true|yes)$/i.test(env.SCIENCE_AGENT_HOST_HOME?.trim() || "0"),
     maxOutputBytes: parseByteQuota("SCIENCE_AGENT_MAX_OUTPUT_BYTES", DEFAULT_MAX_OUTPUT_BYTES),
     maxWorkspaceBytes: parseByteQuota("SCIENCE_AGENT_MAX_WORKSPACE_BYTES", DEFAULT_MAX_WORKSPACE_BYTES),
     maxCpuCores,
@@ -660,6 +663,14 @@ export function createRunnerServer(
   // Status entries can disappear as soon as a queued request is cancelled.
   // Keep ownership through the handler's final error logging as well.
   const requestWork = new Set<Promise<unknown>>();
+  const executionCapability = async (refresh = false): Promise<import("@sciencediscovery/schema").RunnerExecutionCapability> => {
+    const capability = await readiness.get(refresh);
+    return {
+      ...capability,
+      hostNetwork: usesHostNetwork(config),
+      shellHome: capability.sandbox === "none" && process.platform !== "win32" && config.hostHome ? "host" : "isolated",
+    };
+  };
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     try {
       const url = new URL(request.url ?? "/", "http://runner.local");
@@ -670,7 +681,7 @@ export function createRunnerServer(
         }
         const cpuCapacity = await currentCpuCapacity();
         sendJson(response, 200, {
-          execution: await readiness.get(),
+          execution: await executionCapability(),
           cgroupDelegated: false,
           cgroupMode: RESOURCE_LIMIT_MODE,
           cgroupRoot: "",
@@ -686,7 +697,7 @@ export function createRunnerServer(
           cpuCoreIds: config.cpuCoreIds ?? [],
           availableCpuCores: cpuCapacity.availableCpuCores,
           allowedCpuIds: cpuCapacity.allowedCpuIds,
-          networkPolicy: "none",
+          networkPolicy: usesHostNetwork(config) ? "host" : "none",
           noNewPrivileges: executorSandboxKind(config) === "bubblewrap",
           npuBroker: npuBroker.capability(),
           platform: process.platform,
@@ -711,14 +722,18 @@ export function createRunnerServer(
       if (url.pathname === "/direct-execution-capability" && request.method === "GET") {
         const key = url.searchParams.get("runnerWorkspaceKey");
         const root = url.searchParams.get("workspaceRoot");
+        const external = url.searchParams.get("workspaceExternalRoot");
+        if (external !== null && (!external || external !== root || key !== null)) {
+          throw new Error("Direct external workspace must match the local workspace root");
+        }
         if (key !== null && root !== null) throw new Error("Choose one direct workspace identity");
         const workspace = key !== null ? await remoteWorkspaceRoot(config.dataDir, key) : root;
-        const scope = workspace !== null ? await directExecutionWorkspace(config, workspace, url.searchParams.get("cwd") ?? "") : {};
+        const scope = workspace !== null ? await directExecutionWorkspace(config, workspace, url.searchParams.get("cwd") ?? "", external ?? undefined) : {};
         sendJson(response, 200, { ...await directExecutionCapability(), ...scope });
         return;
       }
       if (url.pathname === "/execution-capability" && ["GET", "POST"].includes(request.method ?? "")) {
-        sendJson(response, 200, await readiness.get(request.method === "POST"));
+        sendJson(response, 200, await executionCapability(request.method === "POST"));
         return;
       }
       // Before accepting an execution, not before management/read/cancel calls.
@@ -1204,9 +1219,17 @@ export function createRunnerServer(
         }
         const execution = JSON.parse(body) as ShellExecutionRequest;
         requireEphemeralExecution(execution);
-        await resolveExecutionWorkspace(config, execution);
         const direct = url.pathname === "/direct-shell-executions";
         if (direct !== Boolean(execution.directAuthorization)) throw new Error("Execution mode does not match endpoint");
+        // Reject mismatched grants before resolveExecutionWorkspace marks a folder as external.
+        if (direct && execution.workspaceExternalRoot !== undefined
+          && (!execution.workspaceExternalRoot || execution.runnerWorkspaceKey !== undefined
+            || execution.workspaceRoot !== execution.workspaceExternalRoot
+            || execution.directAuthorization?.workspaceRoot !== execution.workspaceExternalRoot
+            || !execution.directAuthorization.externalScopeId)) {
+          throw new Error("Direct external workspace requires a matching local authorization");
+        }
+        await resolveExecutionWorkspace(config, execution);
         // The request's limit is the deployment's Execution timeout setting and
         // the Runner's own SCIENCE_AGENT_EXEC_TIMEOUT_MS is a second bound; both
         // apply to a managed execution, and 0 means unlimited on either side.
@@ -1611,8 +1634,9 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
       : "unlimited";
   const sandboxNetwork = await sandboxNetworkCapability(sandbox, egressGateways);
   console.log(
-    `Sandbox: ${sandbox} (${RUNNER_VERSION}); sandbox network access: default none`
-    + sandboxNetworkBanner(sandboxNetwork)
+    `Sandbox: ${sandbox} (${RUNNER_VERSION}); `
+    + (usesHostNetwork(config) ? "local ephemeral Shell/Python network: host"
+      : "sandbox network access: default none" + sandboxNetworkBanner(sandboxNetwork))
     + `; CPU affinity: ${cpuLabel}; no cgroup CPU/memory quotas; `
     + `workspace quota: ${workspaceLabel}; output budget: ${outputLabel}; `
     + `runner execution timeout bound: ${config.execTimeoutMs === 0 ? "none" : `${config.execTimeoutMs / 1000}s`}`

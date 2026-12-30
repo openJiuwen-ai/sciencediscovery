@@ -38,6 +38,11 @@ async function body<T>(response: Response, status = 200): Promise<T> {
 async function runnerStub() {
   const teardowns: Array<{ reason: string; sessionId: string }> = [];
   const stub = await ownedHttp((req, res) => {
+    if (req.url === "/execution-capability") {
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ sandbox: "none", shellHome: "host", hostNetwork: true, instanceId: "internal" }));
+      return;
+    }
     if (req.method === "POST" && req.url === "/kernels/teardown") {
       const chunks: Buffer[] = [];
       req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -94,6 +99,15 @@ test("PUT stores the token encrypted, never echoes it, and GET only reports the 
   assert.ok(row, "github_sandbox_secret holds the saved row");
   assert.equal(row.encrypted_token.includes(TOKEN_A), false, "stored ciphertext must not contain the token");
   assert.equal(row.updated_at, saved.updatedAt);
+});
+
+test("GitHub settings expose only the active shell mode from the local Runner", async t => {
+  const runner = await runnerStub();
+  t.after(runner.stub.close);
+  const api = await apiFixture(t, { runnerUrl: runner.stub.url });
+  assert.deepEqual(await body(await api.request(ROUTE)), {
+    tokenConfigured: false, execution: { sandbox: "none", shellHome: "host", hostNetwork: true },
+  });
 });
 
 test("saving the same token again is not a change and does not tear down persistent shells", async t => {
@@ -157,7 +171,8 @@ test("an unreadable stored ciphertext cannot block removal", async t => {
   ).run("v1.AAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA.AAAA", "2026-01-01T00:00:00.000Z");
   database.close();
 
-  const before = await body<{ tokenConfigured: boolean }>(await api.request(ROUTE));
+  const before = await body<{ tokenConfigured: boolean; tokenUnreadable?: boolean }>(await api.request(ROUTE));
+  assert.equal(before.tokenUnreadable, true);
   assert.equal(before.tokenConfigured, true, "the stored row is reported as configured even when it cannot be decrypted");
   const removed = await body<{ changed: boolean; tokenConfigured: boolean; updatedAt?: string }>(
     await api.json(ROUTE, { token: null }),

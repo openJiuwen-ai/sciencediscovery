@@ -2651,7 +2651,11 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       // started under the old value: they receive GH_TOKEN once at launch, so
       // only a teardown makes the new credential (or its removal) effective.
       if (url.pathname === "/api/github-access-settings" && request.method === "GET") {
-        sendJson(response, 200, store.getGithubAccessSettings());
+        const capability = await runnerClient.executionCapability(false, AbortSignal.timeout(2_000)).catch(() => undefined);
+        const execution = capability && {
+          sandbox: capability.sandbox, shellHome: capability.shellHome, hostNetwork: capability.hostNetwork,
+        };
+        sendJson(response, 200, { ...await store.inspectGithubAccess(), execution });
         return;
       }
       if (url.pathname === "/api/github-access-settings" && request.method === "PUT") {

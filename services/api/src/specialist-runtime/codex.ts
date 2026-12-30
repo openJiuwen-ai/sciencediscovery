@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { Codex, type CodexOptions, type ThreadOptions, type Thread } from "@openai/codex-sdk";
 import { sandboxedCodex } from "./launcher.js";
-import { platformDecisionSchema, decisionInstructions, decisionCorrection, parsePlatformDecision, PlatformDecisionError } from "./decision-contract.js";
+import { mayDispatch, platformDecisionSchema, decisionInstructions, decisionCorrection, parsePlatformDecision, PlatformDecisionError } from "./decision-contract.js";
 import type { SpecialistRuntimeAdapter, SpecialistRuntimeRequest, SpecialistEventSink, SpecialistResult } from "./adapter.js";
 
 // The SDK does not expose custom tool callbacks. Use structured decisions with
@@ -109,7 +109,7 @@ export class CodexSpecialistAdapter implements SpecialistRuntimeAdapter {
           await sink({ type: "tool_call", id, name: tool.name, args });
           request.signal.throwIfAborted();
           const previouslyDispatched: boolean = dispatched;
-          dispatched ||= ["run_shell", "run_python", "run_scientific", "run_direct_shell", "declare_artifact"].includes(tool.name);
+          dispatched ||= mayDispatch(tool.name, args);
           const toolResult = await tool.execute(id, args, request.signal);
           request.signal.throwIfAborted();
           const blocked = toolResult.details as { code?: string; dispatched?: boolean } | undefined;
