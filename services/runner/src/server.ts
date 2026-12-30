@@ -404,6 +404,7 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
       return roots.length ? { extraWorkspaceRoots: roots } : {};
     })()),
     execTimeoutMs,
+    hostHome: /^(?:1|true|yes)$/i.test(env.SCIENCE_AGENT_HOST_HOME?.trim() || "0"),
     maxOutputBytes: parseByteQuota("SCIENCE_AGENT_MAX_OUTPUT_BYTES", DEFAULT_MAX_OUTPUT_BYTES),
     maxWorkspaceBytes: parseByteQuota("SCIENCE_AGENT_MAX_WORKSPACE_BYTES", DEFAULT_MAX_WORKSPACE_BYTES),
     maxCpuCores,

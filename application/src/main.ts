@@ -45,7 +45,7 @@ import {
   runSelfCheck,
 } from "./wizard-api.ts";
 import { runSeatbeltProbe, type SeatbeltVerdict } from "./sandbox-probe.ts";
-import { readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
+import { darwinDirectSpawnEnv, readDirectExecution, writeDirectExecution } from "./direct-execution.ts";
 import { startSignInCallbackServer, type SignInCallbackServer } from "./signin-callback.ts";
 import { SignInFlowController } from "./signin-flow.ts";
 import { classifyInstallMarker, drainBlockedDialog, fileInstallMarkerStore, INSTALL_MARKER_TTL_MS, setupAutoUpdate, updateEnabled, fileChannelStore, fileDismissStore, type CheckResult, type CheckStep, type UpdateCardModel } from "./updater.ts";
@@ -491,12 +491,9 @@ function darwinDirectEnv(): NodeJS.ProcessEnv {
   if (!IS_DARWIN) return {};
   // [F20] Assign on EVERY call — this is the mode THIS spawn enters, not a
   // one-way latch (a retry/restart that runs sandboxed must clear it).
-  directActiveThisSession = sessionRunsDirect();
-  if (!directActiveThisSession) return {};
-  return {
-    SCIENCE_AGENT_SANDBOX_PROVIDER: "none",
-    SCIENCE_AGENT_EVOLVE_UNISOLATED: "1",
-  };
+  const explicitOptIn = readDirectExecution(app.getPath("userData"));
+  directActiveThisSession = explicitOptIn || seatbeltProbeFailedThisSession;
+  return darwinDirectSpawnEnv(explicitOptIn, seatbeltProbeFailedThisSession);
 }
 
 let uiLoadRetries = 0;
