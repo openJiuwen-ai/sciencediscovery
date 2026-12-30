@@ -614,19 +614,21 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       const target = join(exportDir, "shared-target.ndjson");
       const successToasts = win.locator(".toast.toast-info").filter({ hasText: /已导出轨迹：/u });
 
-      // 1) Two pending dialogs resolved to the same path.
+      // 1) Two pending dialogs resolved to the same path. `pending` keeps every
+      // dialog ever opened, so resolve by the offset before this round.
+      const pendingBeforeRound = await pendingSaveDialogs(client.app);
       await setSaveDialogPlan(client.app, [{ kind: "pending" }, { kind: "pending" }]);
       await exportTrajectoryFrom(win, "并发同路径A");
-      await expect.poll(() => pendingSaveDialogs(client!.app)).toBe(1);
+      await expect.poll(() => pendingSaveDialogs(client!.app)).toBe(pendingBeforeRound + 1);
       await selectSession(win, "并发同路径B");
       await exportTrajectoryFrom(win, "并发同路径B");
-      await expect.poll(() => pendingSaveDialogs(client!.app)).toBe(2);
+      await expect.poll(() => pendingSaveDialogs(client!.app)).toBe(pendingBeforeRound + 2);
       const dialogCalls = await saveDialogCalls(client.app);
       expect(String(dialogCalls.at(-2)?.defaultPath)).toContain("并发同路径A_轨迹_");
       expect(String(dialogCalls.at(-1)?.defaultPath)).toContain("并发同路径B_轨迹_");
       await Promise.all([
-        resolveSaveDialog(client.app, 0, { canceled: false, filePath: target }),
-        resolveSaveDialog(client.app, 1, { canceled: false, filePath: target }),
+        resolveSaveDialog(client.app, pendingBeforeRound, { canceled: false, filePath: target }),
+        resolveSaveDialog(client.app, pendingBeforeRound + 1, { canceled: false, filePath: target }),
       ]);
       await expect.poll(async () => (await historyList(client!)).length, { timeout: 60_000 }).toBe(2);
       await expect(successToasts).toHaveCount(2, { timeout: 60_000 });
@@ -658,15 +660,16 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       await win.route(failPattern, async (route) => {
         await route.fulfill({ contentType: "application/json", status: 500, body: JSON.stringify({ error: "gap12-fail" }) });
       });
+      const pendingBeforeFailure = await pendingSaveDialogs(client.app);
       await setSaveDialogPlan(client.app, [{ kind: "pending" }, { kind: "pending" }]);
       await exportTrajectoryFrom(win, "并发同路径A");
-      await expect.poll(() => pendingSaveDialogs(client!.app)).toBe(1);
+      await expect.poll(() => pendingSaveDialogs(client!.app)).toBe(pendingBeforeFailure + 1);
       await selectSession(win, "并发同路径B");
       await exportTrajectoryFrom(win, "并发同路径B");
-      await expect.poll(() => pendingSaveDialogs(client!.app)).toBe(2);
+      await expect.poll(() => pendingSaveDialogs(client!.app)).toBe(pendingBeforeFailure + 2);
       await Promise.all([
-        resolveSaveDialog(client.app, 0, { canceled: false, filePath: target }),
-        resolveSaveDialog(client.app, 1, { canceled: false, filePath: target }),
+        resolveSaveDialog(client.app, pendingBeforeFailure, { canceled: false, filePath: target }),
+        resolveSaveDialog(client.app, pendingBeforeFailure + 1, { canceled: false, filePath: target }),
       ]);
       await expect.poll(async () => (await historyList(client!)).length, { timeout: 60_000 }).toBe(historyBeforeFailure + 1);
       await expect(win.locator(".toast.toast-error").filter({ hasText: "导出轨迹失败" }).last()).toBeVisible({ timeout: 60_000 });
