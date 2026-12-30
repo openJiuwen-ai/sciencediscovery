@@ -156,3 +156,78 @@ test("a stop response without a task is still a success", async () => {
   const { client } = fakeClient(() => ({}));
   assert.deepEqual(await stopBackgroundTask(client, "s1", "evolve", "r1"), {});
 });
+
+
+// M14 gap scan 2026-12-30: B4 malformed progress/time/action boundary payloads.
+test("B4: non-finite progress, times and counts are dropped while long ids and outputs stay intact", () => {
+  const longId = `exec-${"x".repeat(504)}`;
+  const longOutput = "y".repeat(4_001);
+  const list = normalizeBackgroundTaskListResponse({
+    counts: { active: -3, blocked: "1", paused: Number.NaN, completed: Number.POSITIVE_INFINITY },
+    tasks: [
+      {
+        actions: ["pause", "resume", "stop", "stop", 7, null],
+        elapsedMs: Number.POSITIVE_INFINITY,
+        id: "  edge-progress  ",
+        kind: "idea",
+        output: "x".repeat(4_000),
+        progress: { current: Number.NaN, percent: "50", total: Number.POSITIVE_INFINITY },
+        startedAt: Number.POSITIVE_INFINITY,
+        status: "not-a-status",
+        summary: "phase ideate",
+        title: "   ",
+      },
+      {
+        actions: ["resume", "stop"],
+        id: "negative-total",
+        kind: "idea",
+        progress: { current: 1, total: -5 },
+        startedAt: "2026-01-01T00:00:00.000Z",
+        status: "paused",
+        summary: "",
+        title: "Negative total",
+      },
+      {
+        actions: "stop",
+        id: "string-progress",
+        kind: "execution",
+        progress: { current: "1", percent: "25", total: 2 },
+        startedAt: "2026-01-01T00:00:00.000Z",
+        status: "completed",
+        summary: "",
+        title: "String progress",
+      },
+      {
+        actions: [],
+        id: longId,
+        kind: "execution",
+        output: longOutput,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        status: "completed",
+        summary: "",
+        title: "Long id",
+      },
+    ],
+  });
+  const [edge, negative, stringProgress, longTask] = list.tasks;
+  assert.equal(edge!.id, "edge-progress", "ids are trimmed");
+  assert.equal(edge!.status, "running", "an unknown status falls back to running");
+  assert.equal(edge!.title, "phase ideate", "empty titles fall back to the summary");
+  assert.equal(edge!.progress, undefined, "non-finite progress values are dropped");
+  assert.deepEqual(edge!.actions, ["stop"], "only one stop action survives; invalid actions are ignored");
+  assert.equal(edge!.startedAt, "");
+  assert.equal(edge!.elapsedMs, undefined);
+  assert.equal(edge!.output, "x".repeat(4_000));
+  assert.deepEqual(negative!.progress, { current: 1, total: -5 });
+  assert.deepEqual(stringProgress!.progress, { total: 2 });
+  assert.deepEqual(stringProgress!.actions, []);
+  assert.equal(longTask!.id, longId);
+  assert.equal(longTask!.id.length, 509);
+  assert.equal(longTask!.output, longOutput);
+  assert.ok(!JSON.stringify(list).includes("NaN"));
+  assert.equal(list.counts.active, 0, "negative server counts clamp to zero");
+  assert.equal(list.counts.blocked, 0);
+  assert.equal(list.counts.paused, 1);
+  assert.equal(list.counts.completed, 2);
+  assert.ok(Object.values(list.counts).every((value) => Number.isFinite(value) && value >= 0));
+});
