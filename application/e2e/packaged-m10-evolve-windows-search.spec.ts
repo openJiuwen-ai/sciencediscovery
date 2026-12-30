@@ -140,7 +140,7 @@ async function runDeterministicSearchTest(
     epoch = launched.epoch;
     await waitForUrlAndLocale(client);
     const profileId = await ensureShell(client, stub);
-    const win = client.window;
+    let win = client.window;
     await expect.poll(async () => (await api(client!, "/api/evolve/status")).body?.state, {
       message: "installed evolve sidecar becomes ready",
       timeout: 120_000,
@@ -306,16 +306,16 @@ async function runDeterministicSearchTest(
         dataDir,
         startupTimeoutMs: 240_000,
       });
-      const relaunchedWin = await waitForRelaunchedShell(client);
-      await openSeededSession(relaunchedWin, title);
-      const restartedCard = relaunchedWin.locator(".evolve-run-card").filter({ hasText: `M10 ${options.caseId}` }).first();
+      win = await waitForRelaunchedShell(client);
+      await openSeededSession(win, title);
+      const restartedCard = win.locator(".evolve-run-card").filter({ hasText: `M10 ${options.caseId}` }).first();
       await expect(restartedCard).toBeVisible({ timeout: 60_000 });
       await restartedCard.locator(".evolve-run-open").click();
-      await expect(relaunchedWin.locator(".evolve-node-row")).toHaveCount(nodeCount, { timeout: 30_000 });
-      expect((await relaunchedWin.locator(".evolve-overview-value").nth(0).innerText()).startsWith(bestCandidate.evaluatedScore!.toFixed(4))).toBe(true);
-      await expect(relaunchedWin.locator(".evolve-overview-value").nth(3)).toHaveText(options.algorithm);
-      await expect(relaunchedWin.locator(".evolve-node-row .evolve-node-best")).toHaveCount(1);
-      await expect(relaunchedWin.locator(".evolve-task-stop")).toHaveCount(0);
+      await expect(win.locator(".evolve-node-row")).toHaveCount(nodeCount, { timeout: 30_000 });
+      expect((await win.locator(".evolve-overview-value").nth(0).innerText()).startsWith(bestCandidate.evaluatedScore!.toFixed(4))).toBe(true);
+      await expect(win.locator(".evolve-overview-value").nth(3)).toHaveText(options.algorithm);
+      await expect(win.locator(".evolve-node-row .evolve-node-best")).toHaveCount(1);
+      await expect(win.locator(".evolve-task-stop")).toHaveCount(0);
       const runsAfter = await listEvolveRuns(client, sessionId);
       expect(runsAfter).toEqual(before.runs);
       const eventsAfterRestart = await apiOk(client, `/api/evolve/runs/${encodeURIComponent(run.id)}/events`) as any[];
@@ -324,7 +324,7 @@ async function runDeterministicSearchTest(
       const artifactsAfter = await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}/artifact-directory`) as any[];
       expect(artifactSummary(artifactsAfter)).toEqual(before.artifacts);
       expect(stub.calls(), "restarting the installed client performs no model call").toBe(before.calls);
-      scanSecrets(await relaunchedWin.locator("body").innerText(), [client.apiToken, stub.apiToken]);
+      scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
       annotateNote(info, "Restarted the installed client on the same dataDir; UI, API, disk bytes and winner artifact stayed identical.");
     }
     const bodyText = await win.locator("body").innerText();
