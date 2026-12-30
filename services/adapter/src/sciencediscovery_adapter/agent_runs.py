@@ -157,6 +157,34 @@ class PermissionAnswer(BaseModel):
 # The start of a JiuwenSwarm question about one of our tools: "mcp_sci_<tool>…" or, on a later generation of the
 # shared server, "mcp_sci<ten digits>_<tool>…" (see llm_proxy._ANY_RUN_PREFIX).
 _OUR_TOOL_QUESTION = re.compile(r"\s*mcp_sci(?:[0-9a-z]{10})?_([A-Za-z0-9_.\-]+)")
+_MCP_INVOKE_ERROR_MARKER = "[182301]"
+
+
+def _frame_reports_mcp_invoke_error(frame: dict[str, Any]) -> bool:
+    """Whether a raw gateway tool result carries Swarm's `[182301]` invoke failure.
+
+    The mapped tool output can abbreviate a gateway repr (for example a failed
+    error text containing `error=`), so invalidation reads the raw payload.
+    """
+    if frame.get("type") != "event" or frame.get("event") != "chat.tool_result":
+        return False
+    payload = frame.get("payload")
+    if not isinstance(payload, dict):
+        return False
+    for key in ("result", "raw_output"):
+        value = payload.get(key)
+        if value is None:
+            continue
+        if isinstance(value, str):
+            text = value
+        else:
+            try:
+                text = json.dumps(value, ensure_ascii=False)
+            except (TypeError, ValueError):
+                text = str(value)
+        if _MCP_INVOKE_ERROR_MARKER in text:
+            return True
+    return False
 
 
 def describe_approval(request: dict[str, Any], route: LlmRoute | None) -> None:
@@ -891,6 +919,8 @@ class AgentRunner:
                 }
             await live.open(self.settings.gateway_url, params)
             async for frame in live.run:
+                if live.server_held and _frame_reports_mcp_invoke_error(frame):
+                    self.taint_shared_tools(live.server, "mcp invoke error 182301")
                 for event in mapper.feed(frame):
                     if event["type"] in {"tool.started", "tool.completed", "permission.required",
                                           "assistant.response.settled", "run.failed", "run.cancelled"}:
@@ -900,7 +930,7 @@ class AgentRunner:
                     if live.server_held and event["type"] in {"tool.output", "tool.completed"}:
                         output = (event.get("chunk") if event["type"] == "tool.output"
                                   else (event.get("trace") or {}).get("output"))
-                        if "[182301]" in str(output or ""):
+                        if _MCP_INVOKE_ERROR_MARKER in str(output or ""):
                             self.taint_shared_tools(live.server, "mcp invoke error 182301")
                     if event["type"] == "run.failed":
                         live.terminal_status = "failed"

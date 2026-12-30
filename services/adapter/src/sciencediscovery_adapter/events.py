@@ -59,6 +59,9 @@ _ERROR_CODES: tuple[tuple[re.Pattern[str], str], ...] = (
 # itself contains " error=" is not split early; the short form is what the
 # gateway sends for an approval pause.
 _TOOL_RESULT_FULL = re.compile(r"^success=(True|False) data=(.*) error=(.*?) extracted_content=", re.S)
+# A failed result with no data has a literal `data=None`, so its error text can
+# itself contain `error=` (Swarm's [182301] text does) without truncating.
+_TOOL_RESULT_FAILED = re.compile(r"^success=(False) data=(None) error=(.*?)(?: extracted_content=|$)", re.S)
 _TOOL_RESULT_SHORT = re.compile(r"^success=(True|False) data=(.*?) error=(.*)$", re.S)
 
 
@@ -71,7 +74,8 @@ def parse_tool_result(result: Any) -> tuple[bool, str]:
     """
     if not isinstance(result, str):
         return True, json.dumps(result, ensure_ascii=False)
-    match = _TOOL_RESULT_FULL.match(result) or _TOOL_RESULT_SHORT.match(result)
+    match = (_TOOL_RESULT_FAILED.match(result) or _TOOL_RESULT_FULL.match(result)
+             or _TOOL_RESULT_SHORT.match(result))
     if match is None:
         return True, result
     ok = match.group(1) == "True"
