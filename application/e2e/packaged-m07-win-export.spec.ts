@@ -603,7 +603,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
         ],
       }, { prompt: "GAP12 B", queueOrder: 1 });
 
-      const launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info, skipModelSetup: true });
+      const launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info });
       client = launched.client;
       const win = launched.win;
       await installExportDialogStubs(client.app);
@@ -726,7 +726,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
           }),
         ],
       }, { prompt: "GAP11 PROMPT", queueOrder: 1 });
-      const launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info, skipModelSetup: true });
+      const launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info });
       client = launched.client;
       const win = launched.win;
       await installExportDialogStubs(client.app);
@@ -798,7 +798,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
           }),
         ],
       }, { prompt: "GAP20 PROMPT", queueOrder: 1 });
-      const launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info, skipModelSetup: true });
+      const launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info });
       client = launched.client;
       const win = launched.win;
       await installExportDialogStubs(client.app);
