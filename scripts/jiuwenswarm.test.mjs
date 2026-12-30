@@ -197,6 +197,207 @@ exec "$REAL_GIT" "$@"
   });
 }
 
+// uv sync fetches openjiuwen from gitcode during setup, and the adjacent
+// pinned PyInstaller install is another network-backed provisioning step.
+// Both installers must retry transient failures a bounded number of times,
+// log every attempt distinctly, and still fail closed as SWARM_UNAVAILABLE
+// (which scripts/with-jiuwenswarm.sh reports as BLOCKED) when exhausted.
+function makeSetupFixture() {
+  const temporary = mkdtempSync(join(tmpdir(), "sd-jw-setup-"));
+  const bin = join(temporary, "bin");
+  const root = join(temporary, "root");
+  const src = join(root, "src");
+  const home = join(temporary, "home");
+  const instance = "sd-setup-test";
+  const state = join(temporary, "state");
+  const uvLog = join(temporary, "uv.log");
+  const sleepLog = join(temporary, "sleep.log");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(join(src, ".git"), { recursive: true });
+  mkdirSync(join(src, ".venv", "bin"), { recursive: true });
+  mkdirSync(state, { recursive: true });
+  // The Node twin probes `import PyInstaller` before its pinned uv pip install;
+  // exit non-zero so the install step runs in every scenario.
+  writeFileSync(join(src, ".venv", "bin", "python"), "#!/usr/bin/env bash\nexit 1\n", { mode: 0o755 });
+  writeFileSync(join(src, ".venv", "bin", "jiuwenswarm-init"), `#!/usr/bin/env bash
+set -euo pipefail
+name=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --name) name="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+workspace="\${JIUWENSWARM_HOME:-$HOME}/.jiuwenswarm-instances/$name"
+mkdir -p "$workspace/config"
+printf 'progressive_tool_enabled: true\\n' > "$workspace/config/config.yaml"
+exit 0
+`, { mode: 0o755 });
+  writeFileSync(join(bin, "git"), `#!/usr/bin/env bash
+if [[ "\${1:-}" == "--version" ]]; then echo "git version 2.0.0"; exit 0; fi
+if [[ "\${1:-}" == "-C" && "\${3:-}" == "describe" ]]; then echo "workswarm0.2.6"; exit 0; fi
+echo "unexpected fake git args: $*" >&2
+exit 1
+`, { mode: 0o755 });
+  writeFileSync(join(bin, "python3"), `#!/usr/bin/env bash
+if [[ "\${1:-}" == "-" ]]; then cat >/dev/null; fi
+exit 0
+`, { mode: 0o755 });
+  writeFileSync(join(bin, "sleep"), `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> ${JSON.stringify(sleepLog)}
+`, { mode: 0o755 });
+  writeFileSync(join(bin, "uv"), `#!/usr/bin/env bash
+set -uo pipefail
+printf '%s\\n' "$*" >> "$UV_LOG"
+case "\${1:-}" in
+  --version) exit 0 ;;
+  sync)
+    count=0
+    [[ ! -f "$UV_STATE/sync.count" ]] || read -r count < "$UV_STATE/sync.count"
+    count=$((count + 1))
+    printf '%s\\n' "$count" > "$UV_STATE/sync.count"
+    if (( count <= UV_SYNC_FAILURES )); then
+      echo "error: Failed to download and build openjiuwen @ gitcode" >&2
+      exit 1
+    fi
+    ;;
+  pip)
+    count=0
+    [[ ! -f "$UV_STATE/pip.count" ]] || read -r count < "$UV_STATE/pip.count"
+    count=$((count + 1))
+    printf '%s\\n' "$count" > "$UV_STATE/pip.count"
+    if (( count <= UV_PIP_FAILURES )); then
+      echo "error: Failed to install pinned PyInstaller" >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "unexpected fake uv args: $*" >&2
+    exit 1
+    ;;
+esac
+exit 0
+`, { mode: 0o755 });
+  return { temporary, bin, root, src, home, instance, state, uvLog, sleepLog };
+}
+
+function setupFixtureEnv(fixture, { syncFailures, pipFailures, runtimeDir }) {
+  const env = {
+    ...process.env,
+    PATH: `${fixture.bin}:${process.env.PATH}`,
+    UV_LOG: fixture.uvLog,
+    UV_STATE: fixture.state,
+    UV_SYNC_FAILURES: String(syncFailures),
+    UV_PIP_FAILURES: String(pipFailures),
+    SCIENCE_AGENT_JIUWENSWARM_OVERRIDES: "1",
+    SCIENCE_AGENT_PYTHON_PATH: join(fixture.bin, "python3"),
+    JIUWENSWARM_ROOT: fixture.root,
+    JIUWENSWARM_SRC: fixture.src,
+    JIUWENSWARM_HOME: fixture.home,
+    JIUWENSWARM_INSTANCE: fixture.instance,
+    JIUWENSWARM_TAG: "workswarm0.2.6",
+  };
+  if (runtimeDir) env.CI_RUNTIME_DIR = runtimeDir;
+  return env;
+}
+
+const fileCount = path => existsSync(path) ? Number(readFileSync(path, "utf8").trim()) : 0;
+const uvScenarios = [
+  { name: "sync recovers after two transient failures", syncFailures: 2, pipFailures: 0, status: 0, syncCalls: 3, pipCalls: 1 },
+  { name: "sync exhausting three attempts fails closed", syncFailures: 3, pipFailures: 0, status: 1, syncCalls: 3, pipCalls: 0 },
+  { name: "pip install recovers after two transient failures", syncFailures: 0, pipFailures: 2, status: 0, syncCalls: 1, pipCalls: 3 },
+  { name: "pip install exhausting three attempts fails closed", syncFailures: 0, pipFailures: 3, status: 1, syncCalls: 1, pipCalls: 3 },
+];
+
+function assertUvProvisioningResult(fixture, result, scenario, { shell = false } = {}) {
+  assert.ifError(result.error);
+  assert.equal(result.status, scenario.status, result.stderr);
+  assert.equal(fileCount(join(fixture.state, "sync.count")), scenario.syncCalls, "sync attempts are bounded to three");
+  assert.equal(fileCount(join(fixture.state, "pip.count")), scenario.pipCalls, "pip install attempts are bounded to three");
+  const uvLines = readFileSync(fixture.uvLog, "utf8").trim().split(/\r?\n/).filter(Boolean);
+  const syncLines = uvLines.filter(line => line.startsWith("sync "));
+  const pipLines = uvLines.filter(line => line.startsWith("pip "));
+  assert.equal(syncLines.length, scenario.syncCalls);
+  assert.ok(syncLines.every(line => line === "sync --python 3.12 --no-default-groups"),
+    `sync args must stay exact: ${syncLines.join(" | ")}`);
+  assert.equal(pipLines.length, scenario.pipCalls);
+  assert.ok(pipLines.every(line => line.startsWith("pip install ")
+    && line.includes("pyinstaller==6.20.0") && line.includes("pyinstaller-hooks-contrib==2026.4")),
+    `pinned install args must stay exact: ${pipLines.join(" | ")}`);
+  assert.match(result.stderr, /JiuwenSwarm: uv sync attempt 1\/3\.\.\./);
+  if (scenario.syncFailures > 0) {
+    for (const attempt of [1, 2, 3]) {
+      assert.match(result.stderr, new RegExp(`JiuwenSwarm: uv sync attempt ${attempt}\/3`));
+    }
+    assert.match(result.stderr, /uv sync attempt 1\/3 failed; retrying in 1s/);
+    assert.match(result.stderr, /uv sync attempt 2\/3 failed; retrying in 2s/);
+  }
+  if (scenario.pipFailures > 0) {
+    for (const attempt of [1, 2, 3]) {
+      assert.match(result.stderr, new RegExp(`JiuwenSwarm: uv pip install attempt ${attempt}\/3`));
+    }
+    assert.match(result.stderr, /uv pip install attempt 1\/3 failed; retrying in 1s/);
+    assert.match(result.stderr, /uv pip install attempt 2\/3 failed; retrying in 2s/);
+  }
+  const retryDelays = scenario.syncFailures > 0 || scenario.pipFailures > 0
+    ? "1\n2\n" : undefined;
+  const sleeps = existsSync(fixture.sleepLog) ? readFileSync(fixture.sleepLog, "utf8") : undefined;
+  // The Node twin uses real timers instead of the fake sleep binary on PATH.
+  if (shell) assert.equal(sleeps, retryDelays);
+  if (scenario.status !== 0) {
+    assert.match(result.stderr, /SWARM_UNAVAILABLE/);
+    assert.match(result.stderr, /giving up \(SWARM_UNAVAILABLE\)/);
+    assert.match(result.stderr, /failed after 3 attempts/);
+    assert.doesNotMatch(result.stderr, /Done\. Start it with:/);
+    if (scenario.syncFailures > 0) assert.match(result.stderr, /uv sync failed after 3 attempts/);
+    if (scenario.pipFailures > 0) assert.match(result.stderr, /uv pip install failed after 3 attempts/);
+    if (shell) assert.equal(existsSync(join(fixture.home, ".sciencediscovery-owned")), false);
+  } else {
+    assert.match(result.stderr, /Done\. Start it with:/);
+    if (shell) assert.equal(existsSync(join(fixture.home, ".sciencediscovery-owned")), true);
+  }
+}
+
+for (const scenario of uvScenarios) {
+  test(`bash setup retries provisioning uv steps with logs (${scenario.name})`, () => {
+    const fixture = makeSetupFixture();
+    try {
+      const result = spawnSync("bash", ["scripts/jiuwenswarm.sh", "setup"], {
+        cwd: repo, env: setupFixtureEnv(fixture, scenario), encoding: "utf8", timeout: 30_000,
+      });
+      assertUvProvisioningResult(fixture, result, scenario, { shell: true });
+    } finally { rmSync(fixture.temporary, { recursive: true, force: true }); }
+  });
+}
+
+for (const scenario of uvScenarios) {
+  test(`Node setup retries provisioning uv steps with logs (${scenario.name})`, () => {
+    const fixture = makeSetupFixture();
+    try {
+      const result = spawnSync(process.execPath, ["scripts/jiuwenswarm.mjs", "setup"], {
+        cwd: repo, env: setupFixtureEnv(fixture, scenario), encoding: "utf8", timeout: 30_000,
+      });
+      assertUvProvisioningResult(fixture, result, scenario);
+    } finally { rmSync(fixture.temporary, { recursive: true, force: true }); }
+  });
+}
+
+test("with-jiuwenswarm keeps BLOCKED/SWARM_UNAVAILABLE when provisioning retries are exhausted", () => {
+  const fixture = makeSetupFixture();
+  try {
+    const result = spawnSync("bash", ["scripts/with-jiuwenswarm.sh", "true"], {
+      cwd: repo,
+      env: setupFixtureEnv(fixture, { syncFailures: 3, pipFailures: 0, runtimeDir: join(fixture.temporary, "runtime") }),
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 2, result.stderr);
+    assert.match(result.stderr, /BLOCKED: JiuwenSwarm could not be installed/);
+    assert.match(result.stderr, /SWARM_UNAVAILABLE/);
+  } finally { rmSync(fixture.temporary, { recursive: true, force: true }); }
+});
+
 const listen = () => new Promise((resolvePort, reject) => {
   const child = spawn(process.execPath, ["-e", `
     const server = require("node:net").createServer();

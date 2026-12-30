@@ -276,6 +276,29 @@ clone_pinned_sdk() {
   )
 }
 
+# uv sync fetches openjiuwen from gitcode; a single transient fetch failure used
+# to abort setup. Retry only this bounded provisioning step, logging every
+# attempt so the next failure still distinguishes external fetch errors from
+# repository errors.
+run_uv_step() {
+  local label="$1"; shift
+  local max_attempts=3 attempt delay=1
+  for (( attempt = 1; attempt <= max_attempts; attempt++ )); do
+    echo "JiuwenSwarm: $label attempt $attempt/$max_attempts..." >&2
+    if "$@"; then
+      return 0
+    fi
+    if (( attempt < max_attempts )); then
+      echo "JiuwenSwarm: $label attempt $attempt/$max_attempts failed; retrying in ${delay}s..." >&2
+      sleep "$delay"
+      delay=$(( delay * 2 ))
+    else
+      echo "JiuwenSwarm: $label attempt $attempt/$max_attempts failed; giving up (SWARM_UNAVAILABLE)." >&2
+    fi
+  done
+  return 1
+}
+
 cmd_setup() {
   if [[ -x "$jw_bin/jiuwenswarm-start" && ! -d "$jw_src/.git" ]]; then
     # Pre-baked, not git-managed (the Docker image installs it this way at
@@ -309,7 +332,11 @@ cmd_setup() {
       # SIZEOPT 1A-1: --no-default-groups keeps the dev/lint groups (mypy,
       # ruff, pylint, pytest, ...) out of the shipped venv — they are build-time
       # tooling the runtime never imports (size scan 2026-11-02: ~40 MB).
-      uv sync --python 3.12 --no-default-groups
+      if ! run_uv_step "uv sync" uv sync --python 3.12 --no-default-groups
+      then
+        echo "JiuwenSwarm: uv sync failed after 3 attempts; refusing to continue (SWARM_UNAVAILABLE)." >&2
+        exit 1
+      fi
       # [W39] assemble-backend's freeze build runs PyInstaller FROM THIS venv
       # ("Build contract: PyInstaller runs from the staged tree's OWN venv
       # python"), but PyInstaller lives in the jw pyproject's `dev` extra —
@@ -321,7 +348,10 @@ cmd_setup() {
       # preflight compares the staged venv against that lock; a >= range or
       # an unpinned dependency resolves to a newer release and fails the
       # preflight); the dev group stays out.
-      uv pip install "pyinstaller==6.20.0" "pyinstaller-hooks-contrib==2026.4"
+      if ! run_uv_step "uv pip install" uv pip install "pyinstaller==6.20.0" "pyinstaller-hooks-contrib==2026.4"; then
+        echo "JiuwenSwarm: uv pip install failed after 3 attempts (pinned PyInstaller); refusing to continue (SWARM_UNAVAILABLE)." >&2
+        exit 1
+      fi
     )
   fi
   mkdir -p "$jw_data_dir"
