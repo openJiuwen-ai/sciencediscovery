@@ -4639,6 +4639,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const win = client.window;
       fixture = await createM14ProjectSession(client, modelProfileId, `M14-GAP-Z3 会话 ${suffix}`, { approvalMode: "ask_for_dangerous" });
       const sessionId = fixture.sessionId;
+      await openM14Session(client, fixture);
       const seed = await sendUiPrompt(client, "Say hello so the session has a settled assistant turn.", { modelProfileId });
       expect((await waitForRunTerminal(client, sessionId, seed.runId!, 120_000)).status).toBe("completed");
       await waitForPersistedAssistant(client, sessionId, replyText, 60_000);
@@ -4801,6 +4802,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const win = client.window;
       fixture = await createM14ProjectSession(client, modelProfileId, `M14-GAP-Z1 会话 ${suffix}`, { approvalMode: "always_allow" });
       const sessionId = fixture.sessionId;
+      await openM14Session(client, fixture);
       const seed = await sendUiPrompt(client, "Say hello before starting the background command.", { modelProfileId });
       expect((await waitForRunTerminal(client, sessionId, seed.runId!, 120_000)).status).toBe("completed");
       await waitForPersistedAssistant(client, sessionId, replyText, 60_000);
@@ -5102,13 +5104,15 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       scheduleIds.push(once.body.id);
       const reserved = once.body.targetSessionId;
       expect(reserved).toBeTruthy();
-      await moveNextAtDue(dataDir, once.body.id);
+      const firstDue = await moveNextAtDue(dataDir, once.body.id);
       const first = await waitForDelivery(client, sessionId, once.body.id, 1, 120_000);
-      const targetId = first.history[0]!.targetSessionId;
+      const firstRow = first.history.find((row) => row.dueAt === firstDue)!;
+      expect(firstRow).toBeDefined();
+      const targetId = firstRow.targetSessionId;
       expect(targetId).toBeTruthy();
       expect(targetId).not.toBe(reserved);
       expect(targetId).not.toBe(sessionId);
-      expect((await waitForRunTerminal(client, targetId, first.history[0]!.runId, 90_000)).status).toBe("completed");
+      expect((await waitForRunTerminal(client, targetId, firstRow.runId, 90_000)).status).toBe("completed");
       await waitForPersistedAssistant(client, targetId, replyText, 60_000);
       expect((await readSchedule(client, sessionId, once.body.id)).targetSessionId).toBe(targetId);
       let row = await scheduleRow(dataDir, once.body.id);
@@ -5122,11 +5126,13 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       row = await scheduleRow(dataDir, once.body.id);
       expect(row.target_session).toBe(targetId);
       expect(Number(row.target_session_created)).toBe(1);
-      await moveNextAtDue(dataDir, once.body.id);
+      const secondDue = await moveNextAtDue(dataDir, once.body.id);
       const second = await waitForDelivery(restarted, sessionId, once.body.id, 2, 120_000);
       expect(second.history).toHaveLength(2);
-      expect(second.history[1]!.targetSessionId).toBe(targetId);
-      expect((await waitForRunTerminal(restarted, targetId, second.history[1]!.runId, 90_000)).status).toBe("completed");
+      const secondRow = second.history.find((row) => row.dueAt === secondDue)!;
+      expect(secondRow).toBeDefined();
+      expect(secondRow.targetSessionId).toBe(targetId);
+      expect((await waitForRunTerminal(restarted, targetId, secondRow.runId, 90_000)).status).toBe("completed");
       expect((await readRuns(restarted, targetId)).filter((run) => run.scheduleDelivery?.scheduleId === once.body.id)).toHaveLength(2);
       expect((await readRuns(restarted, sessionId)).filter((run) => run.scheduleDelivery?.scheduleId === once.body.id)).toHaveLength(0);
       expect((await readSessionDetail(restarted, targetId)).title).toContain(onceTitle);
@@ -5148,9 +5154,10 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       scheduleIds.push(fresh.body.id);
       const freshTargets: string[] = [];
       for (let index = 1; index <= 2; index += 1) {
-        await moveNextAtDue(dataDir, fresh.body.id);
+        const due = await moveNextAtDue(dataDir, fresh.body.id);
         const delivered = await waitForDelivery(restarted, sessionId, fresh.body.id, index, 120_000);
-        const latest = delivered.history[index - 1]!;
+        const latest = delivered.history.find((row) => row.dueAt === due)!;
+        expect(latest).toBeDefined();
         expect(latest.state).toBe("delivered");
         expect(latest.targetSessionId).toBeTruthy();
         freshTargets.push(latest.targetSessionId!);
@@ -5201,6 +5208,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await ensureHyperbot(client);
       fixture = await createM14ProjectSession(client, modelProfileId, `M14-GAP-C5 会话 ${suffix}`, { approvalMode: "always_allow" });
       const sessionId = fixture.sessionId;
+      await openM14Session(client, fixture);
       const seed = await sendUiPrompt(client, "Say hello before the stop race.", { modelProfileId });
       expect((await waitForRunTerminal(client, sessionId, seed.runId!, 120_000)).status).toBe("completed");
       await waitForPersistedAssistant(client, sessionId, replyText, 60_000);
