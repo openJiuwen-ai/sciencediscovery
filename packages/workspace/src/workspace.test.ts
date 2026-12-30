@@ -4375,7 +4375,7 @@ test("gh status reports terminal credential failures without suggesting replays 
   const status = async () => JSON.stringify((await tool.execute("status", { execution_id: "job" })).details);
   assert.match(await status(), /GITHUB_TOKEN_PERMISSION_DENIED.*Verify any write.*request_direct_execution.*run_direct_shell/);
   stderr = "HTTP 403: API rate limit exceeded";
-  assert.doesNotMatch(await status(), /GITHUB_/);
+  assert.match(await status(), /GITHUB_RATE_LIMITED/);
   stderr = "HTTP 401: Bad credentials";
   assert.match(await status(), /GITHUB_CREDENTIAL_INVALID/);
   networkPolicy = "host";

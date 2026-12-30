@@ -402,16 +402,18 @@ test("gh commands that write or carry unsafe options ask", () => {
 });
 
 test("gh routing reuses proven reads without inferring writes from approval failures", () => {
-  for (const command of ["gh -R org/repo pr view 9 --json title", "gh issue list", "gh api repos/org/repo"]) {
+  for (const command of ["gh api -X GET repos/o/r -f page=1", "gh pr list | cat", "gh -R org/repo pr view 9 --json title", "gh issue list", "gh api repos/org/repo"]) {
     assert.equal(githubCliOperation(command), "read", command);
   }
   for (const command of ["gh --repo=org/repo pr comment 9 -b 'looks good'", "gh issue create --title title",
-    "gh api -X PATCH repos/org/repo/issues/1", "gh api --method=POST repos/org/repo/issues", "gh api -XDELETE repos/org/repo"]) {
+    "gh pr comment 1 -b 'see https://example.org | details' | cat", "gh pr update-branch 1",
+    "gh api repos/o/r/issues/1/comments -f body=ok", "gh api repos/o/r/issues --input data.json",
+    "gh pr list | gh issue comment 1 --body-file -", "gh api -X PATCH repos/org/repo/issues/1", "gh api --method=POST repos/org/repo/issues", "gh api -XDELETE repos/org/repo"]) {
     assert.equal(githubCliOperation(command), "write", command);
   }
   assert.equal(githubCliOperation("gh --version"), "local");
   for (const command of ["gh auth status", "gh pr view --help", "gh pr list --unknown",
-    "gh pr list | cat", "gh api graphql -f query=foo", "gh api --hostname enterprise.test user",
+    "gh api https://example.com/user", "gh api graphql -f query=foo", "gh api --hostname enterprise.test user",
     "gh -R enterprise.test/org/repo pr view 1", "gh api -H 'Authorization: other' user", "echo gh pr view"]) {
     assert.equal(githubCliOperation(command), undefined, command);
   }

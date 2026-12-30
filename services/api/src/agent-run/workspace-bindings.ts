@@ -690,7 +690,16 @@ export function createWorkspaceExecutionBindings(
           turnId: options.executionId,
         };
       }
-      const credentials = await githubReadToken(target, environment?.githubCredentials);
+      // A planned Settings read must not silently dispatch without its credential
+      // when decryption fails. Resolve before spending either one-use ticket.
+      const settingsRoute = target.runnerId === "local" && (!target.hostLogin || environment?.githubCredentials);
+      const operation = settingsRoute ? githubCliOperation(code) : undefined;
+      const requiresSettings = environment?.githubCredentials || (operation && operation !== "local"
+        && options.store.getGithubAccessSettings?.().tokenConfigured);
+      if (operation === "write" && requiresSettings) {
+        throw new GithubSettingsUnavailableError("Settings credentials cannot be used for this write. Request host consent or use the host login. No command ran.");
+      }
+      const credentials = await githubReadToken(target, requiresSettings ? "settings" : undefined);
       // D1: consume the directory ticket after the shell approval so a
       // blocked/denied shell card never burns a one-use mount authorization.
       // The mounts ride the epoch, not the request: the derived epoch is the

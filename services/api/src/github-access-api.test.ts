@@ -171,7 +171,8 @@ test("an unreadable stored ciphertext cannot block removal", async t => {
   ).run("v1.AAAAAAAAAAAAAAAAAAAAAA.AAAAAAAAAAAAAAAAAAAAAA.AAAA", "2026-01-01T00:00:00.000Z");
   database.close();
 
-  const before = await body<{ tokenConfigured: boolean }>(await api.request(ROUTE));
+  const before = await body<{ tokenConfigured: boolean; tokenUnreadable?: boolean }>(await api.request(ROUTE));
+  assert.equal(before.tokenUnreadable, true);
   assert.equal(before.tokenConfigured, true, "the stored row is reported as configured even when it cannot be decrypted");
   const removed = await body<{ changed: boolean; tokenConfigured: boolean; updatedAt?: string }>(
     await api.json(ROUTE, { token: null }),

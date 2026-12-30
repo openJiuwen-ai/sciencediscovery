@@ -2655,7 +2655,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const execution = capability && {
           sandbox: capability.sandbox, shellHome: capability.shellHome, hostNetwork: capability.hostNetwork,
         };
-        sendJson(response, 200, { ...store.getGithubAccessSettings(), execution });
+        const settings = store.getGithubAccessSettings();
+        const unreadable = settings.tokenConfigured && !await store.getGithubSandboxToken().catch(() => undefined);
+        sendJson(response, 200, { ...settings, ...(unreadable ? { tokenUnreadable: true } : {}), execution });
         return;
       }
       if (url.pathname === "/api/github-access-settings" && request.method === "PUT") {

@@ -325,16 +325,29 @@ function githubCommandIndex(argv: string[]): number {
 }
 
 const GITHUB_WRITES = new Set([
-  "pr create", "pr comment", "pr edit", "pr close", "pr reopen", "pr merge", "pr review", "pr ready",
+  "pr create", "pr comment", "pr edit", "pr close", "pr reopen", "pr merge", "pr review", "pr ready", "pr update-branch", "pr lock", "pr unlock",
   "issue create", "issue comment", "issue edit", "issue close", "issue reopen", "issue delete",
   "release create", "release edit", "release delete", "release upload", "workflow run", "run cancel", "run rerun",
 ]);
 
 /** Routing only. Unknown flags and scripts keep normal Shell handling and never gain approval. */
 export function githubCliOperation(command: string): "local" | "read" | "write" | undefined {
-  if (!/^\s*gh\s/u.test(command)) return undefined;
-  const argv = tokenizeShell(command.trim());
-  if (!argv || argv[0] !== "gh") return undefined;
+  if (!/\bgh\s/u.test(command)) return undefined;
+  // Routing can inspect a simple pipeline. Approval still rejects all pipes.
+  const stages: string[][] = [];
+  const last = splitShell(command.trim(), "linux", stages);
+  if (!last) return undefined;
+  let read = false;
+  for (const argv of [...stages, last]) {
+    if (argv[0] !== "gh") continue;
+    const operation = githubStage(argv);
+    if (operation === "write" || !stages.length) return operation;
+    if (operation === "read") read = true;
+  }
+  return read ? "read" : undefined;
+}
+
+function githubStage(argv: string[]): "local" | "read" | "write" | undefined {
   if (argv.length === 2 && ["--version", "version", "help", "--help", "-h"].includes(argv[1] ?? "")) return "local";
   if (argv.some(arg => arg === "--help" || arg === "-h"
     || /^--hostname(?:=|$)/u.test(arg))) return undefined;
@@ -345,7 +358,9 @@ export function githubCliOperation(command: string): "local" | "read" | "write" 
     const repo = arg === "-R" || arg === "--repo" ? argv[i + 1] : arg.startsWith("--repo=") ? arg.slice(7) : undefined;
     if (repo && repo.split("/").length > 2) return undefined;
   }
-  if (argv.some(arg => arg.includes("://") && !arg.startsWith("https://github.com/"))) return undefined;
+  // URLs in comment bodies and titles do not select a server.
+  const resource = argv[index + (argv[index] === "api" ? 1 : 2)];
+  if (resource?.includes("://") && !resource.startsWith("https://github.com/") && !resource.startsWith("-")) return undefined;
   if (decideGithubCli(argv).outcome === "allow") return "read";
   if (GITHUB_WRITES.has(argv[index] + " " + argv[index + 1])) return "write";
   if (argv[index] === "api") {
@@ -355,7 +370,9 @@ export function githubCliOperation(command: string): "local" | "read" | "write" 
       if (arg === "-X" || arg === "--method") return [args[i + 1]];
       return arg.startsWith("-X") || arg.startsWith("--method=") ? [arg.replace(/^(?:-X|--method=)/u, "")] : [];
     });
+    if (!methods.length && args.some(arg => /^(-[fF]|--(?:raw-field|field|input)(?:=|$))/u.test(arg))) return "write";
     if (methods.length === 1 && /^(?:POST|PUT|PATCH|DELETE)$/iu.test(methods[0] ?? "")) return "write";
+    if (methods.length === 1 && /^(?:GET|HEAD)$/iu.test(methods[0] ?? "")) return "read";
   }
   return undefined;
 }
@@ -1045,6 +1062,10 @@ function resolveOrFallback(resolve: (candidate: string) => string | undefined, c
  * line becomes `ask`.
  */
 export function tokenizeShell(command: string, platform: AutoApprovalPlatform = "linux"): string[] | undefined {
+  return splitShell(command, platform);
+}
+
+function splitShell(command: string, platform: AutoApprovalPlatform, stages?: string[][]): string[] | undefined {
   const argv: string[] = [];
   let current = "";
   let started = false;
@@ -1074,6 +1095,14 @@ export function tokenizeShell(command: string, platform: AutoApprovalPlatform = 
     if (character === "'" || character === '"') {
       quote = character;
       started = true;
+      continue;
+    }
+    if (stages && character === "|") {
+      if (started) argv.push(current);
+      if (!argv.length) return undefined;
+      stages.push(argv.splice(0));
+      current = "";
+      started = false;
       continue;
     }
     // A bare backslash is an escape in the managed POSIX-style bash on every

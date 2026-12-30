@@ -453,3 +453,12 @@ class StubClientNever {
     return this as unknown as ApiClient;
   }
 }
+
+test("an unreadable GitHub token can be replaced or removed", async () => {
+  const { view } = await mount(client({ tokenConfigured: true, tokenUnreadable: true }));
+  try {
+    assert.ok(markup(view).includes(t().statusUnreadable));
+    button(view.root, t().replace);
+    button(view.root, t().remove);
+  } finally { await close(view); }
+});

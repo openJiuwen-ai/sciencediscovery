@@ -2279,6 +2279,7 @@ export const EN: Text = {
       description:
         "Sandboxed commands (run_shell) use this token to access GitHub with read-only permissions. The token is stored encrypted and never shown on the page or in logs; write operations still require authorization and run on the host.",
       rowTitle: "GitHub read-only token",
+      statusUnreadable: "Unreadable. Replace the token.",
       statusConfigured: "Configured",
       statusUnconfigured: "Not configured",
       updatedPrefix: "Updated: ",

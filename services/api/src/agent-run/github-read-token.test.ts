@@ -220,7 +220,9 @@ test("gh preflight respects hidden tools and preserves existing remote and scrip
   const missing = await tool.execute("missing", { command: "gh pr list" });
   assert.doesNotMatch(JSON.stringify([tool.description, missing.details]), /request_direct_execution|run_direct_shell/);
   await tool.execute("remote", { command: "gh pr list", runner_id: "runner-1" });
-  await tool.execute("script", { command: "gh pr list | cat" });
+  const pipeline = await tool.execute("pipeline", { command: "gh pr list | cat" });
+  assert.match(JSON.stringify(pipeline.details), /GITHUB_AUTH_REQUIRED/);
+  await tool.execute("script", { command: "bash list.sh" });
   assert.deepEqual(f.shellDispatches.map(row => row.runnerId), ["runner-1", "local"]);
 });
 
@@ -314,5 +316,37 @@ test("explicit Settings never falls through on a reader error or a remote target
   const remote = await shell.execute("remote", { ...input, runner_id: "runner-1" });
   assert.equal(remote.isError, true);
   assert.match(JSON.stringify(remote.details), /github_credentials/);
+  assert.equal(f.shellDispatches.length, 0);
+});
+
+test("gh write routing handles body URLs, pipelines and implied POST before approval", async t => {
+  const f = await githubTokenBindings(t, { token: async () => TOKEN, domains: ["api.github.com"] });
+  for (const command of ["gh pr comment 1 -b 'see https://example.org'", "gh pr comment 1 -b hi | cat",
+    "gh api repos/o/r/issues/1/comments -f body=ok", "gh pr update-branch 1"]) {
+    const result = await f.shell().execute("write", { command });
+    assert.match(JSON.stringify(result.details), /GITHUB_WRITE_ACCESS_REQUIRED/);
+  }
+  assert.equal(f.approvals(), 0);
+  assert.equal(f.shellDispatches.length, 0);
+});
+
+test("gh default read preserves network consent when a configured token is unreadable", async t => {
+  let readable = false;
+  const f = await githubTokenBindings(t, { configured: true, token: async () => readable ? TOKEN : undefined });
+  const grant = await f.bindings.sandboxNetwork?.request({ hosts: ["api.github.com"], purpose: "Read PR" });
+  assert.ok(grant?.state === "allowed" && grant.authorizationId);
+  const input = { command: "gh pr view 1", network_authorization_id: grant.authorizationId, background: true };
+  const tool = f.shell([], true);
+  const failure = await tool.execute("missing", input);
+  assert.match(JSON.stringify(failure.details), /GITHUB_SETTINGS_UNAVAILABLE/);
+  assert.equal(f.shellDispatches.length, 0);
+  readable = true;
+  await tool.execute("ok", input);
+  assert.equal(f.shellDispatches[0]?.githubReadToken, TOKEN);
+});
+
+test("gh dispatch rejects known Settings writes even without tool preflight", async t => {
+  const f = await githubTokenBindings(t, { token: async () => TOKEN });
+  await assert.rejects(f.bindings.shellExecutions!.start("gh pr comment 1 -b hi | cat", {}), /cannot be used for this write/);
   assert.equal(f.shellDispatches.length, 0);
 });

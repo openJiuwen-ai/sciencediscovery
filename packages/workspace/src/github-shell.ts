@@ -24,8 +24,8 @@ export function shellUsesHostLogin(capability?: LocalShellMode): boolean {
 }
 
 export class GithubSettingsUnavailableError extends Error {
-  constructor() {
-    super("The requested GitHub Settings token is missing or unreadable. Check GitHub access in Settings. No command ran.");
+  constructor(message = "The requested GitHub Settings token is missing or unreadable. Check GitHub access in Settings. No command ran.") {
+    super(message);
   }
 }
 
@@ -101,7 +101,7 @@ export async function planGithubShell(github: GithubShell, tools: GithubTools, c
 export function githubFailure(
   result: Pick<AgentShellExecutionResult, "exitCode" | "stderr" | "networkDeniedHosts" | "networkPermission" | "diagnostic"
     | "githubCredentialSource" | "directAuthorization" | "networkPolicy">,
-  command: string | undefined, runnerId: string | undefined, direct: boolean, externalSubagent = false,
+  command: string | undefined, runnerId: string | undefined, direct: boolean, externalSubagent = false, github?: GithubShell,
 ) {
   if (!result.exitCode || result.networkDeniedHosts?.length || result.networkPermission) return;
   // A wrapper or script may not start with gh. Accept its distinctive CLI
@@ -110,20 +110,35 @@ export function githubFailure(
   if (!cliEvidence && !result.githubCredentialSource && !/^\s*gh\s/u.test(command ?? "")) return;
   if (result.diagnostic && !result.diagnostic.code.startsWith("GITHUB_")) return;
   const stderr = result.stderr;
-  const code = /Resource not accessible by (?:personal access token|integration)|insufficient authentication scopes/iu.test(stderr)
-    ? "GITHUB_TOKEN_PERMISSION_DENIED"
-    : /(?:HTTP 401: Bad credentials|Bad credentials \(HTTP 401\)|The token in (?:GH_TOKEN|GITHUB_TOKEN) is invalid)/iu.test(stderr)
-      ? "GITHUB_CREDENTIAL_INVALID"
-      : /To get started with GitHub CLI, please run:\s+gh auth login|not logged into any GitHub hosts/iu.test(stderr)
-        ? "GITHUB_AUTH_REQUIRED" : undefined;
-  if (!code) return;
-  const reason = code === "GITHUB_TOKEN_PERMISSION_DENIED" ? "GitHub denied this credential access to the requested resource."
-    : code === "GITHUB_CREDENTIAL_INVALID" ? "GitHub rejected the current credential." : "gh requires authentication.";
+  const diagnostic = (code: string, reason: string) => ({
+    code, command: "gh", instruction: reason + " Verify any write's outcome before trying again." + (externalSubagent ? " " + HANDOFF : ""),
+  });
+  if (/rate limit exceeded|secondary rate limit/iu.test(stderr)) {
+    return diagnostic("GITHUB_RATE_LIMITED", "GitHub rate limited the request. Respect the retry or reset time.");
+  }
+  const permission = /Resource not accessible by (?:personal access token|integration)|insufficient authentication scopes/iu.test(stderr);
+  const invalid = /HTTP 401: Bad credentials|Bad credentials \(HTTP 401\)/iu.test(stderr);
+  const missing = /To get started with GitHub CLI, please run:\s+gh auth login|not logged into any GitHub hosts/iu.test(stderr);
+  if (!permission && !invalid && !missing) {
+    if (/The token in (?:GH_TOKEN|GITHUB_TOKEN) is invalid|proxyconnect tcp|dial tcp|x509:|TLS handshake timeout/iu.test(stderr)) {
+      return diagnostic("GITHUB_CONNECTION_UNVERIFIED", "Authentication could not be verified. Check network access to api.github.com, proxy and certificate settings before replacing credentials.");
+    }
+    if (/HTTP 403\b/iu.test(stderr)) {
+      return diagnostic("GITHUB_ACCESS_FORBIDDEN", "GitHub returned 403. Check repository permissions, organization policy, SSO and rate limits before changing credentials.");
+    }
+    return;
+  }
+  const code = permission ? "GITHUB_TOKEN_PERMISSION_DENIED" : invalid ? "GITHUB_CREDENTIAL_INVALID" : "GITHUB_AUTH_REQUIRED";
+  const reason = permission ? "GitHub denied this credential access to the requested resource."
+    : invalid ? "GitHub rejected the current credential." : "gh requires authentication.";
   const hostCredential = result.githubCredentialSource === "host" || result.directAuthorization
     || (!result.githubCredentialSource && result.networkPolicy === "host") || (runnerId && runnerId !== "local");
+  const local = !runnerId || runnerId === "local";
+  const settingsRead = local && hostCredential && command && github?.operation(command) === "read" && github.status()?.tokenConfigured;
   const recovery = externalSubagent ? HANDOFF : hostCredential
     ? "Check gh auth status and repository access on the same Runner account."
-    : "Check GitHub access in Settings." + (result.networkPolicy === "host"
+      + (settingsRead ? ' For this read, use run_shell with github_credentials="settings" if the Settings account is appropriate.' : "")
+    : "Check GitHub access in Settings." + (result.networkPolicy === "host" || shellUsesHostLogin(github?.execution)
       ? " Omit github_credentials to use the Runner account's gh login." : direct ? " " + HOST : "");
   return { code, command: "gh", instruction: `${reason} Verify any write's outcome before trying again. ${recovery}` };
 }

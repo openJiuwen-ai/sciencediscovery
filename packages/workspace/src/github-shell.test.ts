@@ -60,3 +60,25 @@ test("wrapped gh failures use CLI evidence and avoid false positives and acciden
   assert.match(failure(message)?.instruction ?? "", /Verify any write.*request_direct_execution/);
   assert.match(failure(message, true)?.instruction ?? "", /parent agent/);
 });
+
+test("gh recovery separates connection, permission and account failures", () => {
+  const github: GithubShell = {
+    operation: command => command.includes("view") ? "read" : "write",
+    status: () => ({ tokenConfigured: true, apiAllowed: true }),
+    execution: { sandbox: "none", shellHome: "host", hostNetwork: false },
+    capability: async () => undefined,
+  };
+  const failure = (stderr: string, command = "gh pr view 1", runner = "local", settings = false) =>
+    githubFailure({ exitCode: 1, stderr, networkPolicy: "none", githubCredentialSource: settings ? "settings" : "host" },
+      command, runner, true, false, github);
+  const missing = "You are not logged into any GitHub hosts.";
+  assert.match(failure(missing)?.instruction ?? "", /github_credentials=.*settings/);
+  assert.doesNotMatch(failure(missing, "gh pr comment 1")?.instruction ?? "", /github_credentials/);
+  assert.doesNotMatch(failure(missing, "gh pr view 1", "remote")?.instruction ?? "", /github_credentials/);
+  assert.match(failure("gh: Bad credentials (HTTP 401)", "gh pr view 1", "local", true)?.instruction ?? "", /Omit github_credentials/);
+  assert.equal(failure("The token in GH_TOKEN is invalid.")?.code, "GITHUB_CONNECTION_UNVERIFIED");
+  assert.equal(failure("gh: Forbidden (HTTP 403)")?.code, "GITHUB_ACCESS_FORBIDDEN");
+  assert.equal(githubFailure({ exitCode: 1, networkPolicy: "none",
+    stderr: "GraphQL: Resource not accessible by personal access token (repository.pullRequest)" },
+    "bash review.sh", "local", true)?.code, "GITHUB_TOKEN_PERMISSION_DENIED");
+});

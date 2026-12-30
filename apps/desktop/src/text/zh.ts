@@ -2312,6 +2312,7 @@ export const ZH = {
       description:
         "沙箱内命令（run_shell）用这个令牌以只读身份访问 GitHub。令牌加密保存，不显示在页面与日志中；写操作仍需授权并在宿主执行。",
       rowTitle: "GitHub 只读令牌",
+      statusUnreadable: "无法读取，请替换令牌",
       statusConfigured: "已配置",
       statusUnconfigured: "未配置",
       updatedPrefix: "更新时间：",

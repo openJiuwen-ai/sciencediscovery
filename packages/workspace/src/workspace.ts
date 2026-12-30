@@ -193,10 +193,10 @@ function sandboxNetworkArgumentRecovery(error: unknown) {
  * The execution ledger and provenance store retain the complete record. */
 function shellExecutionModelView(execution: Pick<AgentShellExecution,
   "error" | "finalization" | "id" | "observation" | "outcome" | "recovery" | "result" | "state" | "command">,
-  direct = false, runnerId?: string, externalSubagent = false): Record<string, unknown> {
+  direct = false, runnerId?: string, githubShell?: GithubShell): Record<string, unknown> {
   const result = execution.result;
   const github = result && execution.state === "completed"
-    ? githubFailure(result, execution.command, runnerId, direct, externalSubagent) : undefined;
+    ? githubFailure(result, execution.command, runnerId, direct, githubShell?.externalSubagent, githubShell) : undefined;
   const pending = execution.state === "queued" || execution.state === "running";
   // Records written before `outcome` existed carry none, so derive it from the
   // same rule the runner used rather than treating a non-zero exit as failure.
@@ -316,8 +316,8 @@ function shellExecutionAuditView(execution: AgentShellExecution, modelView: Reco
  * of repeatedly copying retained stdout/stderr and the complete Runner record.
  * Timing is carried alongside the state so callers can tell how long a finished
  * command took without re-running it (#2406). */
-function shellExecutionStatusView(execution: AgentShellExecution, direct: boolean, externalSubagent?: boolean): Record<string, unknown> {
-  const view = shellExecutionModelView(execution, direct, execution.runnerId, externalSubagent);
+function shellExecutionStatusView(execution: AgentShellExecution, direct: boolean, githubShell?: GithubShell): Record<string, unknown> {
+  const view = shellExecutionModelView(execution, direct, execution.runnerId, githubShell);
   const { stdout: _stdout, stderr: _stderr, ...status } = view;
   const startedAt = execution.startedAt ?? execution.result?.startedAt;
   const finishedAt = execution.finishedAt ?? execution.result?.finishedAt;
@@ -2649,7 +2649,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
               remainingMs = Math.max(0, deadline - Date.now());
             } while (remainingMs > 0);
           }
-          const modelView = shellExecutionModelView({ ...execution, command: code }, githubTools.direct, params.runner_id, options.githubShell?.externalSubagent);
+          const modelView = shellExecutionModelView({ ...execution, command: code }, githubTools.direct, params.runner_id, options.githubShell);
           return {
             // A command's own non-zero exit is a result, not a tool failure: the
             // exit code is already in the payload and the view explains it. Only
@@ -2666,7 +2666,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}), ...(params.directory_authorization_id !== undefined ? { directoryAuthorizationId: params.directory_authorization_id } : {}), ...(ptcSources?.length ? { ptcSources } : {}),
         });
         // The command ran and returned; its exit code is the command's verdict.
-        const modelView = shellExecutionModelView({ id: result.executionId, result, state: "completed", command: code }, githubTools.direct, params.runner_id, options.githubShell?.externalSubagent);
+        const modelView = shellExecutionModelView({ id: result.executionId, result, state: "completed", command: code }, githubTools.direct, params.runner_id, options.githubShell);
         return {
           isError: shellExecutionIsError("completed", executionOutcome("completed", result)),
           content: [{ type: "text", text: shellExecutionModelText(modelView) }],
@@ -2836,12 +2836,12 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           ? await manager.wait(params.execution_id, params.wait_ms ?? DEFAULT_EXECUTION_STATUS_WAIT_MS, signal)
           : manager.list();
         if (Array.isArray(value)) {
-          const executions = value.map((execution) => shellExecutionStatusView(execution, githubTools.direct, options.githubShell?.externalSubagent));
+          const executions = value.map((execution) => shellExecutionStatusView(execution, githubTools.direct, options.githubShell));
           // The list branch has no audit view of its own, so the one-use network
           // token leaves the details here as it does in the single branch below.
           return { content: [{ type: "text", text: JSON.stringify({ executions }) }], details: { executions: executions.map((execution) => withoutNetworkAuthorization(execution)) } };
         }
-        const modelView = shellExecutionStatusView(value, githubTools.direct, options.githubShell?.externalSubagent);
+        const modelView = shellExecutionStatusView(value, githubTools.direct, options.githubShell);
         return { content: [{ type: "text", text: JSON.stringify(modelView) }], details: shellExecutionAuditView(value, modelView) };
       },
     };
@@ -2864,7 +2864,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       parameters: cancelParameters,
       execute: async (_id, params) => {
         const value = await manager.cancel(params.execution_id);
-        const modelView = shellExecutionStatusView(value, githubTools.direct, options.githubShell?.externalSubagent);
+        const modelView = shellExecutionStatusView(value, githubTools.direct, options.githubShell);
         return { content: [{ type: "text", text: JSON.stringify(modelView) }], details: shellExecutionAuditView(value, modelView) };
       },
     };

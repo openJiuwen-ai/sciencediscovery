@@ -135,8 +135,8 @@ export function GithubAccessSettings({ client, onConfirm, onOpenSandboxNetwork, 
       {hostNetwork && <p className="settings-note">{t.hostNetwork}</p>}
       <Row title={t.rowTitle}>
         <div className="row-inline-control">
-          <Tag tone={settings.tokenConfigured ? "ok" : "warn"}>
-            {settings.tokenConfigured ? t.statusConfigured : t.statusUnconfigured}
+          <Tag tone={settings.tokenConfigured && !settings.tokenUnreadable ? "ok" : "warn"}>
+            {settings.tokenUnreadable ? t.statusUnreadable : settings.tokenConfigured ? t.statusConfigured : t.statusUnconfigured}
           </Tag>
           <button className="secondary-button" type="button" disabled={busy}
             onClick={openDialog}>{settings.tokenConfigured ? t.replace : t.configure}</button>
