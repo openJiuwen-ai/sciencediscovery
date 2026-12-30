@@ -38,7 +38,7 @@ import { nativeToolFingerprint, verifyNativeConfigurationToolAssembly } from "..
 import { nativeApprovedRunConnectorIds, nativeConfigurationChoiceRecord, nativeRunOverlay, recordNativeChoiceCheckpoint, recordNativeRunChoiceContext } from "../configuration/native-choices.js";
 import { configurationFramework } from "../configuration/framework.js";
 import { activateLiveConnector } from "../configuration/live-connector-activation.js";
-import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration/connector-directory.js";
+import { configurationConnectorInstructions } from "../configuration/connector-directory.js";
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
@@ -704,6 +704,16 @@ function mergeSkillLibraryRefs(...groups: Array<readonly PromptSkillLibraryRef[]
   return [...merged.values()].toSorted((left, right) => `${left.libraryId}/${left.versionId}`.localeCompare(`${right.libraryId}/${right.versionId}`));
 }
 
+/** True when every skill-library ref the row carries is one the running turn already has. */
+function isSubsetOfSkillLibraryRefs(
+  rowRefs: readonly PromptSkillLibraryRef[] | undefined,
+  activeRefs: readonly PromptSkillLibraryRef[] | undefined,
+): boolean {
+  if (!rowRefs?.length) return true;
+  const held = new Set((activeRefs ?? []).map((ref) => `${ref.libraryId}\0${ref.versionId}`));
+  return rowRefs.every((ref) => held.has(`${ref.libraryId}\0${ref.versionId}`));
+}
+
 async function recallSkillLibrarySkills(
   skillLibraryCatalog: SkillLibraryCatalog,
   settingsSnapshot: EffectiveRuntimeSettings,
@@ -1126,6 +1136,18 @@ export function isSteerReplayable(message: ChatMessage): boolean {
  *  history go through this one filter, so the two cannot drift. */
 export function replayableMessages(messages: readonly ChatMessage[]): ChatMessage[] {
   return messages.filter(isSteerReplayable);
+}
+
+/** The delivered steers as the prompt manifest records them: each carries the
+ *  model-facing text the steer history actually sent (`promptContent` when
+ *  composer references expanded it), so the manifest matches what the model
+ *  read instead of the bare stored body. */
+export function steerManifestMessages(entries: readonly SteerEntry[]): ChatMessage[] {
+  return entries
+    .filter((entry) => entry.deliveredAt !== undefined)
+    .map((entry) => (entry.promptContent !== undefined
+      ? { ...entry.message, content: entry.promptContent }
+      : entry.message));
 }
 
 /**
@@ -1584,18 +1606,15 @@ async function executeAgentRun(
       engineerId: preflight.engineerId, reviewerId: preflight.reviewerId }] : [];
   }));
   const workflowInstructions = [
-    CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
+    configurationConnectorInstructions(executor.name),
     ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
     ...(workflowProfiles.length ? ["For a requested team workflow, select only its needed profiles with the first task.workflow dispatch; repeat the declaration in an initial parallel batch. Follow the package descriptions. Availability does not activate a workflow, and ordinary standalone tasks do not need a team. Stages persist across continuations.",
       ...(workflowActivation.selection ? [`Retained workflow stages: ${JSON.stringify(workflowActivation.selection)}`] : [])] : []),
     ...(workflowContract ? [`Host-enforced workflow experts: ${JSON.stringify(workflowContract.required)}. Prerequisites: ${JSON.stringify(Object.fromEntries(workflowContract.after))}. Delegate these roles in prerequisite order; coordinator substitution does not satisfy completion. Reuse verified outputs and retained task files rather than rebuilding work.`] : []),
-    ...(workflowContract?.analysisPreflight || preflightProfiles.length ? [
-      "Under active analysis_preflight the host seals the engineer manifest and delivers the package to full evaluation, repair and reporting. Omit duplicate file sources. Follow analysis_handoff and disposition. Only ACCEPT authorizes reporting. REPAIR keeps the plan, REPLAN changes it, BLOCKED requires resolving a prerequisite.",
-    ] : []),
     ...(workflowContract?.analysisPreflight
-      ? [`The active contract requires analysis_preflight: first task(specialistId="${workflowContract.analysisPreflight.engineerId}", analysisPhase="plan", <inputPaths and/or inputSources>) returns a read-only grouping proposal. Next task(specialistId="${workflowContract.analysisPreflight.reviewerId}", analysisPhase="review-plan", planTaskId=<plan task>) independently reviews scientific comparability. Only after ACCEPT with all checks PASS dispatch task(specialistId="${workflowContract.analysisPreflight.engineerId}", analysisPhase="implement", planReviewTaskId=<review task>). Evidence delivery is pinned automatically. Keep normal post-implementation result evaluation. Planning/review do not satisfy completed analysis roles; At most three schema-valid plan proposals and three failed planning tasks are allowed separately. Format-only repairs reuse the same task; they are not new scientific revisions. Use only declared specialistIds until required contributions finish.`]
+      ? [`The active contract requires analysis_preflight: use task specialistId="${workflowContract.analysisPreflight.engineerId}" for analysisPhase="plan" and analysisPhase="implement", and specialistId="${workflowContract.analysisPreflight.reviewerId}" for analysisPhase="review-plan"; follow task planTaskId/planReviewTaskId and the returned analysis_handoff. Only ACCEPT authorizes reporting; REPAIR keeps the plan, REPLAN changes it, and BLOCKED requires resolving a prerequisite. Planning/review phases do not satisfy completed analysis roles; use only declared specialistIds until required contributions finish.`]
       : preflightProfiles.length
-        ? [`Profiles requiring analysis_preflight (${preflightProfiles.map(p => `${p.skillId}:${p.profileId} -> engineer=${p.engineerId}, reviewer=${p.reviewerId}`).join("; ")}): when activated, first call task(specialistId=<engineer>, analysisPhase="plan", <inputPaths and/or inputSources>) for a read-only JSON grouping plan, then task(specialistId=<reviewer>, analysisPhase="review-plan", planTaskId=<plan task>), and only after ACCEPT with all checks PASS call task(specialistId=<engineer>, analysisPhase="implement", planReviewTaskId=<review task>), followed by normal full evaluation. Do not skip review-plan or substitute general/unrelated specialists. Format-only repairs reuse the same task, separately from scientific plan revisions.`]
+        ? [`Profiles with analysis_preflight (${preflightProfiles.map(p => `${p.skillId}:${p.profileId} -> engineer=${p.engineerId}, reviewer=${p.reviewerId}`).join("; ")}): when activated, follow task analysisPhase/planReviewTaskId and the returned analysis_handoff; only ACCEPT authorizes reporting, and format-only repairs reuse the same task.`]
         : []),
   ].filter(Boolean).join("\n\n");
   const workspaceExternalRoot = store.externalRootForSession(sessionId);
@@ -1900,10 +1919,13 @@ async function executeAgentRun(
   };
   const promptMessages = [...manifestHistory, promptUserMessage];
   /** What the model actually saw, including the steers that reached it. An
-   *  undelivered steer is not part of the run's input and is rejected at end. */
+   *  undelivered steer is not part of the run's input and is rejected at end.
+   *  A delivered steer carries its model-facing content (`promptContent` when
+   *  composer references expanded it), the same text the steer history sends
+   *  and the budget counts, so the manifest records what the model read. */
   const manifestMessages = (): ChatMessage[] => [
     ...promptMessages,
-    ...(steerInbox?.all().filter((entry) => entry.deliveredAt !== undefined).map((entry) => entry.message) ?? []),
+    ...(steerInbox ? steerManifestMessages(steerInbox.all()) : []),
   ];
   /** The model-facing transcript a stopped run left behind.
    *
@@ -2519,6 +2541,8 @@ async function executeAgentRun(
       ptc: {
         broker: mcpBroker,
         enabledSourceIds: settingsSnapshot.enabledConnectorIds,
+        allowedToolNames: sessionSpecialist?.allowedTools,
+        deniedToolNames: [],
         projectId: session.projectId,
         registry: mcpRegistry,
       },
@@ -3111,6 +3135,8 @@ async function executeAgentRun(
               ptc: {
                 broker: mcpBroker,
                 enabledSourceIds: subagentConnectorIds,
+                allowedToolNames: subagentProfile.toolPolicy.allowedToolNames,
+                deniedToolNames: subagentProfile.toolPolicy.deniedToolNames,
                 projectId: session.projectId,
                 registry: mcpRegistry,
               },
@@ -5075,7 +5101,7 @@ export async function steerSessionRun(
   sessionId: string,
   runId: string,
   message: unknown,
-  options: { references?: ComposerReference[]; messageId?: string } = {},
+  options: { annotationIds?: string[]; references?: ComposerReference[]; messageId?: string } = {},
 ): Promise<ChatMessage> {
   const content = typeof message === "string" ? message.trim() : "";
   if (content === "") throw new ApiStatusError(400, "Steer message is required", "STEER_INVALID");
@@ -5104,23 +5130,54 @@ export async function steerSessionRun(
   if (inbox.isClosed()) {
     throw new ApiStatusError(409, "This run has already ended", "STEER_NOT_ACCEPTED", { reason: "not_deliverable" });
   }
+  // A queued row's artifact annotations must still be attachable (pending and
+  // within the per-message cap) before anything is written: attachArtifactAnnotations
+  // throws a bare Error on a stale id, which would surface as an unhandled 500
+  // after the claim already moved the queued row.
+  const annotationIds = options.annotationIds?.length ? options.annotationIds : undefined;
+  const attached = annotationIds
+    ? store.listArtifactAnnotations(sessionId).filter((annotation) => annotationIds.includes(annotation.id))
+    : undefined;
+  if (annotationIds) {
+    const unique = new Set(annotationIds);
+    if (unique.size > 16) {
+      throw new ApiStatusError(400, "A message can attach at most 16 artifact annotations", "STEER_INVALID");
+    }
+    if (unique.size !== attached?.length || attached?.some((annotation) => annotation.status !== "pending")) {
+      throw new ApiStatusError(409, "Artifact annotation is unavailable or already attached",
+        "STEER_NOT_ACCEPTED", { reason: "annotation_unavailable" });
+    }
+  }
   // The budget counts expanded reference notes, not just the short body: check
   // that same model-facing text before persisting so an over-budget steer is
-  // refused without leaving a misleading attempt in the transcript.
-  const expandedPrompt = options.references?.length
-    ? messagePromptContent({ content, references: options.references })
+  // refused without leaving a misleading attempt in the transcript. A queued
+  // row's artifact annotations expand the same way once attached, so their
+  // text is part of the model-facing budget too.
+  const expandedPrompt = options.references?.length || attached?.length
+    ? messagePromptContent({
+      annotations: attached,
+      content,
+      references: options.references,
+    })
     : undefined;
   const refusal = inbox.acceptance(content, expandedPrompt);
   if (refusal !== undefined) throw steerBudgetError(refusal);
   const persisted = await store.appendMessage(sessionId, "user", content, undefined,
-    options.references, undefined, "steer", undefined, undefined, runId, options.messageId);
-  const promptContent = options.references?.length ? messagePromptContent(persisted) : undefined;
+    options.references, annotationIds, "steer", undefined, undefined, runId, options.messageId);
+  const promptContent = options.references?.length || persisted.annotations?.length
+    ? messagePromptContent(persisted)
+    : undefined;
   if (!inbox.push(persisted, promptContent)) {
     // The run ended, or another steer took the last budget slot while this one
     // was being written. Keep it as the record of the attempt, but do not claim
     // a model request carried it. Re-read the refusal with the same expanded
     // model-facing text so a budget refusal is reported as such, not "ended".
     await store.markSteerRejected(sessionId, persisted.id);
+    // appendMessage attached the queued row's annotations to this persisted
+    // message. The row is put back in the queue by the caller and will write a
+    // fresh message when it runs, so hand the annotations back before a second
+    // attach sees them as already taken.
+    if (annotationIds) await store.releaseArtifactAnnotations(sessionId, annotationIds, persisted.id);
     if (!inbox.isClosed()) {
       const raced = inbox.acceptance(persisted.content, promptContent);
       if (raced !== undefined) throw steerBudgetError(raced);
@@ -5198,6 +5255,23 @@ export async function deliverSessionRunBySteer(
       throw new ApiStatusError(409, "This backend cannot deliver or steer queued messages",
         "DELIVER_NOT_ACCEPTED", { reason: "unsupported_backend" });
     }
+    // Per-message skill-library refs and the /web-refresh force-refresh flag
+    // are run-level inputs: they are resolved when the row starts its own run
+    // (queuedRunMessage forwards them). A steer joins the already-running turn
+    // and has no way to apply them, so a row carrying either keeps its place
+    // in the queue and runs normally after the active turn ends. Converting it
+    // would silently discard the request the reader sent.
+    //
+    // Every row in a Session with an enabled skill library carries that
+    // library's configured refs, and the active turn already has the same
+    // ones — comparing against them means only per-message refs the running
+    // turn does not have keep the row queued (otherwise every /deliver in such
+    // a Session would be refused).
+    if (target.webForceRefresh === true || !isSubsetOfSkillLibraryRefs(target.skillLibraryRefs, active.skillLibraryRefs)) {
+      throw new ApiStatusError(409,
+        "This queued message carries skill-library or web-refresh settings that only a new turn can apply; it stays queued",
+        "DELIVER_NOT_ACCEPTED", { reason: "queued_fields_required" });
+    }
     const references = target.references?.length ? target.references : undefined;
     if (references) {
       try {
@@ -5226,8 +5300,12 @@ export async function deliverSessionRunBySteer(
       return current;
     }
     try {
-      await steerSessionRun(store, sessionId, active.id, target.prompt,
-        references ? { references, messageId } : { messageId });
+      const annotationIds = target.annotationIds?.length ? target.annotationIds : undefined;
+      await steerSessionRun(store, sessionId, active.id, target.prompt, {
+        ...(annotationIds ? { annotationIds } : {}),
+        ...(references ? { references } : {}),
+        messageId,
+      });
     } catch (error) {
       // The steer was refused before the running turn accepted it. Put the
       // queued row back to a fresh queue row so the next execution writes its
@@ -5591,6 +5669,21 @@ export async function rejectUndeliveredSteers(
       const queued = consumedBefore.find((run) => run.consumedByRunId === runId
         && run.userMessageId === entry.message.id);
       if (queued !== undefined) {
+        // The rejected steer message still lists the queued row's annotations,
+        // but the row is about to run and attach them to a fresh message. Give
+        // them back to `pending` so that attach does not fail as already taken.
+        if (queued.annotationIds?.length) {
+          try {
+            await store.releaseArtifactAnnotations(sessionId, queued.annotationIds, entry.message.id);
+          } catch (releaseError) {
+            runLog.warn("run_steer_annotation_release_failed", {
+              errorMessage: shortErrorMessage(runFailureMessage(releaseError)),
+              messageId: entry.message.id,
+              runId,
+              sessionId,
+            });
+          }
+        }
         const requeued = await store.updateSessionRun(sessionId, queued.id, {
           consumedByRunId: undefined,
           deliveryMessageId: undefined,
@@ -6117,6 +6210,26 @@ async function recoverUnappliedSteerDeliveries(store: SessionStore, sessionId: s
           messageId: message.id,
           reason: "run_ended",
           type: "run.steer.rejected",
+        });
+      }
+    }
+    // A rejected steer that had attached the row's annotations must hand them
+    // back before the row's own run writes its fresh message and attaches them.
+    // `message` is the readMessages snapshot: markSteerRejected above only
+    // mutates the store, so a steer that was newly rejected here still reads
+    // steerStatus undefined locally. Every steer reaching this point is
+    // rejected (the applied case already continued), so release for any
+    // steer message, and do it before requeueing so a crash between the two
+    // writes cannot leave a queued row whose annotations are still attached.
+    if (target.annotationIds?.length && message?.kind === "steer") {
+      try {
+        await store.releaseArtifactAnnotations(sessionId, target.annotationIds, message.id);
+      } catch (releaseError) {
+        runLog.warn("run_steer_annotation_release_failed", {
+          errorMessage: shortErrorMessage(runFailureMessage(releaseError)),
+          messageId: message.id,
+          runId: target.consumedByRunId,
+          sessionId,
         });
       }
     }

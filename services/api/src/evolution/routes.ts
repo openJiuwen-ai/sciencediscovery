@@ -34,6 +34,7 @@ import { sendError, sendJson } from "../http/response.js";
 import { SessionStoreHttpError, type SessionStore } from "../store.js";
 
 import type { EvolveOrchestrator } from "./orchestrator.js";
+import { persistedGoalIssue } from "./preflight.js";
 import { EvolutionStoreError, type EvolutionStore } from "./store.js";
 
 interface CreateRunBody {
@@ -150,6 +151,18 @@ export async function handleRetryRun(
 ): Promise<void> {
   const run = await readRunOr404(response, store, runId);
   if (!run) return;
+  // A corrupt or incomplete record must be refused before retry reads the goal
+  // or creates a replacement run: a persisted goal missing its scorecard is a
+  // client-visible validation error, not an internal crash.
+  const malformed = persistedGoalIssue(run.goal);
+  if (malformed) {
+    return sendError(
+      response,
+      422,
+      `Corrupt evolve run record ${run.id}: ${malformed}`,
+      "EVOLVE_RUN_RECORD_INVALID",
+    );
+  }
   // A retry starts a new run, which writes to the Session, so an archived or
   // evidence-locked Session must be refused before anything is spent. The
   // stop route does not need this because it cannot create a run; the agent's

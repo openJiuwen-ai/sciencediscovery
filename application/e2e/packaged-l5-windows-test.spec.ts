@@ -33,7 +33,7 @@ import { resolve } from "node:path";
 
 import { expect, test, type Page, type Response } from "@playwright/test";
 
-import type { IdeaResearchSummary, SessionRun, WorkspaceUploadResult } from "../../packages/schema/src/index.ts";
+import type { IdeaResearchSummary, IdeaResearchView, SessionRun, WorkspaceUploadResult } from "../../packages/schema/src/index.ts";
 import { readDeclaredArtifact } from "./declared-artifact.ts";
 import { openNewDraftAndSubmit, openWorkspacePanel, prepareElectronRealSession } from "./packaged-windows-real.ts";
 import {
@@ -120,6 +120,35 @@ async function waitForSubmittedRunCompleted(
   throw new Error(timeoutMessage);
 }
 
+/** One focused read of the Idea Tree research view the panel draws (state + graph). */
+async function readIdeaResearchView(
+  apiOrigin: string,
+  headers: Record<string, string>,
+  sessionId: string,
+  researchId: string,
+): Promise<IdeaResearchView> {
+  const response = await fetch(`${apiOrigin}/api/sessions/${encodeURIComponent(sessionId)}/idea-tree/research`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ operation: "get", researchId }),
+  });
+  if (!response.ok) {
+    throw new Error(`Idea Tree research read failed (HTTP ${response.status}): ${await response.text()}`);
+  }
+  return await response.json() as IdeaResearchView;
+}
+
+/** The candidates the desktop marks as 推荐: the top-scoring completed, non-pruned candidates per score direction. */
+function recommendedCandidateIds(nodes: ReadonlyArray<{ id: string; kind?: string; status: string; searchStatus: string; score: number | null }>, direction: "maximize" | "minimize"): string[] {
+  const scored = nodes.filter((node) => node.kind !== "direction" && node.status === "done"
+    && node.searchStatus !== "pruned" && typeof node.score === "number" && Number.isFinite(node.score));
+  if (scored.length === 0) return [];
+  const sorted = [...scored].sort((a, b) => (direction === "minimize" ? a.score! - b.score! : b.score! - a.score!));
+  return sorted.slice(0, Math.min(3, Math.max(1, Math.ceil(sorted.length / 2)))).map((node) => node.id);
+}
+
+const IDEA_RESEARCH_TERMINAL = ["completed", "ended", "budget_exhausted", "interrupted"];
+
 test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] }, () => {
   /**
    * E2E-META
@@ -188,11 +217,13 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
 
   /**
    * E2E-META
-   * Purpose: Adapted from test/journey-idea-tree-l5.spec.ts — launch an autonomous Idea Tree research (water-treatment Fe-Mn catalysts) from the real Windows Electron UI and verify the Idea Tree card and Task panel render and persist across reload.
+   * Purpose: Adapted from test/journey-idea-tree-l5.spec.ts with the IDEA-POS-01 (M11 PATH) extension — launch an autonomous Idea Tree research (water-treatment Fe-Mn catalysts) from the real Windows Electron UI, wait for the research to reach its terminal state within budget, and verify the frozen research stages, node tree, scores, assessments, recommendation, artifacts and settings snapshot render and persist across reload.
    * Steps:
    *   1. Launch the packaged Windows Electron client and register the live LLM and set thinking mode/effort to enabled/low in Settings UI.
    *   2. Click 新建会话 in the Electron window and submit the water-treatment catalyst Idea Tree research prompt.
-   *   3. Verify an Idea Tree research is created via the live API and surfaces in the Electron window, then reload and verify persistence.
+   *   3. Wait for the run to complete, then poll the research view until it reaches a terminal state within registered budget; assert every observed phase and node stage stays inside the frozen template stages.
+   *   4. Assert the graph keeps parent-child links, a completed candidate carries hypothesis, score, design/assessment/aggregate text and the recommended rule selects the top scored candidates, and the settings snapshot is readable.
+   *   5. Verify an Idea Tree research surfaces in the Electron window with its overview and recommended badge, reload, and verify the research state, settings and node tree persist.
    * Environment: Packaged Windows Electron client (ScienceDiscovery.exe) with embedded HyperBot + Evolve stack and live LLM.
    * Type: real
    * LLM: Live OpenAI-compatible model configured by E2E_LLM_BASE_URL, E2E_LLM_MODEL, E2E_LLM_TOKEN.
@@ -204,7 +235,7 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
    * CostSideEffects: Billable live LLM calls for Idea Tree exploration; temporary dirs removed in finally.
    */
   test("idea-tree-water-treatment-catalyst-research", async ({}, info) => {
-    test.setTimeout(900_000);
+    test.setTimeout(7_200_000);
     const { client, headers, workRoot, modelProfileId } = await prepareElectronRealSession(info);
 
     try {
@@ -264,20 +295,120 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
       }, { timeout: 120_000, intervals: [1_000, 2_000, 5_000], message: "expected /idea-tree to create a research record" }).toBeTruthy();
       expect(researchStatus).toBeTruthy();
 
+      // IDEA-POS-01 (M11 PATH): wait for the research itself to reach its terminal
+      // state within budget and read the research view (state + graph) the panel draws.
+      const observedPhases = new Set<string>();
+      let finished: IdeaResearchView | undefined;
+      let finishedStatus = "";
+      let lastObservedPhase = "";
+      // Same wait budget the Linux L5 journey uses for a standard research
+      // (apps/desktop/e2e-real/journey-idea-tree-l5.real.spec.ts): a real model
+      // can take well over ten minutes on the first round.
+      const researchDeadline = Date.now() + 4_200_000;
+      while (Date.now() < researchDeadline) {
+        const view = await readIdeaResearchView(client.apiOrigin, headers, terminal.sessionId, researchId);
+        observedPhases.add(view.research.phase);
+        finishedStatus = view.research.status;
+        lastObservedPhase = view.research.phase;
+        finished = view;
+        if (IDEA_RESEARCH_TERMINAL.includes(finishedStatus)) break;
+        await new Promise((resolveWait) => setTimeout(resolveWait, 5_000));
+      }
+      if (finishedStatus !== "completed") {
+        await info.attach("idea-tree-research-last-observation", {
+          body: JSON.stringify({ status: finishedStatus, phase: lastObservedPhase, observedPhases: [...observedPhases] }, null, 2),
+          contentType: "application/json",
+        });
+      }
+      expect(finishedStatus, `expected the Idea Tree research to reach a terminal state within budget (last status=${finishedStatus}, phase=${lastObservedPhase})`).toBe("completed");
+      expect(finished, "expected the Idea Tree research to answer a get view").toBeTruthy();
+      const researchView = finished!;
+      const { research, graph } = researchView;
+      await info.attach("idea-tree-research-view", {
+        body: JSON.stringify({ research, graph }, null, 2),
+        contentType: "application/json",
+      });
+
+      // The research finished on its frozen template: no phase or node stage escapes the declared stages.
+      expect(research.phase).toBe("complete");
+      expect(research.objective.trim().length).toBeGreaterThan(0);
+      if (research.usageKnown && research.settings.maxTokens) {
+        expect(research.tokens).toBeLessThanOrEqual(research.settings.maxTokens);
+      }
+      const assessorIds = (research.template?.assessors ?? []).map((assessor) => assessor.id);
+      expect(assessorIds.length, "the research must freeze the template assessors it ran with").toBeGreaterThan(0);
+      const allowedStages = new Set(["design", "aggregate", ...assessorIds]);
+      const allowedPhases = new Set(["ideate", "select_directions", "design", "aggregate", "propagate", "complete", ...assessorIds]);
+      for (const phase of observedPhases) {
+        expect(allowedPhases.has(phase), `observed research phase ${phase} must be one of the declared research roles`).toBe(true);
+      }
+      for (const node of graph.nodes) {
+        const stageKeys = Object.keys(node.stages ?? {});
+        expect(stageKeys.length, `node ${node.id} cannot exceed the template's five stages`).toBeLessThanOrEqual(5);
+        for (const stage of stageKeys) {
+          expect(allowedStages.has(stage), `node ${node.id} carries an unexpected stage ${stage}`).toBe(true);
+        }
+      }
+
+      // The node tree keeps parent-child links in both directions.
+      expect(graph.nodes.length).toBeGreaterThan(1);
+      const nodesById = new Map(graph.nodes.map((node) => [node.id, node]));
+      expect(graph.edges.length).toBeGreaterThan(0);
+      for (const edge of graph.edges) {
+        const parent = nodesById.get(edge.source);
+        const child = nodesById.get(edge.target);
+        expect(parent, `graph edge source ${edge.source} must exist`).toBeTruthy();
+        expect(child, `graph edge target ${edge.target} must exist`).toBeTruthy();
+        expect(child!.parentId).toBe(parent!.id);
+        expect(parent!.childrenIds).toContain(child!.id);
+      }
+      for (const node of graph.nodes) {
+        if (node.parentId) expect(nodesById.get(node.parentId)?.childrenIds).toContain(node.id);
+      }
+
+      // A completed candidate exposes score, rationale, assessments, recommendation and artifacts.
+      const scoreDirection = research.settings.scoreDirection ?? "maximize";
+      const scored = graph.nodes.filter((node) => node.kind === "candidate" && node.status === "done" && typeof node.score === "number");
+      expect(scored.length).toBeGreaterThan(0);
+      const best = scored[0]!;
+      expect(best.hypothesis.trim().length).toBeGreaterThan(0);
+      expect(best.stages?.design?.text?.trim().length).toBeGreaterThan(0);
+      expect(best.stages?.aggregate?.text?.trim().length).toBeGreaterThan(0);
+      for (const assessorId of assessorIds) {
+        expect(best.stages?.[assessorId]?.text?.trim().length, `assessment ${assessorId} must be readable`).toBeGreaterThan(0);
+        expect(typeof best.stages?.[assessorId]?.score, `assessment ${assessorId} must carry a score`).toBe("number");
+      }
+      expect(Array.isArray(best.artifactRefs)).toBe(true);
+      const recommended = recommendedCandidateIds(graph.nodes, scoreDirection);
+      expect(recommended.length, "a completed research must recommend its top-scoring candidates").toBeGreaterThan(0);
+
       const ideaCard = win.locator(".idea-run-card");
       const ideaPanel = win.getByRole("region", { name: /^(Idea Tree research|研究思路树)$/ });
       await expect(ideaCard).toBeVisible({ timeout: 30_000 });
       await ideaCard.click();
       await expect(ideaPanel).toBeVisible({ timeout: 30_000 });
+      await expect(ideaPanel.locator(".idea-panel-title")).toHaveAttribute("title", research.objective);
+      await ideaPanel.getByRole("tab", { name: /^(Overview|任务概述)$/ }).click();
+      await expect(ideaPanel.locator(".idea-panel-objective")).toContainText(research.objective.slice(0, 10));
+      await ideaPanel.getByRole("tab", { name: /^(Tree|优化树)$/ }).click();
+      await expect(ideaPanel.locator(".idea-tree-badge.is-recommended").first()).toBeVisible({ timeout: 20_000 });
       await win.screenshot({ path: info.outputPath("idea-tree-water-treatment-03-panel.png") });
 
-      // Reload and assert both API record and UI card/panel persist.
+      // Reload and assert both API record and UI card/panel persist with the same tree.
       await win.reload({ waitUntil: "domcontentloaded" });
       await expect(win.getByRole("button", { name: "设置", exact: true })).toBeVisible({ timeout: 20_000 });
       const reloadedRes = await fetch(researchUrl, { headers });
       expect(reloadedRes.ok).toBe(true);
       const reloadedBody = await reloadedRes.json() as { items?: IdeaResearchSummary[] };
       expect(reloadedBody.items?.some((item) => item.research.id === researchId)).toBe(true);
+      const reloadedView = await readIdeaResearchView(client.apiOrigin, headers, terminal.sessionId, researchId);
+      expect(reloadedView.research.status).toBe(research.status);
+      expect(reloadedView.research.phase).toBe(research.phase);
+      expect(reloadedView.research.settings).toEqual(research.settings);
+      expect(reloadedView.graph.nodes.map((node) => [node.id, node.status, node.score])).toEqual(
+        graph.nodes.map((node) => [node.id, node.status, node.score]),
+      );
+      expect(reloadedView.graph.edges).toEqual(graph.edges);
       await expect(ideaCard).toBeVisible({ timeout: 30_000 });
       await ideaCard.click();
       await expect(ideaPanel).toBeVisible({ timeout: 30_000 });

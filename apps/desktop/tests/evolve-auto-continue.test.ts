@@ -95,11 +95,11 @@ function notice(renderer: ReturnType<typeof create>): string | undefined {
   return value === undefined || value === "" ? undefined : value;
 }
 
-function card(title: string, step = 1): string {
+function card(title: string, step = 1, total: number | null = 4): string {
   return [
     "```evolve-checkpoint",
     `step: ${step}`,
-    "total: 4",
+    ...(total === null ? [] : [`total: ${total}`]),
     "pace: auto",
     `title: ${title}`,
     "---",
@@ -720,6 +720,158 @@ test("a stop written before the transcript names the design is not lost", async 
 
   // Another design in the same Session is a clean slate.
   await mount(renderer!, props(false, emptyRunStream(), undefined, "design-2"));
+  assert.equal(notice(renderer!), undefined);
+  renderer!.unmount();
+});
+
+test("increasing non-advancing steps stop at 8 automatic paid turns with the limit notice", async () => {
+  // #3084: the step number changes on every ending, so a last-key watermark
+  // never repeats and the design kept buying paid turns. The per-design budget
+  // refuses the 9th send and says the limit was reached instead.
+  const sent: string[] = [];
+  const sendAutoContinuation = (text: string) => sent.push(text);
+  const props = (running: boolean, run = emptyRunStream()) => ({
+    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props(false)));
+  });
+
+  for (let step = 1; step <= 9; step += 1) {
+    await mount(renderer!, props(true));
+    await mount(renderer!, props(false, ended(card(`步骤 ${step}`, step, null))));
+  }
+  assert.equal(sent.length, 8);
+  assert.equal(sent[0], TEXT.evolve.checkpoint.autoContinue(1));
+  assert.equal(sent[7], TEXT.evolve.checkpoint.autoContinue(8));
+  assert.equal(notice(renderer!), "limit");
+  assert.equal(refused(renderer!), undefined);
+  renderer!.unmount();
+});
+
+test("alternating steps are refused by the per-design carried-key set", async () => {
+  // Steps 1 and 2 alternating defeat the old single last-key equality: each
+  // ending differed from the immediately previous one. Every carried key is
+  // remembered now, so the third ending already repeats a key and stops.
+  const sent: string[] = [];
+  const sendAutoContinuation = (text: string) => sent.push(text);
+  const props = (running: boolean, run = emptyRunStream()) => ({
+    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props(false)));
+  });
+
+  for (let index = 0; index < 10; index += 1) {
+    const step = index % 2 === 0 ? 1 : 2;
+    await mount(renderer!, props(true));
+    await mount(renderer!, props(false, ended(card(`步骤 ${step}`, step, null))));
+  }
+  assert.equal(sent.length, 2);
+  assert.equal(refused(renderer!), 2);
+  assert.equal(notice(renderer!), undefined);
+  renderer!.unmount();
+});
+
+test("cardless stalls share the per-design budget with card steps and stop at the cap", async () => {
+  // A cardless stall is its own step key, but it draws on the same eight-turn
+  // budget. Seven card steps plus one cardless resume spend the budget; the
+  // next ending is refused with the limit state and nothing more is submitted.
+  const sent: string[] = [];
+  const sendAutoContinuation = (text: string) => sent.push(text);
+  const props = (running: boolean, run = emptyRunStream()) => ({
+    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props(false)));
+  });
+
+  for (let step = 1; step <= 7; step += 1) {
+    await mount(renderer!, props(true));
+    await mount(renderer!, props(false, ended(card(`步骤 ${step}`, step, null))));
+  }
+  await mount(renderer!, props(true));
+  await mount(renderer!, props(false, stalled()));
+  assert.equal(sent.length, 8);
+  assert.equal(sent[7], TEXT.evolve.checkpoint.autoResume);
+  assert.equal(notice(renderer!), undefined);
+
+  await mount(renderer!, props(true));
+  await mount(renderer!, props(false, stalled("再核对一遍。")));
+  assert.equal(sent.length, 8);
+  assert.equal(notice(renderer!), "limit");
+  assert.equal(refused(renderer!), undefined);
+  renderer!.unmount();
+});
+
+test("the limit notice is distinct from the repeated-step stop and clears on a new design", async () => {
+  // The 9th ending on a fresh step is refused by the budget, not by the
+  // repeated-step rule: the notice says "limit" and no card badge is raised.
+  // A second design starts with a fresh budget and its own carried keys.
+  const sent: string[] = [];
+  const sendAutoContinuation = (text: string) => sent.push(text);
+  const props = (design: string, running: boolean, run = emptyRunStream()) => ({
+    checkpointMode: "auto" as const, design, running, run, searchStarted: false, sendAutoContinuation, sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props("design-1", false)));
+  });
+
+  for (let step = 1; step <= 8; step += 1) {
+    await mount(renderer!, props("design-1", true));
+    await mount(renderer!, props("design-1", false, ended(card(`旧设计 ${step}`, step, null))));
+  }
+  await mount(renderer!, props("design-1", true));
+  await mount(renderer!, props("design-1", false, ended(card("旧设计 9", 9, null))));
+  assert.equal(sent.length, 8);
+  assert.equal(notice(renderer!), "limit");
+  assert.equal(refused(renderer!), undefined);
+
+  // Design 2's first ending is step 1 again: the old design's keys and budget
+  // do not carry over.
+  await mount(renderer!, props("design-2", true));
+  assert.equal(notice(renderer!), undefined);
+  await mount(renderer!, props("design-2", false, ended(card("新设计 1", 1, null))));
+  assert.equal(sent.length, 9);
+  assert.equal(notice(renderer!), undefined);
+  assert.equal(refused(renderer!), undefined);
+
+  // Design 2 gets its own eight automatic turns, and its ninth is refused.
+  for (let step = 2; step <= 9; step += 1) {
+    await mount(renderer!, props("design-2", true));
+    await mount(renderer!, props("design-2", false, ended(card(`新设计 ${step}`, step, null))));
+  }
+  assert.equal(sent.length, 16);
+  assert.equal(notice(renderer!), "limit");
+  assert.equal(refused(renderer!), undefined);
+  renderer!.unmount();
+});
+
+test("a new Session starts a fresh automatic turn budget", async () => {
+  const sent: string[] = [];
+  const sendAutoContinuation = (text: string) => sent.push(text);
+  const props = (sessionId: string, running: boolean, run = emptyRunStream()) => ({
+    checkpointMode: "auto" as const, design: "design-1", running, run, searchStarted: false, sendAutoContinuation, sessionId,
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    renderer = create(createElement(Harness, props("s", false)));
+  });
+
+  for (let step = 1; step <= 9; step += 1) {
+    await mount(renderer!, props("s", true));
+    await mount(renderer!, props("s", false, ended(card(`步骤 ${step}`, step, null))));
+  }
+  assert.equal(sent.length, 8);
+  assert.equal(notice(renderer!), "limit");
+
+  await mount(renderer!, props("t", true));
+  await mount(renderer!, props("t", false, ended(card("新会话 1", 1, null))));
+  assert.equal(sent.length, 9);
   assert.equal(notice(renderer!), undefined);
   renderer!.unmount();
 });

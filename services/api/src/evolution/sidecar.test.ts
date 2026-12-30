@@ -356,3 +356,28 @@ test("a refused response still reports Evolve and its status when discarding its
     assert.equal(cancelled, true);
   } finally { globalThis.fetch = original; }
 });
+
+test("a stop request nobody answers times out as not accepted instead of hanging the caller", async () => {
+  const { createServer } = await import("node:http");
+  const { EvolveSidecarClient, STOP_TIMEOUT_MS } = await import("./sidecar.js");
+  assert.equal(STOP_TIMEOUT_MS, 10_000);
+  let held: import("node:http").ServerResponse | undefined;
+  const requests: string[] = [];
+  const server = createServer((request, response) => {
+    requests.push(`${request.method} ${request.url}`);
+    request.resume();
+    held = response;
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  try {
+    const client = new EvolveSidecarClient({
+      internalToken: "synthetic-stop-timeout",
+      stopTimeoutMs: 80,
+      url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    });
+    const started = Date.now();
+    assert.equal(await client.stop("run-1", { cause: "budget", reason: "token budget reached" }), false);
+    assert.ok(Date.now() - started < 1_000, "the stalled stop request was bounded");
+    assert.deepEqual(requests, ["POST /runs/run-1/stop"]);
+  } finally { held?.destroy(); server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); }
+});

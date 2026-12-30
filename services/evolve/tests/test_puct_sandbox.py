@@ -23,6 +23,7 @@ claims to refuse.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -258,6 +259,64 @@ def test_candidate_sources_are_addressed_by_content(tmp_path):
     # The event stream carries this hash and nothing else; the body stays here
     # until the control plane copies it into CAS.
     assert first.startswith("sha256:")
+
+
+def test_candidate_sources_keep_lf_bytes_under_windows_newline_translation(tmp_path, monkeypatch):
+    """Windows text-mode writes translate LF to CRLF; the stored bytes must
+    still hash to the returned codeHash."""
+    original_write_text = Path.write_text
+
+    def windows_default_write_text(self, data, encoding=None, errors=None, newline=None):
+        return original_write_text(
+            self, data, encoding=encoding, errors=errors,
+            newline="\r\n" if newline is None else newline,
+        )
+
+    monkeypatch.setattr(Path, "write_text", windows_default_write_text)
+    store = CandidateStore(tmp_path)
+    code = "print(1)\nprint(2)\n"
+
+    code_hash = store.put("run-1", code)
+    path = store.path_for("run-1", code_hash)
+    raw = path.read_bytes()
+
+    assert raw == code.encode("utf-8")
+    assert b"\r\n" not in raw, "candidate bytes must not pick up Windows line endings"
+    assert f"sha256:{hashlib.sha256(raw).hexdigest()}" == code_hash
+    assert store.get("run-1", code_hash) == code
+
+
+def test_candidate_store_get_is_byte_faithful_for_crlf_sources(tmp_path):
+    """Reading a candidate must not normalize bytes that were stored verbatim."""
+    store = CandidateStore(tmp_path)
+    code = "print(1)\r\nprint(2)\r\n"
+
+    code_hash = store.put("run-1", code)
+    path = store.path_for("run-1", code_hash)
+    raw = path.read_bytes()
+
+    assert raw == code.encode("utf-8")
+    assert f"sha256:{hashlib.sha256(raw).hexdigest()}" == code_hash
+    assert store.get("run-1", code_hash) == code
+
+
+def test_candidate_store_put_repairs_existing_mismatched_candidate(tmp_path):
+    """A file left by an older Windows run (CRLF bytes under the LF digest)
+    is replaced when the candidate is put again."""
+    store = CandidateStore(tmp_path)
+    code = "print(1)\nprint(2)\n"
+    digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
+    code_hash = f"sha256:{digest}"
+    path = store.path_for("run-1", code_hash)
+    path.parent.mkdir(parents=True)
+    path.write_bytes(code.replace("\n", "\r\n").encode("utf-8"))
+    assert hashlib.sha256(path.read_bytes()).hexdigest() != digest, "fixture is already clean"
+
+    assert store.put("run-1", code) == code_hash
+    raw = path.read_bytes()
+    assert raw == code.encode("utf-8")
+    assert f"sha256:{hashlib.sha256(raw).hexdigest()}" == code_hash
+    assert store.get("run-1", code_hash) == code
 
 
 def test_an_engine_that_executes_code_is_refused_without_isolation():

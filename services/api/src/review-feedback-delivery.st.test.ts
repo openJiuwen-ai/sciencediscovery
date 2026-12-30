@@ -55,10 +55,10 @@ test("R2-CAPI-015 live run receives completed review feedback on its next model 
   const firstPath = await f.upload(`live-${Date.now()}-a.md`, "# First live artifact\n");
   const secondPath = await f.upload(`live-${Date.now()}-b.md`, "# Second live artifact\n");
   f.planned.push(
-    { name: "declare_artifact", arguments: { path: firstPath, name: "live-first.md" } },
-    { name: "declare_artifact", arguments: { path: secondPath, name: "live-second.md" } },
+    { name: "declare_artifact", arguments: { path: firstPath, name: "live-first.md" }, discover: true },
+    { name: "declare_artifact", arguments: { path: secondPath, name: "live-second.md" }, discover: true },
   );
-  f.control.holdAt = 2;
+  f.control.holdAfterFirstDeclaration = true;
   try {
     const run = await f.start("Publish both prepared files in this turn.");
     const task = (await waitFor(f.tasks, rows => rows.some(row => row.status === "completed"), 90000))[0]!;
@@ -68,7 +68,7 @@ test("R2-CAPI-015 live run receives completed review feedback on its next model 
     assert.equal(ready.delivery?.reason, "live_run_waiting_for_turn_boundary");
     assert.equal(ready.delivery?.runId, run.id);
     await new Promise(done => setTimeout(done, 900));
-    f.control.holdAt = 0; f.release();
+    f.control.holdAfterFirstDeclaration = false; f.release();
     assert.equal((await f.settle(run, 30000)).status, "completed");
     const injected = f.modelRequests.filter(request => JSON.stringify(request).includes(`Audit ${task.id}:`));
     assert.ok(injected.length > 0);
@@ -85,7 +85,7 @@ test("R2-CAPI-015 live run receives completed review feedback on its next model 
     assert.equal(delivered.delivery?.reason, "turn_boundary");
     assert.equal(delivered.delivery?.runId, run.id);
   } finally {
-    f.control.holdAt = 0; f.release();
+    f.control.holdAfterFirstDeclaration = false; f.release();
   }
 });
 
@@ -94,10 +94,10 @@ test("R2-CAPI-015 live feedback is not recorded as injected when the model reque
   const firstPath = await f.upload(`fail-${Date.now()}-a.md`, "# First live artifact\n");
   const secondPath = await f.upload(`fail-${Date.now()}-b.md`, "# Second live artifact\n");
   f.planned.push(
-    { name: "declare_artifact", arguments: { path: firstPath, name: "fail-first.md" } },
-    { name: "declare_artifact", arguments: { path: secondPath, name: "fail-second.md" } },
+    { name: "declare_artifact", arguments: { path: firstPath, name: "fail-first.md" }, discover: true },
+    { name: "declare_artifact", arguments: { path: secondPath, name: "fail-second.md" }, discover: true },
   );
-  f.control.holdAt = 2;
+  f.control.holdAfterFirstDeclaration = true;
   try {
     const run = await f.start("Publish both prepared files in this turn.");
     const task = (await waitFor(f.tasks, rows => rows.some(row => row.status === "completed"), 90000))[0]!;
@@ -107,7 +107,7 @@ test("R2-CAPI-015 live feedback is not recorded as injected when the model reque
     assert.equal(ready.delivery?.reason, "live_run_waiting_for_turn_boundary");
     await new Promise(done => setTimeout(done, 900));
     const beforeRelease = f.modelRequests.length;
-    f.control.holdAt = 0;
+    f.control.holdAfterFirstDeclaration = false;
     f.control.fail = true;
     f.release();
     assert.equal((await f.settle(run, 30000)).status, "failed");
@@ -120,7 +120,7 @@ test("R2-CAPI-015 live feedback is not recorded as injected when the model reque
     assert.equal(retained.delivery?.reason, "run_ended_before_injection");
     assert.equal(retained.delivery?.runId, run.id);
   } finally {
-    f.control.holdAt = 0; f.control.fail = false; f.release();
+    f.control.holdAfterFirstDeclaration = false; f.control.fail = false; f.release();
   }
 });
 
@@ -155,10 +155,10 @@ test("R2-CAPI-015 live feedback delivery is finalized before the failed run beco
   const firstPath = await f.upload(`ordered-${Date.now()}-a.md`, "# First ordered artifact\n");
   const secondPath = await f.upload(`ordered-${Date.now()}-b.md`, "# Second ordered artifact\n");
   f.planned.push(
-    { name: "declare_artifact", arguments: { path: firstPath, name: "ordered-first.md" } },
-    { name: "declare_artifact", arguments: { path: secondPath, name: "ordered-second.md" } },
+    { name: "declare_artifact", arguments: { path: firstPath, name: "ordered-first.md" }, discover: true },
+    { name: "declare_artifact", arguments: { path: secondPath, name: "ordered-second.md" }, discover: true },
   );
-  f.control.holdAt = 2;
+  f.control.holdAfterFirstDeclaration = true;
   try {
     const run = await f.start("Publish both prepared files in this turn.");
     const task = (await waitFor(f.tasks, rows => rows.some(row => row.status === "completed"), 90000))[0]!;
@@ -166,7 +166,7 @@ test("R2-CAPI-015 live feedback delivery is finalized before the failed run beco
       .find(row => row.taskId === task.id)!;
     assert.equal(ready.delivery?.reason, "live_run_waiting_for_turn_boundary");
     await new Promise(done => setTimeout(done, 900));
-    f.control.holdAt = 0;
+    f.control.holdAfterFirstDeclaration = false;
     f.control.fail = true;
     f.release();
     await Promise.race([
@@ -185,7 +185,7 @@ test("R2-CAPI-015 live feedback delivery is finalized before the failed run beco
     assert.equal(retained.delivery?.reason, "run_ended_before_injection");
     assert.equal(retained.delivery?.runId, run.id);
   } finally {
-    f.control.holdAt = 0; f.control.fail = false; release.resolve(); f.release();
+    f.control.holdAfterFirstDeclaration = false; f.control.fail = false; release.resolve(); f.release();
   }
 });
 

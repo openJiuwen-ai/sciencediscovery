@@ -3353,7 +3353,9 @@ export const ZH = {
        缺了卡片，并把确认句原样写出来；客户端不会替用户确认。 */
     stall: {
       title: "搜索还没开始",
+      limitTitle: "自动续跑已达上限",
       stopped: "自动续跑停在这一步：同一步已经自动推过一次，客户端不会再次自动继续。",
+      limit: "自动续跑已停止：本设计已达到 8 次自动付费回合的上限，客户端不会再自动继续；你可以发送下面这句话手动继续。",
       unstarted: "这一轮调用过 create_evolve_run，但还没有创建出搜索。",
       confirmTitle: "这个检查点没有生成卡片",
       confirmDetail: (step: number, total?: number) =>

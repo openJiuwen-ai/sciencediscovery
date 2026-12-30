@@ -2153,6 +2153,45 @@ test("G1: a bundled-Hyperbot stack emits hyperbot-ready and we judge the start->
   assert.equal(judged?.budget, 160000);
 });
 
+test("G1: Worker stage lines stay stack diagnostics while hyperbot-ready remains the judged row", () => {
+  const base = syntheticFirstSession();
+  const at = base[0]!.atMs;
+  const stageLines = [
+    `${new Date(at + 1000).toISOString()} [stack] [SD-PERF] stack hyperbot-start +1000ms`,
+    `${new Date(at + 1100).toISOString()} [stack] [SD-PERF] stack hyperbot-worker-boot +0ms`,
+    `${new Date(at + 4500).toISOString()} [stack] [SD-PERF] stack hyperbot-worker-imports +3144ms deps=3583 pyc_hits=3583 pyc_misses=0 openai_modules=626 openai_hits=626 openai_misses=0`,
+    `${new Date(at + 4600).toISOString()} [stack] [SD-PERF] stack hyperbot-worker-runtime-init +3145ms`,
+    `${new Date(at + 4700).toISOString()} [stack] [SD-PERF] stack hyperbot-worker-listen +3146ms`,
+    `${new Date(at + 4800).toISOString()} [stack:err] [SD-PERF] stack hyperbot-spawn +2000ms`,
+    `${new Date(at + 6000).toISOString()} [stack:err] [SD-PERF] stack hyperbot-ready +6000ms`,
+  ];
+  const events = parsePerfTimeline(stageLines.join("\n"));
+  const stageEvents = events.filter((e) => e.domain === "stack" && e.event.startsWith("hyperbot-worker-"));
+  assert.deepEqual(stageEvents.map((e) => e.event), [
+    "hyperbot-worker-boot", "hyperbot-worker-imports", "hyperbot-worker-runtime-init", "hyperbot-worker-listen",
+  ]);
+  assert.equal(stageEvents.find((e) => e.event === "hyperbot-worker-imports")?.offsetMs, 3144);
+  const bare = parsePerfLine(
+    "[SD-PERF] stack hyperbot-worker-imports +3144ms deps=3583 pyc_hits=3583 pyc_misses=0 openai_modules=626 openai_hits=626 openai_misses=0",
+    at,
+  );
+  assert.equal(bare?.event, "hyperbot-worker-imports");
+  assert.equal(bare?.atMs, at);
+
+  const session = [...base, ...events];
+  const durations = componentDurations(session);
+  assert.equal(
+    durations.some((r) => r.component.startsWith("hyperbot-worker")),
+    false,
+    "stage lines are diagnostics inside hyperbot-ready, not a parallel metric family",
+  );
+  const row = durations.find((r) => r.component === "hyperbot-ready");
+  assert.equal(row?.durationMs, 5000);
+  const judged = judgeSession(session).rows.find((r) => r.component === "hyperbot-ready");
+  assert.equal(judged?.verdict, "ok");
+  assert.equal(judged?.budget, 160000);
+});
+
 test("G1: a stack hyperbot-skipped marker skips hyperbot-ready instead of hanging", () => {
   const base = syntheticFirstSession();
   const session = [...base, { domain: "stack", event: "hyperbot-skipped", atMs: base[0]!.atMs + 1, offsetMs: 1, raw: "[SD-PERF] stack hyperbot-skipped +1ms feature-off" }];

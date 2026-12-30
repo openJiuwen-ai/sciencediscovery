@@ -1615,6 +1615,31 @@ test.describe("技能", () => {
 });
 
 test.describe("模型", () => {
+  test("names the API key input by its field label and keeps the visibility toggle separate", async ({ page }) => {
+    await installMockApi(page, { models: MODELS });
+    const dialog = await openSettings(page, "模型");
+    await dialog.getByRole("button", { name: "添加模型" }).click();
+    const modal = page.getByRole("dialog", { name: "添加模型" });
+
+    // The toggle used to sit inside the label, so its copy became part of the
+    // input's accessible name. The input is now named only by its field label.
+    const keyInput = modal.getByLabel("API key", { exact: true });
+    await expect(keyInput).toHaveCount(1);
+    await expect(keyInput).toHaveAccessibleName("API key");
+    await expect(keyInput).toHaveAttribute("type", "password");
+
+    const reveal = modal.getByRole("button", { name: "显示", exact: true });
+    await expect(reveal).toHaveAccessibleName("显示");
+    await reveal.click();
+    await expect(keyInput).toHaveAccessibleName("API key");
+    await expect(keyInput).toHaveAttribute("type", "text");
+
+    const conceal = modal.getByRole("button", { name: "隐藏", exact: true });
+    await expect(conceal).toHaveAccessibleName("隐藏");
+    await conceal.click();
+    await expect(keyInput).toHaveAttribute("type", "password");
+  });
+
   test("a failed probe says what to fix and keeps the endpoint's own reason", async ({ page }) => {
     await installMockApi(page, {
       modelTest: { category: "authorization", message: "invalid api key", ok: false },

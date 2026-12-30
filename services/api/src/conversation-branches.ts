@@ -103,8 +103,32 @@ export async function buildConversationBranch(
     ...(source.trajectory.index.untimedEntries ?? source.trajectory.index.historicalEntries ?? [])];
   const runOwners = new Map<string, Set<string>>(), contextOwners = new Map<string, Set<string>>();
   const key = (agent: string, id: string) => JSON.stringify([agent, id]);
-  const directOwner = (entry: TrajectoryEntry) => entry.requestExecutionId
-    ?? (entry.runId && allTurnIds.has(entry.runId) ? entry.runId : parents.get(entry.agentId));
+  const parentOwner = (agentId: string) => {
+    const visited = new Set<string>();
+    let parent = parents.get(agentId);
+    while (parent) {
+      if (allTurnIds.has(parent)) return parent;
+      const ancestor = `subagent:${parent}`;
+      if (visited.has(ancestor)) return undefined;
+      visited.add(ancestor);
+      parent = parents.get(ancestor);
+    }
+    return undefined;
+  };
+  const directOwner = (entry: TrajectoryEntry) => {
+    // A subagent's requestExecutionId is its own execution ID, not a Session
+    // Run. Resolve its recorded parent lineage to a Session Run first, then
+    // fall back only to IDs this package knows as Session Runs.
+    if (entry.agentId.startsWith("subagent:")) {
+      return parentOwner(entry.agentId)
+        ?? (entry.requestExecutionId && allTurnIds.has(entry.requestExecutionId) ? entry.requestExecutionId : undefined)
+        ?? (entry.runId && allTurnIds.has(entry.runId) ? entry.runId : undefined);
+    }
+    // Keep a main-agent requestExecutionId even when it is not a known Run so
+    // a reused agent runId cannot pull later requests into the branch.
+    return entry.requestExecutionId
+      ?? (entry.runId && allTurnIds.has(entry.runId) ? entry.runId : parents.get(entry.agentId));
+  };
   const remember = (map: Map<string, Set<string>>, scope: string, owner: string) => {
     const owners = map.get(scope) ?? new Set<string>();
     owners.add(owner); map.set(scope, owners);

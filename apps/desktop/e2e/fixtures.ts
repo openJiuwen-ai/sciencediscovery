@@ -322,6 +322,11 @@ export interface MockOptions {
    *  the one-line crystal answer every other spec reads; a spec that wants a
    *  checkpoint card hands in the fenced block the evolve-design skill writes. */
   assistantAnswer?: string;
+  /** One scripted assistant answer per newly sent message, in order; the last
+   *  entry repeats once the list is spent. Takes precedence over
+   *  `assistantAnswer`. A spec uses this to make successive automatic turns
+   *  return a different non-advancing step each time. */
+  assistantAnswers?: string[];
 }
 
 export interface RecordedCall {
@@ -697,6 +702,8 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
   const evolveRuns: Record<string, EvolveFixture[]> = structuredClone(
     options.evolveRunsBySession ?? {},
   );
+  /** Which scripted assistant answer the next message POST gets. */
+  let assistantAnswerIndex = 0;
 
   // One gate for the route `hold` names, resolved by the spec through
   // `release`. Everything else answers immediately.
@@ -1300,7 +1307,10 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
         if (!session) return json(route, 404, { error: "session not found" });
         const parsedBody = JSON.parse(body ?? "{}") as { content?: string; references?: unknown[] };
         const prompt = parsedBody.content ?? "";
-        const answer = options.assistantAnswer ?? "晶格常数是 5.43 Å。";
+        const scriptedAnswers = options.assistantAnswers;
+        const answer = scriptedAnswers !== undefined && scriptedAnswers.length > 0
+          ? scriptedAnswers[Math.min(assistantAnswerIndex++, scriptedAnswers.length - 1)]!
+          : options.assistantAnswer ?? "晶格常数是 5.43 Å。";
         const userMessage = {
           content: prompt,
           createdAt: CREATED_AT,

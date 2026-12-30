@@ -6,12 +6,13 @@ import type { ServerResponse } from "node:http";
 import { CasStore } from "@sciencediscovery/cas";
 import type { PaperAcquisition, ReviewerAuditTask, ArtifactReviewRun } from "@sciencediscovery/schema";
 import { SessionStore } from "./store.js";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { apiFixture, discoverOwnedModelTool, ownedHttp } from "./http.fixture.js";
 
 export async function deepReviewFixture(context: { after(fn: () => Promise<unknown>): void }, options: { graph?: boolean; assessment?: "SUPPORTED" | "INCONCLUSIVE"; forgedLocator?: boolean; completeDeliverables?: boolean; paperIdentifier?: string; mutateLiveText?: string } = {}) {
   const modelControl = { status: 200, holdSemantic: false, holdSemanticVersionId: "", holdLead: false, holdLeadAfterTools: false, abortedSemantic: 0,
     leadTools: [] as Array<{ prompt: string; name: string; arguments: Record<string, unknown> }> };
   const pending: Array<{ semantic: boolean; response: ServerResponse; finish(): void }> = [];
+  const leadDiscoveryAttempts = new WeakSet<object>();
   const modelCalls: Array<{ authorization?: string; body: Record<string, unknown>; locatorIds: string[] }> = [];
   const model = await ownedHttp(async (request, response) => {
     let input = ""; for await (const chunk of request) input += chunk;
@@ -29,9 +30,11 @@ export async function deepReviewFixture(context: { after(fn: () => Promise<unkno
     const lead = !ids.length && body.stream !== false && offered.length > 0;
     // JiuwenSwarm may ask this provider to name a Session while another
     // Session is publishing. Only the intended Lead turn consumes its tools.
-    const toolIndex = lead ? modelControl.leadTools.findIndex(tool =>
-      prompt.includes(tool.prompt) && offered.some(spec => spec.function.name === tool.name)) : -1;
-    const tool = toolIndex < 0 ? undefined : modelControl.leadTools.splice(toolIndex, 1)[0];
+    const toolIndex = lead ? modelControl.leadTools.findIndex(tool => prompt.includes(tool.prompt)) : -1;
+    const matchedTool = toolIndex < 0 ? undefined : modelControl.leadTools[toolIndex];
+    const discovery = matchedTool ? discoverOwnedModelTool(body, matchedTool, leadDiscoveryAttempts) : undefined;
+    const tool = discovery ?? (matchedTool && offered.some(spec => spec.function.name === matchedTool.name)
+      ? modelControl.leadTools.splice(toolIndex, 1)[0] : undefined);
     const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: randomUUID(), type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } }] } : { role: "assistant", content: output };
     const finish = () => {
       if (response.destroyed || response.writableEnded) return;

@@ -16,7 +16,7 @@ import type { RuntimeMessage } from "@sciencediscovery/runtime-core";
 /** Build-time installation. Providers receive only their own domain ports. */
 export function runtimePluginDefinitions<M extends RuntimeMessage>(options: {
   scope: AgentScope;
-  workspace: WorkspaceAgentOptions & Pick<WorkspaceToolOptions, "projectArtifactReadTool">;
+  workspace: WorkspaceAgentOptions & Pick<WorkspaceToolOptions, "projectArtifactReadTool" | "deferTool">;
   durable: DurableContextStore;
   planStore?: PlanStore;
   evolve?: EvolveToolRuntime;
@@ -37,6 +37,8 @@ export function runtimePluginDefinitions<M extends RuntimeMessage>(options: {
       analysisPreflightEnabled: options.workspace.analysisPreflightEnabled,
       workflowProfiles: options.workspace.workflowProfiles,
       projectArtifactReadTool: options.workspace.projectArtifactReadTool,
+      compactFixedPrompt: options.workspace.compactFixedPrompt,
+      deferTool: options.workspace.deferTool,
     }),
     ...(options.planStore ? [planPlugin<M>(options.planStore, [options.scope])] : []),
     ...(options.evolve ? [{

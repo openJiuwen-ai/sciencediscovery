@@ -177,6 +177,20 @@ def cancelled_reason(metrics: Optional[Mapping[str, Any]]) -> str:
     return str(metrics.get(CANCEL_REASON) or "")
 
 
+class BaselineCancelled(RuntimeError):
+    """The initial baseline evaluation was stopped, not broken.
+
+    Domains stamp a cancelled evaluation in the metrics. The aggregator's seed
+    path raises this instead of the initial-program failure, so the engine can
+    finalize the run as ``stopped`` with the stop reason rather than recording
+    a failed search.
+    """
+
+    def __init__(self, reason: str = "") -> None:
+        self.reason = str(reason or "").strip()
+        super().__init__(self.reason or CAUSE_TEXT[""])
+
+
 class StopGate:
     """The run's stop flag, the cause it was set with, and one bounded exception.
 
