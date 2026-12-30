@@ -46,13 +46,15 @@ async function setup(t: Parameters<typeof swarmArtifactFixture>[0]) {
   }, "POST"), 201)).id;
   const invoke = async (args: Record<string, unknown>, session = f.sessionId) => {
     const id = `owned-artifact-declare-${++declarationCount}`;
-    f.planned.push({ id, name: "declare_artifact", arguments: args });
+    const prompt = `Publish the selected calibration files in ${id}.`;
+    f.planned.push({ id, name: "declare_artifact", arguments: args, prompt, session });
     const runs = `${at(session)}/runs`;
-    const run = await read<SessionRun>(await f.api.json(runs, { content: `Publish the selected calibration files in ${id}.` }, "POST"), 201);
+    const run = await read<SessionRun>(await f.api.json(runs, { content: prompt }, "POST"), 201);
     const settled = await waitFor(() => f.api.request(`${runs}/${run.id}`).then(response => read<SessionRun>(response)),
       item => !["queued", "running", "blocked"].includes(item.status));
     assert.equal(settled.status, "completed", settled.error ?? "");
-    const message = f.modelRequests.flatMap(request => request.messages as Message[]).find(row => row.role === "tool" && row.tool_call_id === id);
+    const message = f.modelRequestsFor(session).flatMap(request => request.messages as Message[])
+      .find(row => row.role === "tool" && row.tool_call_id === id);
     assert.ok(message, id);
     return modelToolText(message.content);
   };
@@ -303,6 +305,7 @@ test("two live Swarm sessions competing to extend the same Artifact base commit 
     f.release();
   }
   const replies = await Promise.all(writes);
+  assert.deepEqual(f.planned, []);
   const conflicts = replies.filter(reply => reply.includes("ARTIFACT_VERSION_CONFLICT"));
   const winners = replies.filter(reply => !reply.includes("ARTIFACT_VERSION_CONFLICT"));
   assert.equal(conflicts.length, 1);

@@ -36,15 +36,39 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
     isolateBackgroundWakes?: boolean;
     createSessionStore?: (root: string, config: ServerConfig) => SessionStore;
   } = {}) {
-  type PlannedTool = { name: string; arguments: Record<string, unknown>; rawArguments?: string; id?: string; discover?: boolean; prompt?: string };
+  type PlannedTool = {
+    name: string; arguments: Record<string, unknown>; rawArguments?: string; id?: string; discover?: boolean;
+    prompt?: string;
+    // Identifies the session that owns a concurrent planned turn so the mock can
+    // route plans, discovery attempts and model receipts without sharing a FIFO.
+    session?: string;
+  };
   const planned: Array<PlannedTool | PlannedTool[]> = [];
-  const discoveryAttempts = new WeakSet<object>();
+  const discoveryAttemptsByScope = new Map<string, WeakSet<object>>();
   const modelRequests: Array<Record<string, unknown>> = [];
+  const modelRequestsBySession = new Map<string, Array<Record<string, unknown>>>();
   const backgroundWakes: Array<Record<string, unknown>> = [];
   const modelAuthorizations: Array<string | undefined> = [];
   const wireReplies = new Map<number, { text: string; finishReason?: string; status?: number }>();
   const pending: Array<() => void> = [];
   const control = { fail: false, hold: false, holdAt: 0, holdAfterFirstDeclaration: false };
+  const sessionByPrompt = new Map<string, string>();
+  const toolsOf = (entry: PlannedTool | PlannedTool[] | undefined) => Array.isArray(entry) ? entry : entry ? [entry] : [];
+  const promptMatches = (tools: PlannedTool[], prompt: string) => tools.every(tool => !tool.prompt || prompt === tool.prompt
+    || prompt.startsWith(tool.prompt + "\n\n[Execution notifications]"));
+  const sessionFor = (prompt: string) => {
+    const direct = sessionByPrompt.get(prompt);
+    if (direct) return direct;
+    for (const [known, session] of sessionByPrompt) {
+      if (prompt.startsWith(`${known}\n\n[Execution notifications]`)) return session;
+    }
+    return undefined;
+  };
+  const discoveryAttemptsFor = (key: string) => {
+    let attempts = discoveryAttemptsByScope.get(key);
+    if (!attempts) { attempts = new WeakSet<object>(); discoveryAttemptsByScope.set(key, attempts); }
+    return attempts;
+  };
   let declarationsSent = 0;
   const model = await ownedHttp(async (request, response) => {
     request.setEncoding("utf8");
@@ -59,9 +83,7 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
       response.setHeader("content-type", "text/event-stream");
       response.end(`data: ${JSON.stringify({ id: "owned-native", object: "chat.completion.chunk", model: "owned-native", choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: finishReason }] })}\n\ndata: [DONE]\n\n`);
     };
-    const queued = planned[0];
-    const batch = Array.isArray(queued) ? queued : queued ? [queued] : [];
-    const prompt = isolateBackgroundWakes || batch.some(tool => tool.prompt) ? currentPrompt(body) : "";
+    const prompt = currentPrompt(body);
     // Unread notices can also be appended to a real user turn. Only a standalone
     // completion should bypass the scripted replies, controls and discovery.
     if (isolateBackgroundWakes && prompt.startsWith("[Execution notifications]\n")
@@ -71,8 +93,24 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
       send({ role: "assistant", content: "Background task finished." }, "stop");
       return;
     }
+    // Pick the earliest planned turn that belongs to this prompt/session instead
+    // of always taking the global head; unscoped legacy turns match every prompt.
+    const matchingIndex = planned.findIndex(entry => promptMatches(toolsOf(entry), prompt));
+    const queuedIndex = matchingIndex >= 0 ? matchingIndex : planned.length ? 0 : -1;
+    const queued = queuedIndex >= 0 ? planned[queuedIndex] : undefined;
+    const batch = toolsOf(queued);
+    const declaredSession = batch.find(tool => tool.session)?.session;
+    const planPrompt = batch.find(tool => tool.prompt)?.prompt;
+    if (declaredSession) sessionByPrompt.set(planPrompt ?? prompt, declaredSession);
+    const session = declaredSession ?? sessionFor(prompt);
+    if (declaredSession && prompt !== (planPrompt ?? prompt)) sessionByPrompt.set(prompt, declaredSession);
     modelRequests.push(body);
     modelAuthorizations.push(request.headers.authorization);
+    if (session) {
+      let scoped = modelRequestsBySession.get(session);
+      if (!scoped) { scoped = []; modelRequestsBySession.set(session, scoped); }
+      scoped.push(body);
+    }
     if (control.fail) { response.writeHead(401, { "content-type": "application/json" }); response.end('{"error":{"message":"owned credential refusal"}}'); return; }
     const reply = wireReplies.get(modelRequests.length - 1);
     if (reply?.status) {
@@ -80,16 +118,18 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
       response.end(JSON.stringify({ error: { message: reply.text } }));
       return;
     }
-    const matches = batch.every(tool => !tool.prompt || prompt === tool.prompt
-      || prompt.startsWith(tool.prompt + "\n\n[Execution notifications]"));
+    const matches = promptMatches(batch, prompt);
     let discovery: ReturnType<typeof discoverOwnedModelTool>;
     if (!reply && matches && queued) {
+      const scope = session ? `session:${session}:${planPrompt ?? ""}` : planPrompt ? `prompt:${planPrompt}` : "default";
+      const discoveryAttempts = discoveryAttemptsFor(scope);
       for (const tool of batch) {
         if (discoverDeferredTools || tool.discover) discovery = discoverOwnedModelTool(body, tool, discoveryAttempts);
         if (discovery) break;
       }
     }
-    const next: PlannedTool | PlannedTool[] | undefined = reply || !matches ? undefined : discovery ?? planned.shift();
+    const next: PlannedTool | PlannedTool[] | undefined = reply || !matches ? undefined
+      : discovery ?? (queuedIndex >= 0 ? planned.splice(queuedIndex, 1)[0] : undefined);
     const tools = Array.isArray(next) ? next : next ? [next] : [];
     const delta = tools.length
       ? { role: "assistant", tool_calls: tools.map((tool, index) => ({
@@ -141,5 +181,6 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
   const publish = async (name: string, content = "# Owned report\nA preliminary observation for follow-up.\n") => declare(await upload(`input-${randomUUID()}.md`, content), name, true);
   const tasks = async () => await (await api.request(`/api/sessions/${sessionId}/reviewer-audit-tasks`)).json() as ReviewerAuditTask[];
   const feedback = async () => await (await api.request(`/api/sessions/${sessionId}/review-feedback`)).json() as ReviewFeedback[];
-  return { api, project, sessionId, control, planned, wireReplies, modelUrl: `${model.url}/v1`, modelRequests, backgroundWakes, modelAuthorizations, pending, release() { for (const finish of pending.splice(0)) finish(); }, start, settle, upload, declare, publish, tasks, feedback };
+  const modelRequestsFor = (session: string) => modelRequestsBySession.get(session) ?? [];
+  return { api, project, sessionId, control, planned, wireReplies, modelUrl: `${model.url}/v1`, modelRequests, modelRequestsFor, backgroundWakes, modelAuthorizations, pending, release() { for (const finish of pending.splice(0)) finish(); }, start, settle, upload, declare, publish, tasks, feedback };
 }
