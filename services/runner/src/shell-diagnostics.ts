@@ -39,6 +39,8 @@ export interface ShellFailureContext {
    * when `gh` reports it is unauthenticated.
    */
   hostHome?: boolean;
+  externalWorkspace?: boolean;
+  remoteRunner?: boolean;
 }
 
 /**
@@ -931,7 +933,7 @@ function sandboxLoopbackRefused(
 }
 
 const GITHUB_CLI_UNAUTHENTICATED =
-  /To get started with GitHub CLI, please run:\s+gh auth login|not logged into any GitHub hosts|no oauth token found/iu;
+  /To get started with GitHub CLI, please run:\s+gh auth login|not logged into any GitHub hosts/iu;
 
 /**
  * Guide `gh` authentication failures toward host-credential escalation instead
@@ -946,25 +948,24 @@ function githubAuthRequired(
 ): ShellExecutionDiagnostic | undefined {
   if (exitCode === 0) return undefined;
   if (!GITHUB_CLI_UNAUTHENTICATED.test(stderr)) return undefined;
-  if (sandbox === "none") {
-    if (context?.hostHome) {
-      return {
-        code: "GITHUB_AUTH_REQUIRED",
-        command: "gh",
-        instruction: "gh is using the host HOME but is not authenticated. Run `gh auth login` in a terminal (or check whether an optional read-only GH_TOKEN from Settings is overriding host credentials).",
-      };
+  const steps: string[] = [];
+  if (sandbox === "none" && context?.hostHome) {
+    steps.push("gh is using the host HOME. Check `gh auth status` and run `gh auth login` in a terminal on the same Runner as the same account.");
+  } else {
+    const platform = context?.platform;
+    steps.push(sandbox === "none"
+      ? "gh is not authenticated. HOME is isolated to the workspace."
+      : "gh is not authenticated in the sandbox.");
+    if (!context?.externalWorkspace && (!platform || platform === "linux" || platform === "darwin")) {
+      steps.push("If direct execution is available, use request_direct_execution on the same Runner for the exact command and cwd. Direct PATH is /usr/bin:/bin, so include the absolute path to gh for Homebrew or other installations outside it. Only after approval, call run_direct_shell with the approved scope to use that Runner account's login.");
     }
-    return {
-      code: "GITHUB_AUTH_REQUIRED",
-      command: "gh",
-      instruction: "HOME is isolated to the workspace in this execution, so ~/.config/gh/hosts.yml is not visible to gh. Call run_direct_shell with user consent to reuse the terminal's `gh auth login` without configuring a token, or enable explicit unsandboxed host mode (Settings -> Connection -> Sandbox network) / optional read-only GH_TOKEN.",
-    };
+    if (context?.remoteRunner) {
+      steps.push("Ask the user to check GitHub authentication on the remote Runner. Local GitHub settings are not forwarded.");
+    } else {
+      steps.push("For read-only access, configure GH_TOKEN in Settings -> Connection -> GitHub access and allow api.github.com in sandbox network settings.");
+    }
   }
-  return {
-    code: "GITHUB_AUTH_REQUIRED",
-    command: "gh",
-    instruction: "The sandbox does not expose ~/.config/gh or the OS keychain. To reuse the host's `gh auth login` (including write operations) without creating a token, call run_direct_shell with user consent. For read-only gh inside the sandbox, optionally configure GH_TOKEN in Settings -> Connection -> GitHub access and allow api.github.com in sandbox network settings.",
-  };
+  return { code: "GITHUB_AUTH_REQUIRED", command: "gh", instruction: steps.join(" ") };
 }
 
 /**

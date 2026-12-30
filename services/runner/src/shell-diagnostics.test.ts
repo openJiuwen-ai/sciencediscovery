@@ -754,3 +754,26 @@ test("gh auth failures guide toward run_direct_shell or host HOME accurately (#3
   assert.equal(shellFailureDiagnostic(0, notLoggedIn, "seatbelt"), undefined);
   assert.equal(shellFailureDiagnostic(1, "fatal: repository not found\n", "seatbelt"), undefined);
 });
+
+test("gh recovery respects the Runner platform, workspace and credential scope", () => {
+  const stderr = "You are not logged into any GitHub hosts. To log in, run: gh auth login";
+  const external = shellFailureDiagnostic(1, stderr, "seatbelt", { platform: "darwin", externalWorkspace: true });
+  const windows = shellFailureDiagnostic(1, stderr, "none", { platform: "win32" });
+  for (const diagnostic of [external, windows]) {
+    assert.equal(diagnostic?.code, "GITHUB_AUTH_REQUIRED");
+    assert.match(diagnostic.instruction, /GH_TOKEN/);
+    assert.doesNotMatch(diagnostic.instruction, /request_direct_execution|run_direct_shell|unsandboxed host mode/);
+  }
+
+  const remote = shellFailureDiagnostic(1, stderr, "bubblewrap", { platform: "linux", remoteRunner: true });
+  assert.equal(remote?.code, "GITHUB_AUTH_REQUIRED");
+  assert.match(remote.instruction, /remote Runner/);
+  assert.doesNotMatch(remote.instruction, /GH_TOKEN|Settings ->/);
+
+  const mac = shellFailureDiagnostic(1, stderr, "seatbelt", { platform: "darwin" });
+  assert.match(mac?.instruction ?? "", /request_direct_execution.*absolute path to gh.*after approval.*run_direct_shell/);
+});
+
+test("generic OAuth errors do not suggest GitHub credentials or host execution", () => {
+  assert.equal(shellFailureDiagnostic(1, "my-calendar: no oauth token found for calendar", "seatbelt"), undefined);
+});

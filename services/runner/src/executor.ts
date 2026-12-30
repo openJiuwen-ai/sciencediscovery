@@ -2732,6 +2732,8 @@ export async function executeShell(
     command: request.code,
     cwd: launch.hostCwd ?? launch.chdir,
     platform: process.platform,
+    externalWorkspace: Boolean(request.workspaceExternalRoot),
+    remoteRunner: Boolean(request.runnerWorkspaceKey),
     networkPolicy: networkAccess.mode,
     ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
   });
@@ -3071,6 +3073,8 @@ async function runDirectShell(
   const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none", {
     ...directShellFailureContext(request.code, chdir, process.platform, source.pathEnv),
     hostHome: source.home !== undefined,
+    externalWorkspace: Boolean(request.workspaceExternalRoot),
+    remoteRunner: Boolean(request.runnerWorkspaceKey),
     networkPolicy: networkAccess.mode,
   });
 

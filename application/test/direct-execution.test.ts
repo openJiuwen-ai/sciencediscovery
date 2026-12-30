@@ -85,7 +85,7 @@ test("a failed write (unpersisted state) must read OFF so no consumer trusts it"
 });
 
 test("darwinDirectSpawnEnv enables SCIENCE_AGENT_HOST_HOME only on explicit opt-in (#3160)", () => {
-  assert.deepEqual(darwinDirectSpawnEnv(false, false), {});
+  assert.deepEqual(darwinDirectSpawnEnv(false, false), { SCIENCE_AGENT_HOST_HOME: "0" });
   assert.deepEqual(darwinDirectSpawnEnv(true, false), {
     SCIENCE_AGENT_SANDBOX_PROVIDER: "none",
     SCIENCE_AGENT_EVOLVE_UNISOLATED: "1",
@@ -93,10 +93,14 @@ test("darwinDirectSpawnEnv enables SCIENCE_AGENT_HOST_HOME only on explicit opt-
   });
   // An automatic Seatbelt probe-failure fallback must keep HOME isolated to
   // the workspace instead of silently exposing the user's real HOME.
-  assert.deepEqual(darwinDirectSpawnEnv(false, true), {
+  const fallback = darwinDirectSpawnEnv(false, true);
+  assert.deepEqual(fallback, {
+    SCIENCE_AGENT_HOST_HOME: "0",
     SCIENCE_AGENT_SANDBOX_PROVIDER: "none",
     SCIENCE_AGENT_EVOLVE_UNISOLATED: "1",
   });
+  const inherited = { SCIENCE_AGENT_HOST_HOME: "1" };
+  assert.equal({ ...inherited, ...fallback }.SCIENCE_AGENT_HOST_HOME, "0");
   assert.deepEqual(darwinDirectSpawnEnv(true, true), {
     SCIENCE_AGENT_SANDBOX_PROVIDER: "none",
     SCIENCE_AGENT_EVOLVE_UNISOLATED: "1",

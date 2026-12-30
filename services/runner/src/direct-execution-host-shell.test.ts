@@ -409,3 +409,18 @@ test("executeHostShell isolates HOME by default and uses the OS HOME when hostHo
   assert.equal(loadRunnerConfig({ SCIENCE_AGENT_HOST_HOME: "0" }).hostHome, false);
   assert.equal(loadRunnerConfig({}).hostHome, false);
 });
+
+test("external host shell gh failures never recommend unavailable direct tools", async (context) => {
+  const { dataDir } = await workspace(context);
+  const external = await createCanonicalFolder(context, "sd-external-gh-");
+  const result = await executeShell(noneConfig(dataDir), {
+    agentId: "main",
+    code: "echo 'You are not logged into any GitHub hosts.' >&2; exit 1",
+    executionId: "external-gh",
+    permissionEpoch: epoch(),
+    workspaceExternalRoot: external,
+    workspaceRoot: external,
+  }, undefined, undefined, gatewaysFor(context, dataDir));
+  assert.equal(result.diagnostic?.code, "GITHUB_AUTH_REQUIRED");
+  assert.doesNotMatch(result.diagnostic.instruction, /request_direct_execution|run_direct_shell/);
+});

@@ -74,11 +74,12 @@ export function readDirectExecution(userDataDir: string): boolean {
  * unexpected fallback (#3160).
  */
 export function darwinDirectSpawnEnv(explicitOptIn: boolean, probeFailed: boolean): NodeJS.ProcessEnv {
-  if (!explicitOptIn && !probeFailed) return {};
+  // Override inherited values and prevent the stack dotenv loader from filling the key.
+  if (!explicitOptIn && !probeFailed) return { SCIENCE_AGENT_HOST_HOME: "0" };
   return {
     SCIENCE_AGENT_SANDBOX_PROVIDER: "none",
     SCIENCE_AGENT_EVOLVE_UNISOLATED: "1",
-    ...(explicitOptIn ? { SCIENCE_AGENT_HOST_HOME: "1" } : {}),
+    SCIENCE_AGENT_HOST_HOME: explicitOptIn ? "1" : "0",
   };
 }
 
