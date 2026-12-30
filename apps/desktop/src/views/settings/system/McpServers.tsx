@@ -235,13 +235,17 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
     return () => clearInterval(timer);
   }, [waitingSource, loaded.reload]);
 
+  function publishServers(base: Page, items: CustomMcpServerDetails[]) {
+    setDiscovery({ base, servers: items });
+    writeSettingsCache(client, "mcp-servers", { ...base, custom: items });
+  }
+
   useMcpDiscoveryRefresh(client, servers, async (isCurrent) => {
     const base = loaded.value;
     try {
       const items = await listMcpServers(client);
       if (!isCurrent() || !base) return;
-      setDiscovery({ base, servers: items });
-      writeSettingsCache(client, "mcp-servers", { ...base, custom: items });
+      publishServers(base, items);
     } catch (reason) {
       if (isCurrent()) setFailure(reason instanceof Error ? reason.message : TEXT.settings.saveFailed);
       throw reason;
@@ -478,8 +482,9 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
     .map((server) => server.id);
   const authorizingKey = [...new Set([...authorizingIds, ...Object.keys(authorizingUrls)])].sort().join(",");
   const reloadServers = loaded.reload;
+  // Watch URL changes too. Cancel can remove a URL while the page still lists the same pending ID.
   useEffect(() => {
-    if (authorizingKey === "") return undefined;
+    if (!pageValue || authorizingKey === "") return undefined;
     const waiting = new Set(authorizingKey.split(","));
     let active = true;
     let polling = false;
@@ -504,10 +509,13 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
           }
         }
         if (!active) return;
+        // A full reload on each tick cancels slow source/settings reads in useLoaded.
+        // Publish the list directly and refresh the rest only after consent settles.
+        publishServers(pageValue, items);
         if (settled.size > 0) {
           setAuthorizingUrls((current) => Object.fromEntries(Object.entries(current).filter(([id]) => !settled.has(id))));
+          reloadServers();
         }
-        reloadServers();
       } catch {
         // The next tick retries; a failed read must not stop the watch.
       } finally {
@@ -519,7 +527,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
       active = false;
       globalThis.clearInterval(timer);
     };
-  }, [authorizingKey, client, reloadServers]);
+  }, [authorizingKey, authorizingUrls, client, pageValue, reloadServers]);
 
   const submit = async (form: HTMLFormElement) => {
     if (!current || busy || batchPending || importOpen && importError) return;
