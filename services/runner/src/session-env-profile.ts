@@ -71,6 +71,20 @@ export const PROFILE_RESERVED_KEYS = new Set([
   "_",
 ]);
 
+/**
+ * Runner-owned keys specific to the Windows AppContainer launch (W20): the
+ * encoding/cache pins only exist there, so they are reserved only when the
+ * launch that consumes the profile is an AppContainer launch. Everywhere
+ * else (bubblewrap/Seatbelt/direct) a session may legitimately export
+ * PYTHONUTF8 or an MPLCONFIGDIR and expect it to carry over (review F39:
+ * reserving them globally silently dropped those session variables).
+ */
+export const APP_CONTAINER_PROFILE_RESERVED_KEYS = new Set([
+  "MPLCONFIGDIR",
+  "PYTHONIOENCODING",
+  "PYTHONUTF8",
+]);
+
 /** Keys that change loader/interpreter startup behavior: never sedimented. */
 const PROFILE_BLOCKED_KEYS = new Set([
   "BASHOPTS",
@@ -91,20 +105,29 @@ const PROFILE_BLOCKED_PREFIXES = ["BASH_FUNC_", "LD_"];
 const PROFILE_MAX_VALUE_BYTES = 32 * 1024;
 const PROFILE_MAX_TOTAL_BYTES = 256 * 1024;
 
-export function profileKeyAllowed(name: string): boolean {
+export function profileKeyAllowed(name: string, extraReserved?: ReadonlySet<string>): boolean {
   return ENV_NAME_PATTERN.test(name)
     && !PROFILE_RESERVED_KEYS.has(name)
+    && !(extraReserved?.has(name) ?? false)
     && !PROFILE_BLOCKED_KEYS.has(name)
     && !PROFILE_BLOCKED_PREFIXES.some((prefix) => name.startsWith(prefix));
 }
 
-/** Filter a raw shell env dump down to the injectable profile variables. */
-export function sedimentableVariables(dump: Record<string, string>): Record<string, string> {
+/** Filter a raw shell env dump down to the injectable profile variables.
+ *
+ * The optional domain adds provider-specific reserved keys (e.g. the
+ * AppContainer encoding pins) on top of the always-reserved baseline: only
+ * the launch provider that actually owns those keys drops them.
+ */
+export function sedimentableVariables(
+  dump: Record<string, string>,
+  extraReserved?: ReadonlySet<string>,
+): Record<string, string> {
   const variables: Record<string, string> = {};
   let totalBytes = 0;
   for (const name of Object.keys(dump).toSorted()) {
     const value = dump[name]!;
-    if (!profileKeyAllowed(name)) continue;
+    if (!profileKeyAllowed(name, extraReserved)) continue;
     const entryBytes = Buffer.byteLength(name) + Buffer.byteLength(value);
     if (Buffer.byteLength(value) > PROFILE_MAX_VALUE_BYTES) continue;
     if (totalBytes + entryBytes > PROFILE_MAX_TOTAL_BYTES) continue;

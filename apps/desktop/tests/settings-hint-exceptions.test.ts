@@ -108,10 +108,13 @@ describe("the settings rows that keep their explanation painted", () => {
     const visible = allRowTags().filter((row) => WITH_HINT(row.tag) && VISIBLE(row.tag));
     const byFile = (file: string) => visible.filter((row) => row.file.endsWith(`/${file}`));
 
-    // Four status sentences: the hint is the state, and a tooltip-only state is
+    // Five status sentences: the hint is the state, and a tooltip-only state is
     // a state nobody discovers. They must stay status rows, not gain a mark.
+    // [W2/B5] The router-unsandboxed row is the fifth: the router's live
+    // aggregate contradicting the session probe is a state the row must
+    // paint, same as the failed/attached/optedOut/ok ones.
     const status = visible.filter((row) => row.tag.includes("TEXT.settings.network.sandbox.status."));
-    assert.equal(status.length, 4, "a sandbox status sentence was hidden behind the mark");
+    assert.equal(status.length, 5, "a sandbox status sentence was hidden behind the mark");
     for (const row of status) {
       assert.match(row.tag, /tone="status"/u, `a status row lost its tone: ${row.tag}`);
       assert.equal(/\bhintVisible\b/u.test(row.tag), false, `a status row was turned into an exception flag: ${row.tag}`);
@@ -144,9 +147,10 @@ describe("the settings rows that keep their explanation painted", () => {
     assert.equal(byFile("IdeaTreeSettings.tsx").length, 0, "a plain settings row became an exception");
     assert.equal(byFile("NetworkSettings.tsx").length, 0, "a plain settings row became an exception");
 
-    // The whole allowance, per file: four status rows plus the restart clause in
-    // the sandbox block, and the two web-search visible rows.
-    assert.equal(byFile("SandboxDirectSettings.tsx").length, 5, "the sandbox block's visible rows changed");
+    // The whole allowance, per file: five status rows plus the restart clause
+    // in the sandbox block, and the two web-search visible rows. [W2/B5] the
+    // fifth status row (router-unsandboxed) joins the sandbox block's count.
+    assert.equal(byFile("SandboxDirectSettings.tsx").length, 6, "the sandbox block's visible rows changed");
     assert.equal(byFile("WebSearchSettings.tsx").length, 2, "the web-search block's visible rows changed");
     assert.equal(byFile("IdeaTreeOverrideDialog.tsx").length, 0, "the override dialog no longer uses <Row>");
     // 运行配额 (#2690): all five quota rows deliberately paint their existing
@@ -172,7 +176,9 @@ describe("the settings rows that keep their explanation painted", () => {
     // (#2689) flips its single looped `<Row>` (rendering five timeout rows) into
     // the allowance: 14 always-visible source tags in total.
     assert.equal(byFile("Timeouts.tsx").length, 1, "the timeout page's visible row tag changed");
-    assert.equal(visible.length, 14, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
+    // [W2/B5] the router-unsandboxed status row joins the allowance as the
+    // fifth sandbox status sentence: 15 always-visible source tags in total.
+    assert.equal(visible.length, 15, `the always-visible allowance changed: ${visible.map((row) => row.tag).join(" ; ")}`);
   });
 
   it("leaves every other hinted row behind the mark", () => {
@@ -192,7 +198,9 @@ describe("the settings rows that keep their explanation painted", () => {
     // 设置 › 科学记忆 (#2688) keeps its one hinted row and marks it visible:
     // 13 painted, 23 hidden. 设置 › 超时 (#2689) paints its single looped
     // `<Row>` tag (five rows): 14 painted, 22 hidden, still 36 tags.
-    assert.equal(rows.length, 36, "a Row gained or lost a hint");
+    // [W2/B5] the router-unsandboxed status row is a new hinted tag: 37 tags
+    // total, 15 painted, 22 hidden.
+    assert.equal(rows.length, 37, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
     assert.equal(hidden.length, 22, "a hint escaped the mark without joining the allowance");
   });

@@ -69,6 +69,45 @@ test("probe aggregates runner capability into the sandboxed predicate", async ()
   assert.equal(cap.wsl, undefined);
 });
 
+test("a probed sandbox flips the windows-direct descriptor, so providers() cannot contradict the capability (W2/B5)", async () => {
+  // The aggregate IS the sandbox truth; the registry entry that sits beside
+  // it must agree. Before the probe the frozen default answers the old
+  // contract; after an AppContainer capability lands, `providers()` says
+  // sandboxed/sandboxed — a settings row reading the router can never be
+  // told "direct" while the capability says the sandbox runs.
+  const registry = new ExecutionProviderRegistry([{ id: "windows-direct", available: true, sandboxed: false, badge: "direct" }]);
+  const probe = new ExecutionProbe(registry, sources({ capability: async () => capability("appcontainer", true) }), { wslState: async () => null });
+  assert.equal(registry.get("windows-direct")?.sandboxed, false, "the frozen default holds before any probe");
+  const cap = await probe.get();
+  assert.equal(cap.sandboxed, true);
+  const descriptor = registry.get("windows-direct");
+  assert.equal(descriptor?.sandboxed, true, "the descriptor must agree with the capability it sits beside");
+  assert.equal(descriptor?.badge, "sandboxed");
+});
+
+test("a failed or none capability keeps the windows-direct descriptor fail-closed (W2/B5)", async () => {
+  // Fail-closed on BOTH surfaces: an unreachable runner (probe error) and a
+  // runner that reports none/unusable both leave the aggregate AND the
+  // descriptor on the direct/direct shape — the row never claims a sandbox
+  // the runner did not prove.
+  const registry = new ExecutionProviderRegistry([{ id: "windows-direct", available: true, sandboxed: false, badge: "direct" }]);
+  const probe = new ExecutionProbe(registry, {
+    runnerCapability: async () => { throw new Error("runner down"); },
+    runnerHealth: async () => health(),
+  }, { wslState: async () => null });
+  const cap = await probe.get();
+  assert.equal(cap.sandboxed, false);
+  assert.equal(registry.get("windows-direct")?.sandboxed, false);
+  assert.equal(registry.get("windows-direct")?.badge, "direct");
+  // A refresh that turns the sandbox OFF rewrites the descriptor back: the
+  // registry is a mirror of the last probe, not a one-way ratchet.
+  const flip = new ExecutionProbe(registry, sources({ capability: async () => capability("appcontainer", true) }), { wslState: async () => null });
+  await flip.get(true);
+  assert.equal(registry.get("windows-direct")?.sandboxed, true);
+  await probe.get(true);
+  assert.equal(registry.get("windows-direct")?.sandboxed, false, "a later probe that loses the sandbox flips the descriptor back");
+});
+
 test("none sandbox maps to sandboxed=false (Provider A)", async () => {
   const registry = new ExecutionProviderRegistry([{ id: "windows-direct", available: true, sandboxed: false, badge: "direct" }]);
   const probe = new ExecutionProbe(registry, sources(), { wslState: async () => null });
@@ -219,4 +258,29 @@ test("concurrent capability refreshes await one downgrade after WSL and remote b
   }
   assert.ok((await pending).every(result => result.provider === "windows-direct" && !result.sandboxed));
   assert.equal(transitions.length, 1);
+});
+
+test("probe forwards the runner's fallbackFrom record so a direct fallback cannot read as a chosen none (#1690 item 8)", async () => {
+  // Normal case: the runner tried a sandbox provider, the probe failed, and it
+  // fell back to direct. The record rides the capability so consumers can tell
+  // "fell back" from "chose none".
+  const registry = new ExecutionProviderRegistry([{ id: "windows-direct", available: true, sandboxed: false, badge: "direct" }]);
+  const probe = new ExecutionProbe(registry, sources({
+    capability: async () => ({
+      ...capability("none", false),
+      fallbackFrom: { provider: "appcontainer", reason: "probe failed: sdbox.exe missing" },
+    }),
+  }), { wslState: async () => null });
+  const cap = await probe.get();
+  assert.deepEqual(cap.fallbackFrom, { provider: "appcontainer", reason: "probe failed: sdbox.exe missing" });
+  assert.equal(cap.sandboxed, false, "the fallback still reports unsandboxed (fail-closed)");
+});
+
+test("probe omits fallbackFrom when the runner did not fall back", async () => {
+  const registry = new ExecutionProviderRegistry([{ id: "windows-direct", available: true, sandboxed: false, badge: "direct" }]);
+  const probe = new ExecutionProbe(registry, sources({
+    capability: async () => capability("none", false),
+  }), { wslState: async () => null });
+  const cap = await probe.get();
+  assert.equal(cap.fallbackFrom, undefined);
 });

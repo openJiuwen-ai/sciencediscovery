@@ -130,6 +130,25 @@ test("POST refresh 重新探测 runner（F5.5 热切换通路）", async (contex
   assert.equal(harness.capabilityCalls(), before + 1);
 });
 
+test("a usable runner sandbox flips the windows-direct descriptor in /api/execution-provider (W2/B5)", async (context) => {
+  // The route serves BOTH the capability and the registry descriptors; a
+  // settings row reading this route must never see the two disagree. With a
+  // runner that proves its sandbox (bubblewrap usable in the stub), the
+  // windows-direct descriptor that started frozen (sandboxed:false, badge
+  // "direct") answers sandboxed:true / badge "sandboxed" — the aggregate
+  // rewrites the descriptor it sits beside (W2/B5).
+  const harness = await startHarness(context, "bubblewrap");
+  const { status, body } = await harness.request<{
+    capability: { provider: string; sandboxed: boolean };
+    providers: Array<{ id: string; sandboxed: boolean; badge: string }>;
+  }>("/api/execution-provider");
+  assert.equal(status, 200);
+  assert.equal(body.capability.sandboxed, true);
+  const descriptor = body.providers.find((entry) => entry.id === "windows-direct")!;
+  assert.equal(descriptor.sandboxed, true, "the descriptor must agree with the capability it sits beside");
+  assert.equal(descriptor.badge, "sandboxed");
+});
+
 test("创建会话 always_allow → 201 即使无沙箱也放行", async (context) => {
   const harness = await startHarness(context, "none");
   const project = await harness.request<{ id: string }>("/api/projects", { name: "f5-enforcement" });

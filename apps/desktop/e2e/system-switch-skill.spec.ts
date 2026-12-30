@@ -10,7 +10,10 @@ import { GUIDE_STORAGE_KEY, LOCALE_STORAGE_KEY, TOKEN_STORAGE_KEY } from "../src
 import { expect, test as base, type Product } from "./system-fixture.js";
 
 const test = base.extend({
-  productEnvironment: [async ({}, use) => { await use({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }); }, { scope: "worker" }],
+  // [windows-desktop, issue #1690] `always_allow` is refused unless a sandboxed
+  // provider backs it (F16), and with no Runner the route reads as unsandboxed
+  // (409 APPROVAL_MODE_REQUIRES_SANDBOX). Start the real bubblewrap Runner.
+  productEnvironment: [async ({}, use) => { await use({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", ROUND2_REAL_RUNNER: "1" }); }, { scope: "worker" }],
 });
 test.beforeAll(verifySwarmRuntime);
 

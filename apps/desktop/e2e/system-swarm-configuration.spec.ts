@@ -62,7 +62,12 @@ const test = base.extend<{ instrumentUrl: string }>({
     }
   },
 });
-test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" } });
+// [windows-desktop, issue #1690] These sessions run with `always_allow`, which
+// the API now refuses unless a sandboxed provider backs it (F16). Without a
+// Runner the execution route reads as unsandboxed and the session write fails
+// with 409 APPROVAL_MODE_REQUIRES_SANDBOX, so the real bubblewrap Runner is
+// started for this spec like the other Runner-backed system specs.
+test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", ROUND2_REAL_RUNNER: "1" } });
 test.beforeAll(verifySwarmRuntime);
 
 const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@swarm:required"];

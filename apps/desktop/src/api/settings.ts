@@ -468,6 +468,37 @@ export function getSandboxNetwork(client: ApiClient): Promise<SandboxNetworkSett
   return client.request<SandboxNetworkSettings>("/api/sandbox-network-settings");
 }
 
+/* -- 执行路由 (W2/B5: the settings row reads the router's capability) --------- */
+
+/**
+ * The router's capability view, as served by `/api/execution-provider`. The
+ * shape mirrors the execution-router package's aggregate (provider, the
+ * sandboxed predicate, the fallback record) — kept local on purpose: the SPA
+ * types the wire contract it consumes, it does not import the server package.
+ */
+export interface ExecutionProviderCapability {
+  provider: string;
+  sandboxed: boolean;
+  fallbackFrom?: { provider: string; reason: string };
+}
+
+export interface ExecutionProviderReport {
+  capability: ExecutionProviderCapability;
+  providers: Array<{ id: string; available: boolean; sandboxed: boolean; badge: string; unavailableReason?: string }>;
+}
+
+/**
+ * Read the execution router's current verdict. The route aggregates the
+ * Runner's sandbox truth (`/execution-capability` + `/health` behind it), so
+ * this is the one call the settings row needs to say whether the live stack
+ * actually runs a sandbox — the shell-bridge verdict covers the session's
+ * own probe, this covers what the router proved about the stack it routes
+ * to (W2/B5: the row must follow the capability, not a frozen descriptor).
+ */
+export function getExecutionProvider(client: ApiClient): Promise<ExecutionProviderReport> {
+  return client.request<ExecutionProviderReport>("/api/execution-provider");
+}
+
 /**
  * Save the sandbox network policy.
  *
