@@ -438,11 +438,11 @@ test('every external ST matrix fixture still selects at least one external-ST so
 
 test('policy does not depend on L1 and other checks retain their original L1 prerequisite', () => {
   assert.doesNotMatch(jobs.policy, /^    needs:|pnpm ci:l1/m);
-  assert.match(jobs.policy, /^    runs-on: ubuntu-latest$/m);
-  // Only the read-only runner availability probe token may be referenced by the
-  // hosted policy job; every other secret stays forbidden here.
+  assert.match(jobs.policy, /^    runs-on: \[Linux, X64, sciencediscovery-light\]$/m);
+  // The availability probe is disabled repo-wide, so the policy job injects no
+  // secret at all: the unused probe token env is gone.
   const policySecrets = [...jobs.policy.matchAll(/\bsecrets\.([A-Za-z0-9_]+)/g)].map(match => match[1]);
-  assert.deepEqual(policySecrets, ['RUNNER_PROBE_TOKEN']);
+  assert.deepEqual(policySecrets, []);
   assert.match(jobs.policy, /run: node \.ci\/tier-policy.mjs/);
   assert.doesNotMatch(workflow, /needs\.l1\.outputs\./);
   for (const name of required) {

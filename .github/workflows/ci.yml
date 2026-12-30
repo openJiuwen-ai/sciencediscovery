@@ -119,9 +119,10 @@ jobs:
   # Routing must survive a failing L1 check so L4/L5 can still collect real evidence.
   policy:
     name: Select CI policy
-    # Always run the router on a GitHub-hosted runner so deleting or taking
-    # self-hosted runners offline never strands the pipeline in Queued.
-    runs-on: ubuntu-latest
+    # The router runs on this fork's self-hosted light pool; the platform scales
+    # the pool on demand, so a queued policy job brings a runner up. A pool that
+    # is unavailable therefore holds the pipeline in Queued instead of falling back.
+    runs-on: [Linux, X64, sciencediscovery-light]
     timeout-minutes: 10
     outputs:
       profile: ${{ steps.policy.outputs.profile }}
@@ -165,8 +166,7 @@ jobs:
           CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'hyperbot' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
           CI_SELF_HOSTED_MANUAL: ${{ vars.CI_SELF_HOSTED_MANUAL }}
-          CI_PROBE_SELF_HOSTED: 'true'
-          RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN || github.token }}
+          CI_PROBE_SELF_HOSTED: 'false'
           CI_RUNNER_ARCH: ${{ runner.arch }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
