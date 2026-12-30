@@ -21,7 +21,7 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 
 在仓库根目录执行 `docker compose up`，然后打开 <http://127.0.0.1:4310>。Hyperbot Headless 和 Python Worker 在容器内自动启动，Bot 和凭据保存在挂载的数据目录中。首次对话前请在模型注册表配置模型。已有旧镜像的部署可用 `docker compose up --build` 更新。需要 JiuwenSwarm 时，在 `.env` 设置 `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` 后重建容器。
 
-内置 Hyperbot 的连接在设置中为只读。如需接入外部 Hyperbot，可在 `./data/hyperbot/connection.json` 中提供完整的连接配置，或通过 Compose override 为服务设置对应的 `SCIENCE_AGENT_HYPERBOT_*` 环境变量。
+设置中不再提供 Hyperbot 连接页。如需接入外部 Hyperbot，可在 `./data/hyperbot/connection.json` 中提供完整的连接配置，或通过 Compose override 为服务设置对应的 `SCIENCE_AGENT_HYPERBOT_*` 环境变量。
 
 ### 源码构建
 
@@ -63,7 +63,7 @@ adapter 把运行请求转给 JiuwenSwarm，其余 HTTP 路由代理到 API。Pr
 
 ### 2a. 在产品内保存连接（可选）
 
-不必再导出 ScienceDiscovery 侧的环境变量：可在「设置 → Hyperbot 连接」中填写。该页会显示连接是否可用以及还缺哪些项。保存后写入 `<dataDir>/hyperbot/connection.json`（权限 `0600`），下一条消息即可使用，无需重启服务栈。`GET /api/hyperbot/connection` 返回状态但不回传令牌；带鉴权的 `GET /api/health` 在 Hyperbot 后端会带上 `hyperbotConfigured` 与 `hyperbotMissing`。
+Hyperbot 连接不完整时，应用会显示首次启动连接引导，列出缺少的配置项。可在引导中填写并保存，也可请管理员配置环境变量或 `<dataDir>/hyperbot/connection.json`。通过引导保存后写入 `<dataDir>/hyperbot/connection.json`（权限 `0600`），下一条消息即可使用，无需重启服务栈。也可通过带鉴权的 `PUT /api/hyperbot/connection` API 更新已保存的连接。`GET /api/hyperbot/connection` 返回状态但不回传令牌；带鉴权的 `GET /api/health` 在 Hyperbot 后端会带上 `hyperbotConfigured` 与 `hyperbotMissing`。
 
 读取优先级为：非空环境变量 > 数据目录文件 > 安装目录下只读的 `<install>/config/hyperbot/connection.json` 预置文件。自行管理配置的部署仍可用环境变量覆盖。文件格式错误会作为可读的配置错误上报，不会阻止 API 启动。Windows/Linux 安装包在随包 Hyperbot 无法启动时改为打开该连接引导页，而不是让整个服务栈退出；未配置时不能发消息，但仍可进入设置和访问 API。
 

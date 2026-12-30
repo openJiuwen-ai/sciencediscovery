@@ -90,7 +90,7 @@ describe("the settings tree", () => {
     assert.deepEqual(Object.values(TEXT.settings.system.categories), ["系统", "智能", "连接", "工作区"]);
     assert.deepEqual(
       Object.values(TEXT.settings.system.groups).map((group) => group.label),
-      ["通用", "关于", "科学记忆", "模型", "模型用量", "技能", "MCP 服务器", "专家", "沙箱网络", "GitHub 访问", "运行环境", "运行配额", "联网搜索", "网络代理", "超时", "会话管理", "导出记录", "研究思路树", "Hyperbot 连接"],
+      ["通用", "关于", "科学记忆", "模型", "模型用量", "技能", "MCP 服务器", "专家", "沙箱网络", "GitHub 访问", "运行环境", "运行配额", "联网搜索", "网络代理", "超时", "会话管理", "导出记录", "研究思路树"],
     );
   });
 
@@ -101,11 +101,8 @@ describe("the settings tree", () => {
     // So the category is known by its place in the dialog's own list (pinned
     // in about-settings.test.tsx), not by an entry in the dictionary.
     assert.equal("about" in TEXT.settings.system.categories, false, "the 关于 category has a name again");
-    // The page count is unchanged by the move: the page moved, it was not
-    // added. The one page more than the 17 of before is Hyperbot 连接, which
-    // the main branch added to the menu in the meantime. GitHub 访问 (#2460)
-    // is the newest page, under 连接.
-    assert.equal(Object.keys(TEXT.settings.system.groups).length, 19);
+    // GitHub Access remains available; Hyperbot connection is removed on every backend.
+    assert.equal(Object.keys(TEXT.settings.system.groups).length, 18);
     assert.equal(TEXT.settings.system.groups.about.label, "关于");
     // D4: the entry carries no sentence any more — the one it had described
     // build details that are no longer on the page.
@@ -455,27 +452,29 @@ describe("the settings directory", () => {
     assert.ok(markup.includes('id="settings-nav-option-proxies"'));
   });
 
-  it("does not list the Hyperbot connection page on a non-Hyperbot backend", () => {
+  it("does not list the Hyperbot connection page when the backend reports no Hyperbot status", () => {
     assert.ok(!markup.includes('id="settings-nav-option-hyperbot"'), "the dead-end entry is in the directory");
     assert.ok(markup.includes('id="settings-nav-option-sandbox-network"'));
     assert.ok(markup.includes('id="settings-nav-option-proxies"'));
   });
 
-  it("lists the Hyperbot connection page when the backend reports Hyperbot", () => {
-    const hyperbotMarkup = renderToStaticMarkup(
-      <SystemSettingsDialog
-        actions={{} as unknown as WorkspaceActions}
-        client={client}
-        group="general"
-        onClose={noConfirm}
-        onGroupChange={noConfirm}
-        onShowGuide={noConfirm}
-        signedIn
-        state={{ hyperbot: { configured: false, missing: ["url", "token"] } } as unknown as WorkspaceState}
-      />,
-    );
-    assert.ok(hyperbotMarkup.includes('id="settings-nav-option-hyperbot"'));
-  });
+  for (const configured of [false, true]) {
+    it(`does not list the Hyperbot connection page (configured=${configured})`, () => {
+      const hyperbotMarkup = renderToStaticMarkup(
+        <SystemSettingsDialog
+          actions={{} as unknown as WorkspaceActions}
+          client={client}
+          group="general"
+          onClose={noConfirm}
+          onGroupChange={noConfirm}
+          onShowGuide={noConfirm}
+          signedIn
+          state={{ hyperbot: { configured, missing: configured ? [] : ["url", "token"] } } as unknown as WorkspaceState}
+        />,
+      );
+      assert.ok(!hyperbotMarkup.includes('id="settings-nav-option-hyperbot"'));
+    });
+  }
 
   it("has no footer: every page writes on the press", () => {
     // 通用, 模型, 技能, MCP, 专家, 网络 and 远程 all write as they are changed,

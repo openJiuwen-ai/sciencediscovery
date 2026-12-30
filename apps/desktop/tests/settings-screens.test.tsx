@@ -59,15 +59,10 @@ function state(over: Partial<WorkspaceState> = {}): WorkspaceState {
   } as unknown as WorkspaceState;
 }
 
-// Skills / MCP / Specialists moved to the primary rail (#2404), so they are no
-// longer directory entries. The directory carries every other group.
-const DIRECTORY_GROUPS = Object.entries(TEXT.settings.system.groups)
+// Skills / MCP / Specialists live in the primary rail.
+// Hyperbot connection is absent on every backend.
+const SETTINGS_GROUPS = Object.entries(TEXT.settings.system.groups)
   .filter(([key]) => !["skills", "mcp", "specialists"].includes(key))
-  .map(([, group]) => group);
-// The Hyperbot page is listed only when the backend reports the Hyperbot
-// executor (#2580); these cases render a non-Hyperbot state.
-const NON_HYPERBOT_GROUPS = Object.entries(TEXT.settings.system.groups)
-  .filter(([key]) => !["skills", "mcp", "specialists", "hyperbot"].includes(key))
   .map(([, group]) => group);
 
 describe("the model list", () => {
@@ -374,11 +369,11 @@ describe("the settings dialog", () => {
     for (const category of Object.values(TEXT.settings.system.categories)) {
       assert.ok(markup.includes(category), `missing category ${category}`);
     }
-    for (const group of NON_HYPERBOT_GROUPS) {
+    for (const group of SETTINGS_GROUPS) {
       assert.ok(markup.includes(group.label), `missing group ${group.label}`);
     }
-    assert.ok(!markup.includes(TEXT.settings.system.groups.hyperbot.label),
-      "the Hyperbot page is listed on a non-Hyperbot backend");
+    assert.ok(!markup.includes('id="settings-nav-option-hyperbot"'),
+      "the removed Hyperbot page is listed");
     assert.match(markup, /aria-current="page"[^>]*class="active"/);
     assert.ok(markup.includes(TEXT.settings.model.add));
   });
@@ -506,7 +501,7 @@ describe("the directory's search box", () => {
   it("keeps the pages a query matches, and opens their category", async () => {
     const view = await mountDialog();
     try {
-      assert.equal(pageButtons(view).length, NON_HYPERBOT_GROUPS.length,
+      assert.equal(pageButtons(view).length, SETTINGS_GROUPS.length,
         "the whole directory is drawn before anything is typed");
 
       await type(view, "超时");
@@ -515,7 +510,7 @@ describe("the directory's search box", () => {
       assert.ok(JSON.stringify(view.toJSON()).includes(TEXT.settings.system.groups.timeouts.label));
 
       await type(view, "");
-      assert.equal(pageButtons(view).length, NON_HYPERBOT_GROUPS.length,
+      assert.equal(pageButtons(view).length, SETTINGS_GROUPS.length,
         "clearing the box brings the directory back");
     } finally {
       await act(async () => view.unmount());
@@ -535,7 +530,7 @@ describe("the directory's search box", () => {
       });
       assert.equal(box(view).props.value, "", "Escape empties the box");
       assert.equal(stopped, true, "and keeps the key from the surface's own Escape");
-      assert.equal(pageButtons(view).length, NON_HYPERBOT_GROUPS.length,
+      assert.equal(pageButtons(view).length, SETTINGS_GROUPS.length,
         "the directory is back");
     } finally {
       await act(async () => view.unmount());

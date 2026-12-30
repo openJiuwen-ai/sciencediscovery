@@ -351,7 +351,6 @@ describe("settings action for a failed run", () => {
   // must decide whether a settings pane is its next step rather than inherit a
   // button from a neighbour.
   const action: Record<string, RunFailureSettings> = {
-    "hyperbot-unconfigured": "hyperbot",
     "model-credential-missing": "models",
     timeout: "timeouts",
     "transport-error": "proxies",
@@ -359,7 +358,7 @@ describe("settings action for a failed run", () => {
   };
   // These name a retry, a provider quota, the technical details, or the
   // composer's model chooser — none is a Settings pane.
-  const noAction = ["SESSION_MODEL_UNAVAILABLE", "content-policy", "context-window-exceeded", "invalid-tool-call", "rate-limited", "semantic-error", "server-error", "stream-dropped", "stream-unreadable"];
+  const noAction = ["hyperbot-unconfigured", "SESSION_MODEL_UNAVAILABLE", "content-policy", "context-window-exceeded", "invalid-tool-call", "rate-limited", "semantic-error", "server-error", "stream-dropped", "stream-unreadable"];
 
   it("maps exactly the classes whose own sentence names a settings pane", () => {
     const covered = [...Object.keys(action), ...noAction].sort();
