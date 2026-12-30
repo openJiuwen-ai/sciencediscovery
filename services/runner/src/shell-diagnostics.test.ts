@@ -726,3 +726,31 @@ test("the loopback diagnostic requires a loopback-shaped refusal under none mode
     undefined,
   );
 });
+
+test("gh auth failures guide toward run_direct_shell or host HOME accurately (#3160)", () => {
+  const notLoggedIn = "To get started with GitHub CLI, please run:  gh auth login\n";
+  const noHosts = "You are not logged into any GitHub hosts. To log in, run: gh auth login\n";
+
+  const sandboxed = shellFailureDiagnostic(4, notLoggedIn, "seatbelt");
+  assert.equal(sandboxed?.code, "GITHUB_AUTH_REQUIRED");
+  assert.equal(sandboxed?.command, "gh");
+  assert.match(sandboxed?.instruction ?? "", /run_direct_shell/);
+  assert.match(sandboxed?.instruction ?? "", /GH_TOKEN/);
+
+  const bwrap = shellFailureDiagnostic(1, noHosts, "bubblewrap");
+  assert.equal(bwrap?.code, "GITHUB_AUTH_REQUIRED");
+  assert.match(bwrap?.instruction ?? "", /run_direct_shell/);
+
+  const isolatedHome = shellFailureDiagnostic(4, notLoggedIn, "none", { hostHome: false });
+  assert.equal(isolatedHome?.code, "GITHUB_AUTH_REQUIRED");
+  assert.match(isolatedHome?.instruction ?? "", /HOME is isolated/);
+  assert.match(isolatedHome?.instruction ?? "", /run_direct_shell/);
+
+  const realHome = shellFailureDiagnostic(4, notLoggedIn, "none", { hostHome: true });
+  assert.equal(realHome?.code, "GITHUB_AUTH_REQUIRED");
+  assert.match(realHome?.instruction ?? "", /using the host HOME/);
+  assert.match(realHome?.instruction ?? "", /gh auth login/);
+
+  assert.equal(shellFailureDiagnostic(0, notLoggedIn, "seatbelt"), undefined);
+  assert.equal(shellFailureDiagnostic(1, "fatal: repository not found\n", "seatbelt"), undefined);
+});

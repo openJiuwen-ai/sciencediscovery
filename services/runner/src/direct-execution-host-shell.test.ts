@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { dirname, resolve } from "node:path";
 import type { AddressInfo } from "node:net";
 import type { TestContext } from "node:test";
@@ -378,4 +378,34 @@ test("the Runner re-validates a granted external root instead of trusting the re
   // The grant is a finite backstop, not an unlimited quota.
   assert.equal(effectiveWorkspaceQuota(1024, { workspaceExternalRoot: external }), EXTERNAL_WORKSPACE_QUOTA_BYTES);
   assert.equal(effectiveWorkspaceQuota(1024, {}), 1024);
+});
+
+test("executeHostShell isolates HOME by default and uses the OS HOME when hostHome is enabled (#3160)", async (context) => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const gateways = gatewaysFor(context, dataDir);
+  const request = (executionId: string) => ({
+    agentId: "main",
+    code: "printf 'HOME=%s\\n' \"$HOME\"",
+    executionId,
+    permissionEpoch: epoch(),
+    workspaceRoot,
+  });
+
+  const isolated = await executeShell(noneConfig(dataDir), request("home-isolated"), undefined, undefined, gateways);
+  assert.equal(isolated.exitCode, 0, isolated.stderr);
+  assert.equal(isolated.environmentVariables.HOME, workspaceRoot);
+  assert.match(isolated.stdout, new RegExp(`^HOME=${workspaceRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"));
+
+  const withHostHome = await executeShell(
+    { ...noneConfig(dataDir), hostHome: true },
+    request("home-host"),
+    undefined, undefined, gateways,
+  );
+  assert.equal(withHostHome.exitCode, 0, withHostHome.stderr);
+  assert.equal(withHostHome.environmentVariables.HOME, userInfo().homedir);
+  assert.equal(withHostHome.stdout.trim(), `HOME=${userInfo().homedir}`);
+
+  assert.equal(loadRunnerConfig({ SCIENCE_AGENT_HOST_HOME: "1" }).hostHome, true);
+  assert.equal(loadRunnerConfig({ SCIENCE_AGENT_HOST_HOME: "0" }).hostHome, false);
+  assert.equal(loadRunnerConfig({}).hostHome, false);
 });

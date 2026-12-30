@@ -64,6 +64,24 @@ export function readDirectExecution(userDataDir: string): boolean {
   }
 }
 
+/**
+ * Build the macOS stack-spawn env pair for direct mode.
+ *
+ * `SCIENCE_AGENT_HOST_HOME=1` is set ONLY when the user explicitly opted into
+ * unsandboxed host execution, never on an automatic Seatbelt probe-failure
+ * fallback. That lets POSIX `executeHostShell` reuse the user's real `HOME`
+ * (`~/.config/gh`, `~/.gitconfig`, etc.) without exposing it during an
+ * unexpected fallback (#3160).
+ */
+export function darwinDirectSpawnEnv(explicitOptIn: boolean, probeFailed: boolean): NodeJS.ProcessEnv {
+  if (!explicitOptIn && !probeFailed) return {};
+  return {
+    SCIENCE_AGENT_SANDBOX_PROVIDER: "none",
+    SCIENCE_AGENT_EVOLVE_UNISOLATED: "1",
+    ...(explicitOptIn ? { SCIENCE_AGENT_HOST_HOME: "1" } : {}),
+  };
+}
+
 /** Persist the switch, best-effort. A failed write logs nothing here — the
  *  caller re-reads to confirm, and the IPC reply carries the observed value
  *  so a silent write failure surfaces as "the toggle bounced back" rather

@@ -32,6 +32,13 @@ export interface ShellFailureContext {
    * historical behavior.
    */
   networkPolicy?: SandboxNetworkMode | "host";
+  /**
+   * True when an unsandboxed execution passes the OS account's real `HOME`
+   * (`userInfo().homedir`) rather than isolating `HOME` to the workspace
+   * (#3160). Used to distinguish missing host logins from isolated `HOME`
+   * when `gh` reports it is unauthenticated.
+   */
+  hostHome?: boolean;
 }
 
 /**
@@ -923,6 +930,43 @@ function sandboxLoopbackRefused(
   };
 }
 
+const GITHUB_CLI_UNAUTHENTICATED =
+  /To get started with GitHub CLI, please run:\s+gh auth login|not logged into any GitHub hosts|no oauth token found/iu;
+
+/**
+ * Guide `gh` authentication failures toward host-credential escalation instead
+ * of asking users to manually paste a PAT (#3160). Matches only `gh`'s own
+ * unauthenticated messages so unrelated tools do not trigger this diagnostic.
+ */
+function githubAuthRequired(
+  exitCode: number,
+  stderr: string,
+  sandbox: SandboxKind | undefined,
+  context?: ShellFailureContext,
+): ShellExecutionDiagnostic | undefined {
+  if (exitCode === 0) return undefined;
+  if (!GITHUB_CLI_UNAUTHENTICATED.test(stderr)) return undefined;
+  if (sandbox === "none") {
+    if (context?.hostHome) {
+      return {
+        code: "GITHUB_AUTH_REQUIRED",
+        command: "gh",
+        instruction: "gh is using the host HOME but is not authenticated. Run `gh auth login` in a terminal (or check whether an optional read-only GH_TOKEN from Settings is overriding host credentials).",
+      };
+    }
+    return {
+      code: "GITHUB_AUTH_REQUIRED",
+      command: "gh",
+      instruction: "HOME is isolated to the workspace in this execution, so ~/.config/gh/hosts.yml is not visible to gh. Call run_direct_shell with user consent to reuse the terminal's `gh auth login` without configuring a token, or enable explicit unsandboxed host mode (Settings -> Connection -> Sandbox network) / optional read-only GH_TOKEN.",
+    };
+  }
+  return {
+    code: "GITHUB_AUTH_REQUIRED",
+    command: "gh",
+    instruction: "The sandbox does not expose ~/.config/gh or the OS keychain. To reuse the host's `gh auth login` (including write operations) without creating a token, call run_direct_shell with user consent. For read-only gh inside the sandbox, optionally configure GH_TOKEN in Settings -> Connection -> GitHub access and allow api.github.com in sandbox network settings.",
+  };
+}
+
 /**
  * Interpret a Shell failure. `stderr` stays the evidence; this only adds the
  * conclusion and the next step, and only where the wording is unambiguous.
@@ -939,5 +983,6 @@ export function shellFailureDiagnostic(
     ?? sandboxWriteDenied(exitCode, stderr, sandbox, context)
     ?? sandboxCurlWriteDenied(exitCode, stderr, sandbox, context)
     ?? sandboxNetworkDisabled(exitCode, stderr, context)
-    ?? sandboxLoopbackRefused(exitCode, stderr, context);
+    ?? sandboxLoopbackRefused(exitCode, stderr, context)
+    ?? githubAuthRequired(exitCode, stderr, sandbox, context);
 }
