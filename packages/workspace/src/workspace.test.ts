@@ -65,8 +65,14 @@ test("direct recovery tools describe reachable remote scope and forward consent 
   assert.match(consent.description, /operation_id pins the Runner/);
   assert.match(consent.description, /Always Allow authorizes a host command like any other action/);
   assert.match(consent.description, /covers later runs and child Agents of the same Session until revoked/);
-  assert.match(consent.description, /PATH=\/usr\/bin:\/bin/);
+  assert.match(consent.description, /PATH=\/usr\/bin:\/bin on Linux/);
+  assert.match(consent.description, /\/etc\/paths, \/etc\/paths\.d\/\* and Homebrew directories on macOS/);
+  assert.match(consent.description, /system directories stay first/);
   assert.match(consent.description, /SSH is not provided/);
+  const direct = tools.find(tool => tool.name === "run_direct_shell")!;
+  assert.match(direct.description, /PATH=\/usr\/bin:\/bin on Linux/);
+  assert.match(direct.description, /\/etc\/paths, \/etc\/paths\.d\/\* and Homebrew directories on macOS/);
+  assert.match(direct.description, /system directories stay first/);
   const result = await consent.execute("consent-call", { operation_id: "blocked", command: approved.command, cwd: approved.cwd }, controller.signal);
   assert.deepEqual(result.details, approved);
   assert.deepEqual(calls, [[{ operationId: "blocked", runnerId: undefined, command: approved.command, cwd: approved.cwd }, controller.signal, "consent-call"]]);

@@ -1236,6 +1236,24 @@ export function shellPathEnv(
   return joinPathEntries([directory, ...sandboxPathEntries(sandbox, options)]);
 }
 
+/**
+ * Builds `PATH` for unsandboxed direct execution (`executePython` with
+ * `sandbox === "none"` and `executeHostShell`), keeping conda activation
+ * directories ahead of inherited `PATH` and appending missing macOS system,
+ * `/etc/paths*`, and Homebrew entries.
+ */
+export function hostExecutionPathEnv(
+  runtimePrefixPath: string | undefined,
+  existingPath: string | undefined,
+  options: PathDiscoveryOptions = {},
+): string {
+  const sep = (options.platform ?? process.platform) === "win32" ? ";" : delimiter;
+  return joinPathEntries([
+    ...(runtimePrefixPath ? condaActivationPaths(runtimePrefixPath) : []),
+    ...hostShellPathEntries(existingPath, options),
+  ], sep);
+}
+
 
 function localPythonPackageBindArguments(packagePath: string | undefined): string[] {
   return packagePath ? ["--ro-bind", packagePath, LOCAL_PYTHON_PACKAGES_MOUNT] : [];
@@ -2430,10 +2448,7 @@ export async function executePython(
         envProfile,
         executable: runtime ? runtime.interpreterPath : hostPython!,
         language,
-        pathEnv: [
-          ...(runtime ? condaActivationPaths(runtime.prefixPath) : []),
-          process.env.PATH ?? "",
-        ].filter(Boolean).join(delimiter),
+        pathEnv: hostExecutionPathEnv(runtime?.prefixPath, process.env.PATH),
         skillRoots,
         workspaceRoot,
       })
@@ -2991,10 +3006,7 @@ async function executeHostShell(
   return await runDirectShell(config, request, signal, envProfile, egress, ptc, onOutput, {
     environmentRevisionId: runtime?.revision.id ?? SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
     executable,
-    pathEnv: joinPathEntries([
-      ...(runtime ? condaActivationPaths(runtime.prefixPath) : []),
-      ...hostShellPathEntries(process.env.PATH),
-    ], delimiter),
+    pathEnv: hostExecutionPathEnv(runtime?.prefixPath, process.env.PATH),
   });
 }
 

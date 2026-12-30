@@ -73,7 +73,9 @@ const stub = createServer(async (request, response) => {
     for (const name of consentTools) {
       const tool = input.tools?.find(item => item.function?.name === name);
       assert.ok(tool, `Missing model-facing tool: ${name}`);
-      assert.match(tool.function.description, /PATH=\/usr\/bin:\/bin/);
+      assert.match(tool.function.description, /PATH=\/usr\/bin:\/bin on Linux/);
+      assert.match(tool.function.description, /\/etc\/paths, \/etc\/paths\.d\/\* and Homebrew directories on macOS/);
+      assert.match(tool.function.description, /system directories stay first/);
       assert.match(tool.function.description, /absolute interpreter path/);
       assert.match(tool.function.description, /new consent/);
     }
