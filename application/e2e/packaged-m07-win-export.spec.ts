@@ -679,7 +679,7 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       expect(parseNdjson(afterFailure).header.sessionId).toBe(idB);
       const rowsAfterFailure = await historyList(client);
       expect(rowsAfterFailure).toHaveLength(historyBeforeFailure + 1);
-      expect(rowsAfterFailure.at(-1)?.sessionTitle).toBe("并发同路径B");
+      expect(rowsAfterFailure[0]?.sessionTitle).toBe("并发同路径B");
       await win.unroute(failPattern).catch(() => undefined);
     } finally {
       try { await client?.close(); } catch { /* primary failure */ }
