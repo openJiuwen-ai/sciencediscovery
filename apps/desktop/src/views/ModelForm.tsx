@@ -535,6 +535,12 @@ export function ModelForm({
    *  opens itself instead of leaving the result behind a caret. */
   const [listingToken, setListingToken] = useState(0);
   const [busy, setBusy] = useState<"" | "fetch" | "submit" | "test">("");
+  /** Synchronous re-entry guard (#2925): `busy` is React state, so the buttons
+   *  are only disabled after a re-render. Two clicks dispatched in the same
+   *  tick both see an empty `busy` closure and would write a duplicate provider
+   *  or send a duplicate probe. The ref is set before any await and released in
+   *  `finally`, so the second call is a no-op for the same handler. */
+  const inFlight = useRef(false);
   const [verdict, setVerdict] = useState<Verdict>();
   const [testPassed, setTestPassed] = useState(false);
   /** The probe limit typed here, in seconds; saved with the profile so the row
@@ -619,7 +625,8 @@ export function ModelForm({
   };
 
   const fetchListing = async () => {
-    if (baseUrl.trim() === "") return;
+    if (baseUrl.trim() === "" || inFlight.current) return;
+    inFlight.current = true;
     setBusy("fetch");
     invalidate();
     let listed = 0;
@@ -647,6 +654,7 @@ export function ModelForm({
       // after `busy` clears means the combobox opens on an enabled field in
       // the same commit.
       setBusy("");
+      inFlight.current = false;
       if (listed > 1) setListingToken((token) => token + 1);
     }
   };
@@ -709,9 +717,11 @@ export function ModelForm({
    * 保存 skip the second wait without losing the record it has to write.
    */
   const runTest = async () => {
+    if (inFlight.current) return;
     if (refuseIncomplete()) return;
     const timeoutMs = probeTimeoutMs();
     if (timeoutMs === undefined) return;
+    inFlight.current = true;
     setBusy("test");
     setVerdict({ kind: "testing", message: TEXT.wizard.testing });
     try {
@@ -730,6 +740,7 @@ export function ModelForm({
       setTestPassed(false);
     } finally {
       setBusy("");
+      inFlight.current = false;
     }
   };
 
@@ -746,10 +757,12 @@ export function ModelForm({
    * (which will now find and update that record), not starting over.
    */
   const submit = async () => {
+    if (inFlight.current) return;
     if (refuseIncomplete()) return;
     const timeoutMs = probeTimeoutMs();
     if (timeoutMs === undefined) return;
     const probePassed = testPassed;
+    inFlight.current = true;
     setBusy("submit");
     if (!probePassed) setVerdict({ kind: "testing", message: TEXT.wizard.testing });
     try {
@@ -788,6 +801,7 @@ export function ModelForm({
       });
     } finally {
       setBusy("");
+      inFlight.current = false;
     }
   };
 
