@@ -39,7 +39,7 @@ import { listPtcAllowedTools, ptcToolKey, type McpSourceRegistry } from "@scienc
 import type { RunnerClient } from "@sciencediscovery/executor";
 import type { SessionStore } from "../store.js";
 import { resolveEnvironmentInstallRequest } from "../environment-sources.js";
-import { githubCliOperation, type AgentPermissionRuntime } from "@sciencediscovery/governance";
+import { githubCliIntent, githubCliOperation, type AgentPermissionRuntime } from "@sciencediscovery/governance";
 import { defaultPtcSocketDir, startPtcBridge, type PtcBridgeOptions } from "../mcp/ptc-bridge.js";
 import { createSandboxNetworkConsent } from "./sandbox-network-consent.js";
 import { createDirectoryConsent } from "./directory-consent.js";
@@ -256,6 +256,8 @@ export function createWorkspaceExecutionBindings(
     runnerWorkspaceKey?: string;
     hostNetwork?: boolean;
     hostLogin?: boolean;
+    runnerInstance?: string;
+    sandbox?: SandboxKind;
     skillPackagesRoot?: string;
   } => {
     const requested = machine?.trim();
@@ -510,6 +512,8 @@ export function createWorkspaceExecutionBindings(
     }
     options.store.assertSessionWritable(options.sessionId);
     signal?.throwIfAborted();
+    target.runnerInstance = runner.capability?.instanceId;
+    target.sandbox = runner.capability?.sandbox;
     target.hostLogin = shellUsesHostLogin(runner.capability);
     target.hostNetwork = target.runnerId === "local" && runner.capability?.sandbox === "none"
       && runner.capability.hostNetwork === true;
@@ -692,14 +696,24 @@ export function createWorkspaceExecutionBindings(
       }
       // A planned Settings read must not silently dispatch without its credential
       // when decryption fails. Resolve before spending either one-use ticket.
-      const settingsRoute = target.runnerId === "local" && (!target.hostLogin || environment?.githubCredentials);
+      const settingsRoute = target.runnerId === "local" && (!target.hostLogin || environment?.githubCredentials === "settings");
       const operation = settingsRoute ? githubCliOperation(code) : undefined;
-      const requiresSettings = environment?.githubCredentials || (operation && operation !== "local"
+      const requiresSettings = environment?.githubCredentials === "settings" || (operation && operation !== "local"
         && options.store.getGithubAccessSettings?.().tokenConfigured);
-      if (operation === "write" && requiresSettings) {
-        throw new GithubSettingsUnavailableError("Settings credentials cannot be used for this write. Request host consent or use the host login. No command ran.");
+      const cannotInject = operation === "write" || operation === "unknown";
+      if (cannotInject && requiresSettings) {
+        throw new GithubSettingsUnavailableError("Settings credentials cannot be used for this write or unverified operation. Request host consent or use the host login. No command ran.");
       }
-      const credentials = await githubReadToken(target, requiresSettings ? "settings" : undefined);
+      const credentials = cannotInject ? {} : await githubReadToken(target, requiresSettings ? "settings" : undefined);
+      // A retry can reuse approval only on the original execution route.
+      // Compare the actual credential after readiness, including token rotation.
+      const networkScope = {
+        ...scope,
+        githubCredentials: environment?.githubCredentials,
+        identity: createHash("sha256").update(JSON.stringify([target.runnerInstance, target.sandbox,
+          target.hostLogin, target.hostNetwork, target.runnerWorkspaceKey, environmentId, kernelMode,
+          credentials.githubReadToken])).digest("hex"),
+      };
       // D1: consume the directory ticket after the shell approval so a
       // blocked/denied shell card never burns a one-use mount authorization.
       // The mounts ride the epoch, not the request: the derived epoch is the
@@ -708,7 +722,7 @@ export function createWorkspaceExecutionBindings(
       const permissionEpoch = permissionEpochForRunner(
         environment?.directoryAuthorizationId !== undefined
           ? await directoryConsent.consume(environment.directoryAuthorizationId, target.runnerId, signal)
-          : await networkConsent.consume(environment?.networkAuthorizationId, target.runnerId, signal),
+          : await networkConsent.consume(environment?.networkAuthorizationId, target.runnerId, signal, networkScope.identity),
         target.runnerId,
       );
       return {
@@ -743,7 +757,7 @@ export function createWorkspaceExecutionBindings(
         turnId: options.executionId,
         workspaceRoot: options.workspaceRoot,
         parentSubagentId: options.parentSubagentId, explicitHandoff: options.explicitHandoff,
-      }, shellApprovalSource };
+      }, shellApprovalSource, networkScope };
   };
   const executionOwner = { sessionId: options.sessionId, agentId: options.agentId };
   const reconcileExecution = (id: string, signal?: AbortSignal) => options.store.shellExecutions.reconcile(id, executionOwner, {
@@ -852,7 +866,7 @@ export function createWorkspaceExecutionBindings(
           run: options.executionId, agent: options.agentId, session: options.sessionId, command: input.command, executeAfterApproval: input.executeAfterApproval })).digest("hex");
         const authorization = await options.permission.requirePrivilege({ action: "direct_code", executionId: options.executionId,
           toolCallId, resource, signal,
-          summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its declared subcommands, or the exact line for a program with no declared subcommand — for the rest of this Session on this same Runner, target, account, workspace and cwd, until it is revoked; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. There is no fixed TTL. ${input.executeAfterApproval ? "Approval immediately runs this command once." : "Approval does not execute."} Command:\n${input.command}`,
+          summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its declared subcommands, or the exact line for a program with no declared subcommand — for the rest of this Session on this same Runner, target, account, workspace and cwd, until it is revoked; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. For gh, only the exact command and submission mode match. There is no fixed TTL. ${input.executeAfterApproval ? "Approval immediately runs this command once." : "Approval does not execute."} Command:\n${input.command}`,
           description: {
             account: scope.account, command: input.command, cwd: scope.cwd, kind: "direct-host",
             ...(input.executeAfterApproval ? { executeAfterApproval: true } : {}),
@@ -1176,28 +1190,30 @@ export function createWorkspaceExecutionBindings(
       });
     },
     executeShell: async (...args) => {
-      const { ptcOptions, prepared, shellApprovalSource } = await prepareShell(...args);
+      const { ptcOptions, prepared, shellApprovalSource, networkScope } = await prepareShell(...args);
       return withPtcBridge(ptcOptions, async (bridge) =>
         networkConsent.observe(await options.provenanceRecorder.executeShell({ ...prepared, ...bridge }), prepared.runnerId, args[2],
-          { code: prepared.code, cwd: prepared.cwd ?? "" }, shellApprovalSource));
+          networkScope, shellApprovalSource));
     },
     sandboxKindFor,
     githubShell: {
       execution: options.localExecution,
       externalSubagent: options.externalWorkspaceProject,
       operation: githubCliOperation,
+      purpose: command => githubCliIntent(command)?.purpose,
       status: () => {
         // Tool construction must still work when local settings storage is unavailable.
         if (!options.store.getGithubAccessSettings) return undefined;
-        let tokenConfigured: boolean;
+        let settings: import("@sciencediscovery/schema").GithubAccessSettings;
         try {
-          tokenConfigured = options.store.getGithubAccessSettings().tokenConfigured;
+          settings = options.store.getGithubAccessSettings();
         } catch {
           return undefined;
         }
         const access = epochSandboxNetworkAccess(options.permission.getEpoch());
         return {
-          tokenConfigured,
+          tokenConfigured: settings.tokenConfigured,
+          tokenUnreadable: settings.tokenUnreadable,
           apiAllowed: access.mode === "open" || (access.mode === "domain-allowlist"
             && allowedDomainMatches(access.allowedDomains, "api.github.com", 443)),
         };
@@ -1211,7 +1227,7 @@ export function createWorkspaceExecutionBindings(
     },
     shellExecutions: {
       start: async (code, environment, signal, toolCallId, runnerId) => {
-        const { ptcOptions, prepared, shellApprovalSource } = await prepareShell(code, "ephemeral", signal, toolCallId, runnerId, environment);
+        const { ptcOptions, prepared, shellApprovalSource, networkScope } = await prepareShell(code, "ephemeral", signal, toolCallId, runnerId, environment);
         const workspaceId = options.store.workspaceIdentity(options.sessionId, options.agentId, prepared.runnerId).id;
         return delivered(await options.store.shellExecutions.start(executionOwner, {
           background: environment.background,
@@ -1221,7 +1237,7 @@ export function createWorkspaceExecutionBindings(
         }, () => resolveExecutionTarget(runnerId).runnerClient,
         (id, dispatch, completionStatus) => withPtcBridge(ptcOptions, async (bridge) =>
           networkConsent.observe(await options.provenanceRecorder.executeShell({ ...prepared, ...bridge, signal: undefined, executionId: id, dispatch, completionStatus }), prepared.runnerId, undefined,
-              { code: prepared.code, cwd: prepared.cwd ?? "" }, shellApprovalSource)),
+              networkScope, shellApprovalSource)),
         (id) => prepareShellExecutionContext({ ...prepared, executionId: id }),
         (context, failure) => options.provenanceRecorder.commitExistingShellExecutionFailure(context, failure),
         environment.recoveryContext ? { context: environment.recoveryContext,

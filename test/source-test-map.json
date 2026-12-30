@@ -5498,6 +5498,23 @@
       ]
     },
     {
+      "source": "services/api/src/agent-run/sandbox-network-consent.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/sandbox-network-consent.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        },
+        {
+          "source": "services/api/src/agent-run/github-read-token.test.ts",
+          "layer": "ut",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/agent-run/workflow-contract.ts",
       "risk": "P2",
       "owner": "api",

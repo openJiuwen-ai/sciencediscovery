@@ -41,6 +41,8 @@ async function githubTokenBindings(t: TestContext, options: {
   hostNetwork?: boolean;
   domains?: string[];
   configured?: boolean;
+  unreadable?: boolean;
+  result?: () => Record<string, unknown>;
 } = {}) {
   const root = await mkdtemp(resolve(tmpdir(), "github-read-token-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -66,7 +68,7 @@ async function githubTokenBindings(t: TestContext, options: {
     },
     workspaceIdentity: () => ({ id: "workspace" }),
     notifications: { markRead() {} },
-    getGithubAccessSettings: () => ({ tokenConfigured: options.configured ?? Boolean(options.token) }),
+    getGithubAccessSettings: () => ({ tokenConfigured: options.configured ?? Boolean(options.token), tokenUnreadable: options.unreadable }),
     ...(options.token ? { getGithubSandboxToken: options.token } : {}),
     shellExecutions: {
       start: async (_owner: unknown, _identity: unknown, _runner: unknown,
@@ -90,11 +92,11 @@ async function githubTokenBindings(t: TestContext, options: {
       networkAccess: { mode: "domain-allowlist", allowedDomains: options.domains ?? [] } }),
       requirePrivilege: async (input: { action: string; resource: string }) => {
         approvals++;
-        return { ...input, id: randomUUID(), outcome: "allowed" };
+        return { ...input, id: randomUUID(), outcome: "allowed", source: "user_once" };
       } } as unknown as AgentPermissionRuntime,
     provenanceRecorder: {
       executeShell: async (input: Record<string, unknown>) => {
-        shellDispatches.push(input); return { exitCode: 0, stdout: "ok", stderr: "" };
+        shellDispatches.push(input); return options.result?.() ?? { exitCode: 0, stdout: "ok", stderr: "" };
       },
       executePython: async (input: Record<string, unknown>) => {
         pythonDispatches.push(input); return { exitCode: 0, stdout: "ok", stderr: "" };
@@ -321,7 +323,9 @@ test("explicit Settings never falls through on a reader error or a remote target
 
 test("gh write routing handles body URLs, pipelines and implied POST before approval", async t => {
   const f = await githubTokenBindings(t, { token: async () => TOKEN, domains: ["api.github.com"] });
-  for (const command of ["gh pr comment 1 -b 'see https://example.org'", "gh pr comment 1 -b hi | cat",
+  for (const command of ["gh pr -R org/repo comment 1 -b ok", "gh pr comment 1 -b 'first\nsecond'",
+    "gh api graphql -f 'query=mutation { addComment }'", "gh api repos/o/r/issues -f title=test -H 'Accept: application/json'",
+    "gh pr comment 1 -b 'see https://example.org'", "gh pr comment 1 -b hi | cat",
     "gh api repos/o/r/issues/1/comments -f body=ok", "gh pr update-branch 1"]) {
     const result = await f.shell().execute("write", { command });
     assert.match(JSON.stringify(result.details), /GITHUB_WRITE_ACCESS_REQUIRED/);
@@ -349,4 +353,69 @@ test("gh dispatch rejects known Settings writes even without tool preflight", as
   const f = await githubTokenBindings(t, { token: async () => TOKEN });
   await assert.rejects(f.bindings.shellExecutions!.start("gh pr comment 1 -b hi | cat", {}), /cannot be used for this write/);
   assert.equal(f.shellDispatches.length, 0);
+});
+
+test("gh network retry preserves identity and ticket across omitted Settings and rotated credentials", async t => {
+  let token = TOKEN;
+  let blocked = true;
+  const f = await githubTokenBindings(t, { hostHome: true, token: async () => token, domains: ["api.github.com"],
+    result: () => blocked ? { exitCode: 1, stdout: "", stderr: "blocked", networkDeniedHosts: ["github.com"] }
+      : { exitCode: 0, stdout: "ok", stderr: "" } });
+  const tool = f.shell();
+  const command = "gh run view 123 --log";
+  const first = await tool.execute("a", { command, github_credentials: "settings" });
+  const text = first.content[0];
+  assert.ok(text?.type === "text");
+  const grant = JSON.parse(text.text.split("\n")[0]!).networkPermission;
+  assert.match(grant.instruction, /github_credentials="settings"/);
+  assert.ok(grant.authorizationId);
+  const retry = { command, network_authorization_id: grant.authorizationId };
+  blocked = false;
+  const changed = await tool.execute("b", retry);
+  assert.match(JSON.stringify(changed.details), /credential changed/);
+  token = randomUUID();
+  const original = { ...retry, github_credentials: "settings" as const };
+  assert.equal((await tool.execute("c", original)).isError, true);
+  assert.equal(f.shellDispatches.length, 1);
+  token = TOKEN;
+  await tool.execute("d", original);
+  assert.deepEqual(f.shellDispatches.map(row => row.githubReadToken), [TOKEN, TOKEN]);
+  assert.equal(f.approvals(), 2);
+});
+
+test("gh unverified operations and unreadable credentials never fall through to the Settings shell", async t => {
+  for (const unreadable of [true, false]) {
+    const f = await githubTokenBindings(t, { unreadable, token: async () => TOKEN, domains: ["api.github.com"] });
+    const tool = f.shell();
+    if (unreadable) {
+      assert.match(tool.description, /token is unreadable/);
+      assert.doesNotMatch(tool.description, /read token configured/);
+      assert.match(JSON.stringify((await tool.execute("read", { command: "gh pr list" })).details), /GITHUB_SETTINGS_UNAVAILABLE/);
+    }
+    for (const command of ["gh pr list && gh pr view 1", "gh pr list | gh api graphql -f query=abc", "gh pr list | tee out"]) {
+      assert.match(JSON.stringify((await tool.execute("unknown", { command })).details), /GITHUB_OPERATION_UNVERIFIED/);
+    }
+    assert.equal(f.approvals(), 0);
+    assert.equal(f.shellDispatches.length, 0);
+  }
+});
+
+test("gh recovery respects pending checks, completed auth checks and available host login", async t => {
+  let exitCode = 8;
+  const f = await githubTokenBindings(t, { hostHome: true, hostNetwork: true, token: async () => TOKEN,
+    result: () => ({ exitCode, stdout: "", stderr: exitCode === 8 ? "" : "You are not logged into any GitHub hosts.",
+      networkPolicy: "host", githubCredentialSource: "host" }) });
+  const tool = f.shell();
+  const checks = await tool.execute("checks", { command: "gh pr checks 1 --json state" });
+  assert.match(JSON.stringify(checks.details), /checks-pending.*GITHUB_CHECKS_PENDING/);
+  assert.doesNotMatch(JSON.stringify(checks.details), /command-failed|do not retry/);
+  assert.doesNotMatch(JSON.stringify((await tool.execute("other", { command: "gh pr view 1" })).details), /CHECKS_PENDING/);
+  exitCode = 1;
+  const auth = await tool.execute("auth", { command: "gh auth status" });
+  assert.match(JSON.stringify(auth.details), /gh auth login/);
+  assert.doesNotMatch(JSON.stringify(auth.details), /Check gh auth status/);
+  const write = await tool.execute("write", { command: "gh pr comment 1 -b hi", github_credentials: "settings" });
+  assert.match(JSON.stringify(write.details), /omit github_credentials.*run_shell/);
+  assert.doesNotMatch(JSON.stringify(write.details), /request_direct_execution/);
+  assert.equal(f.shellDispatches.length, 3);
 });

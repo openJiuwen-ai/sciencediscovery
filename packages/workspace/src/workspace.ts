@@ -173,6 +173,9 @@ function directoryArgumentRecovery(error: unknown) {
 
 function sandboxNetworkArgumentRecovery(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof Error && "code" in error && error.code === "SANDBOX_NETWORK_IDENTITY_CHANGED") {
+    return invalidToolArguments(message);
+  }
   if (SANDBOX_NETWORK_PURPOSE_ERROR.test(message)) {
     return invalidToolArguments(
       "Invalid request_sandbox_network arguments: purpose must be a short reason from 1 to 100 characters. "
@@ -201,11 +204,13 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
   // Records written before `outcome` existed carry none, so derive it from the
   // same rule the runner used rather than treating a non-zero exit as failure.
   const outcome = execution.outcome ?? executionOutcome(execution.state, result);
+  const checksPending = github?.code === "GITHUB_CHECKS_PENDING";
   const lastError = execution.observation?.lastError;
   const instruction = execution.state === "unknown"
     ? `Original execution outcome is unconfirmed. Use execution_status to re-synchronize the same ID and execution_logs for retained output. Do not create a replacement or resume from a checkpoint while its process state is unknown. If execution_status cannot confirm the outcome, call execution_cancel(execution_id="${execution.id}") to explicitly settle it as cancelled (it may have run; inspect workspace side effects before continuing) so this workspace accepts new work.`
     : pending
       ? `Execution is still running or queued. The wait ended, not the command. Wait with execution_status(execution_id="${execution.id}", wait_ms=120000) (up to ${MAX_EXECUTION_STATUS_WAIT_MS}) or do independent non-shell work first; read logs without a shell lock via read_file or execution_logs. Never run sleep, tail, sed, or another run_shell to check on it, and do not resubmit it.`
+      : checksPending ? github.instruction
       : outcome === "command-failed"
         // The distinction #2058 asked for: the runner worked, the command said no.
         ? "The command ran to completion and exited non-zero. That is the command's own result, not an execution failure: read exitCode, stdout and stderr before deciding what to do next, and do not retry the same command unchanged."
@@ -216,7 +221,7 @@ function shellExecutionModelView(execution: Pick<AgentShellExecution,
   return {
     executionId: execution.id,
     state: execution.state,
-    ...(outcome ? { outcome } : {}),
+    ...(checksPending ? { outcome: "checks-pending" } : outcome ? { outcome } : {}),
     ...(result ? {
       exitCode: result.exitCode,
       ...(result.githubCredentialSource ? { githubCredentialSource: result.githubCredentialSource } : {}),
@@ -2380,7 +2385,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       operation_id: Type.Optional(Type.String()), runner_id: Type.Optional(runnerIdParameter), command: Type.String({ minLength: 1, maxLength: 20000 }), cwd: Type.String() });
     const consent: AgentTool<typeof consentParameters> = {
       name: "request_direct_execution", label: "Request host execution consent", parameters: consentParameters,
-      description: "Prefer sandbox execution. When the user asks to skip the sandbox or you judge it unsuitable, request separate explicit user consent on a configured, reachable local or remote Runner for an exact host shell command and workspace-relative cwd. Explain its purpose. Shows target/account and loss of isolation. Always Allow authorizes a host command like any other action. Matching consent keeps a Session-scoped grant on the command's class — the program plus its declared subcommands (for example `gh issue edit`, `kubectl get pods`), or the exact line for a program with no declared subcommand — on the same Runner, target, account, workspace and cwd, which covers later runs and child Agents of the same Session until revoked, without a fixed TTL; a flag before the subcommand is complete, a chained line or a wrapped line is matched only as itself. Default is consent only. With execute_after_approval=true, approval immediately runs the command once. Never batch or repeat that submission. Direct shell uses PATH=/usr/bin:/bin plus ~/.local/bin, loads no shell startup profiles and does not inherit conda activation. For Homebrew or conda Python, include the installed absolute interpreter path in the command submitted for consent. Changing that path requires new consent. Use runner_id (default local) without requiring a prior sandbox failure. For recovery, optional operation_id pins the Runner to that failed operation; runner_id must match if supplied. Confirm its workspace and prepare inputs explicitly. Chat text alone never authorizes execution. An unreachable Runner is blocked: ask the user or network administrator to check its service and connection. SSH is not provided here.",
+      description: "Prefer sandbox execution. When the user asks to skip the sandbox or you judge it unsuitable, request separate explicit user consent on a configured, reachable local or remote Runner for an exact host shell command and workspace-relative cwd. Explain its purpose. Shows target/account and loss of isolation. Always Allow authorizes a host command like any other action. Matching consent keeps a Session-scoped grant on the command's class — the program plus its declared subcommands (for example `kubectl get pods`), or the exact line for a program with no declared subcommand — on the same Runner, target, account, workspace and cwd, which covers later runs and child Agents of the same Session until revoked, without a fixed TTL; a flag before the subcommand is complete, a chained line or a wrapped line is matched only as itself. For gh, only the exact command and submission mode match. Default is consent only. With execute_after_approval=true, approval immediately runs the command once. Never batch or repeat that submission. Direct shell uses PATH=/usr/bin:/bin plus ~/.local/bin, loads no shell startup profiles and does not inherit conda activation. For Homebrew or conda Python, include the installed absolute interpreter path in the command submitted for consent. Changing that path requires new consent. Use runner_id (default local) without requiring a prior sandbox failure. For recovery, optional operation_id pins the Runner to that failed operation; runner_id must match if supplied. Confirm its workspace and prepare inputs explicitly. Chat text alone never authorizes execution. An unreachable Runner is blocked: ask the user or network administrator to check its service and connection. SSH is not provided here.",
       execute: async (id, params, signal) => {
         const submit = params.execute_after_approval === true;
         if (submit && !canSubmit) throw new Error("Direct shell submission is unavailable.");

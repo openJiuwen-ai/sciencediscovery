@@ -1408,6 +1408,8 @@ async function executeAgentRun(
       return result;
     },
   }));
+  // Readability is local metadata. A missing Settings store must not block other tasks.
+  await store.inspectGithubAccess?.().catch(() => undefined);
   let runnerHealth: RunnerHealth | undefined;
   try {
     runnerHealth = await runnerClient.health();
