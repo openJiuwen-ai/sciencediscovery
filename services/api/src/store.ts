@@ -1064,6 +1064,30 @@ export class SessionStore {
     if (!this.pluginControl) throw new Error("Plugin control is not initialized");
     return this.pluginControl;
   }
+  /**
+   * F16 / F20 / issue #1690: approval-mode governance the store consults when
+   * a resolved (not just explicit) approval mode is `always_allow`. Wired by
+   * the platform assembly which owns the execution router probe; the store
+   * itself stays free of router dependencies. Absent (tests, embedders) keeps
+   * the historical behaviour.
+   */
+  private approvalModeGovernance?: () => Promise<boolean>;
+  setApprovalModeGovernance(sandboxed: () => Promise<boolean>): void {
+    this.approvalModeGovernance = sandboxed;
+  }
+  /** Throws the F16 refusal unless a sandboxed provider backs `always_allow`. */
+  private async assertApprovalModeAllowed(approvalMode: Session["approvalMode"], explicit: boolean): Promise<void> {
+    if (approvalMode !== "always_allow") return;
+    if (this.approvalModeGovernance && !(await this.approvalModeGovernance().catch(() => false))) {
+      throw new SessionStoreHttpError(
+        explicit
+          ? "always_allow approval requires a sandboxed execution provider"
+          : "The saved default approval mode is always_allow, which is only allowed with a sandboxed execution provider",
+        409,
+        "APPROVAL_MODE_REQUIRES_SANDBOX",
+      );
+    }
+  }
   private notificationStore?: AgentNotifications;
   private scheduleStore?: ScheduleService;
   private shellExecutionStore?: ShellExecutions;
@@ -9481,6 +9505,10 @@ export class SessionStore {
     if (approvalMode !== "always_allow" && approvalMode !== "ask_for_dangerous" && approvalMode !== "auto") {
       throw new Error("Invalid approval mode");
     }
+    // F16 / F20: the HTTP route and createSession are meant to gate this, but
+    // the public store mutation is the shared boundary — an internal or plugin
+    // caller must not persist an unsandboxed always_allow session either.
+    await this.assertApprovalModeAllowed(approvalMode, true);
     if (session.approvalMode === approvalMode) {
       const permissionEpoch = this.getSessionPermissionEpoch(sessionId);
       if (!permissionEpoch) throw new Error("Permission Epoch not found");

@@ -13,6 +13,8 @@
 // limitations under the License.
 
 import { spawn, spawnSync } from "node:child_process";
+import { accessSync, constants } from "node:fs";
+import { join } from "node:path";
 import { rename } from "node:fs/promises";
 
 import type { OsAdaptation, RestrictToOwnerOptions, SecretProtector } from "./types.js";
@@ -27,6 +29,27 @@ import type { OsAdaptation, RestrictToOwnerOptions, SecretProtector } from "./ty
 
 let cachedSid: string | undefined;
 
+/**
+ * `whoami.exe` from the Windows system directory, not whatever PATH resolves.
+ *
+ * A POSIX coreutils `whoami` earlier on PATH (Git Bash, MSYS, some bundled
+ * shells) rejects the `/user` flag ("extra operand '/user'") and takes this
+ * whole module down with it — the exact same first-run failure shape as the
+ * GBK username incident below, but caused by PATH shadowing instead of
+ * encoding. Falls back to the bare name when the system binary is absent
+ * (stripped Windows), where PATH search is the only option anyway.
+ */
+function windowsWhoamiPath(): string {
+  const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
+  const candidate = join(systemRoot, "System32", "whoami.exe");
+  try {
+    accessSync(candidate, constants.X_OK);
+    return candidate;
+  } catch {
+    return "whoami";
+  }
+}
+
 /** The current user's SID ("S-1-..."), via `whoami /user`.
  *
  * Granting by account NAME breaks on non-ASCII (e.g. Chinese)
@@ -40,7 +63,7 @@ let cachedSid: string | undefined;
  * looks at it. */
 export function currentUserSid(): string {
   if (cachedSid) return cachedSid;
-  const result = spawnSync("whoami", ["/user", "/fo", "list"], { encoding: "utf8" });
+  const result = spawnSync(windowsWhoamiPath(), ["/user", "/fo", "list"], { encoding: "utf8" });
   if (result.error) throw result.error;
   if (result.status !== 0) {
     throw new Error(`whoami /user failed (${result.status}): ${result.stderr.trim()}`);

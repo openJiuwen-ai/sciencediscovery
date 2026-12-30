@@ -29,7 +29,7 @@ import { RunnerSkillPackages } from "./skill-packages.js";
 import { createOperationalLogger, shortErrorMessage } from "@sciencediscovery/operational-logging";
 // [windows-desktop] Owner-only (0600) semantics go through the platform facade (win32: icacls). See #477.
 import { restrictToOwner } from "./platform/index.js";
-import { RunnerReadiness, hostShellCapability } from "./readiness.js";
+import { RunnerReadiness, appContainerLiveProbe, hostShellCapability } from "./readiness.js";
 
 import type {
   ApiError,
@@ -82,6 +82,7 @@ import { assertUnixSocketPathFits, EgressGatewayRegistry } from "./egress-gatewa
 import { resolveEgressSocketDirectory } from "./egress-socket-root.js";
 import { SECCOMP_BASELINE_VERSION } from "./seccomp.js";
 import { CodedEnvironmentError, EnvironmentStore } from "./environment-store.js";
+import { externalRuntimeRoots } from "./external-environment.js";
 import { collectRunnerResources } from "./resources.js";
 import { currentCpuCapacity, formatCpuIdList, parseCpuIdList } from "./cpu-affinity.js";
 import { KernelManager } from "./kernel-manager.js";
@@ -381,18 +382,31 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
     throw new Error("SCIENCE_AGENT_MAX_CPU_CORES and SCIENCE_AGENT_CPU_CORE_IDS cannot both be set");
   }
   const requestedProvider = env.SCIENCE_AGENT_SANDBOX_PROVIDER?.trim() || "auto";
-  if (!["auto", "bubblewrap", "seatbelt", "none"].includes(requestedProvider)) {
-    throw new Error("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, or none");
+  if (!["auto", "bubblewrap", "seatbelt", "appcontainer", "none"].includes(requestedProvider)) {
+    throw new Error("SCIENCE_AGENT_SANDBOX_PROVIDER must be auto, bubblewrap, seatbelt, appcontainer, or none");
   }
-  // [windows-desktop] Windows resolves to the direct-execution
-  // provider; the WSL sandbox (Provider B) stays an optional plugin.
+  // `auto` resolves to the platform's own sandbox on every desktop platform,
+  // so a Windows install behaves like macOS and Linux: sandboxed by default
+  // (layer 4, #2887). AppContainer needs the launcher the installer carries
+  // (assemble-backend.mjs stages sdbox.exe under <backend>/native/sdbox, and
+  // start-stack.mjs points SCIENCE_AGENT_SDBOX_PATH at it). A host where it is
+  // missing or refuses to start is not locked out — startRunnerServer probes
+  // the provider first and falls back to direct execution (layer 3's readiness
+  // contract), reporting the failed attempt on /health.
+  // SCIENCE_AGENT_SANDBOX_PROVIDER=none still chooses direct execution explicitly.
   const sandboxProvider = requestedProvider === "auto"
-    ? (process.platform === "darwin" ? "seatbelt" : process.platform === "win32" ? "none" : "bubblewrap")
-    : requestedProvider as "bubblewrap" | "seatbelt" | "none";
+    ? (process.platform === "darwin" ? "seatbelt" : process.platform === "win32" ? "appcontainer" : "bubblewrap")
+    : requestedProvider as "bubblewrap" | "seatbelt" | "appcontainer" | "none";
   return {
     authToken: env.SCIENCE_AGENT_RUNNER_TOKEN?.trim() || "sciencediscovery-runner-local",
     bwrapPath: env.SCIENCE_AGENT_BWRAP_PATH?.trim() || "bwrap",
     sandboxProvider,
+    // [windows-desktop] Launcher pointer for the AppContainer route — either
+    // the explicit-`appcontainer` operator override or the layer-4 default
+    // (assemble-backend.mjs stages sdbox.exe under <backend>/native/sdbox and
+    // start-stack.mjs points SCIENCE_AGENT_SDBOX_PATH at it). A missing
+    // launcher degrades via the layer-3 readiness contract, not a lockout.
+    sdboxPath: env.SCIENCE_AGENT_SDBOX_PATH?.trim() || undefined,
     seatbeltPath: env.SCIENCE_AGENT_SEATBELT_PATH?.trim() || "/usr/bin/sandbox-exec",
     dataDir: resolve(cwd, env.SCIENCE_AGENT_DATA_DIR?.trim() || ".sciencediscovery-data"),
     // [windows-desktop] `;`-separated operator-authorized workspace roots
@@ -1377,6 +1391,18 @@ export async function sandboxNetworkCapability(
   sandbox: SandboxKind,
   gateways: Pick<EgressGatewayRegistry, "socketPath">,
 ): Promise<SandboxNetworkCapability> {
+  // AppContainer v1 always launches with zero network capabilities (`--no-network`),
+  // so the no-network boundary is enforced by the container itself and needs no
+  // host egress socket. domain-allowlist/open have no in-container broker yet.
+  if (sandbox === "appcontainer") {
+    return {
+      available: true,
+      modes: ["none"],
+      enforced: true,
+      enforcement: "appcontainer",
+      unavailableReason: "The AppContainer sandbox enforces only No network; domain-allowlist and open need an in-container egress broker that is not available yet",
+    };
+  }
   try {
     // Every egress-enabled execution needs this exact socket layout. Check it
     // before the interpreter probe so /health never advertises a mode whose
@@ -1433,6 +1459,7 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
     provisionerPath: config.provisionerPath,
     root: resolve(config.dataDir, "scientific-envs"),
     runnerVersion: RUNNER_VERSION,
+    ...(config.sdboxPath ? { sdboxPath: config.sdboxPath } : {}),
     sandboxProvider: config.sandboxProvider,
     ...(config.seatbeltPath ? { seatbeltPath: config.seatbeltPath } : {}),
   });
@@ -1447,6 +1474,31 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
     // ready and then failing after dispatch (#1696).
     sandbox === "none"
       ? process.platform === "win32" ? () => environmentStore.shellCapability() : hostShellCapability
+      : undefined,
+    // W17 (D3 F-C): with the environment store ready, an AppContainer probe
+    // also does a real in-container trial run of the interpreter a Shell
+    // execution would launch. `sdbox --probe` alone once reported
+    // `sandboxUsable=true` on a machine where every run_shell died (user
+    // test report defect C). The startup probe above cannot do this — the
+    // store is not initialized yet there — so it stays launcher-only and
+    // only decides the startup fallback.
+    sandbox === "appcontainer" && config.scientificEnvsEnabled === true
+      ? async (sdboxExecutable: string) => {
+          const runtime = environmentStore.resolveRuntime(undefined, "python");
+          // Read grants mirror a real execution (review F32): the prefix
+          // (venv root with pyvenv.cfg / conda env root) plus the external
+          // runtime roots (linked trees, base interpreter) — exactly the
+          // environmentPaths a launch builds. Granting only
+          // dirname(interpreterPath) broke venv probes: the container saw a
+          // bare base interpreter without the venv prefix (L15).
+          const runtimeRoots = [
+            runtime.prefixPath,
+            ...(runtime.revision.provisioner === "external"
+              ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
+              : []),
+          ];
+          return await appContainerLiveProbe(sdboxExecutable, runtime.interpreterPath, runtimeRoots);
+        }
       : undefined,
   );
   const capability = await readiness.get();

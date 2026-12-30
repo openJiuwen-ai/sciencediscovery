@@ -348,6 +348,24 @@ class OpenEvolveEngine:
                     **common,
                 )
         except RuntimeError as error:
+            # A stop that lands while the seed evaluation is measuring the
+            # starting program comes through the same refusal as a broken root:
+            # the cancelled evaluation reports the stop sentence as its error.
+            # The search never started because it was stopped, not because the
+            # starting program failed (same rule as the PUCT engine).
+            if should_stop():
+                reason = stop_reason_of(should_stop)
+                reporter.emit(events.log(
+                    "info",
+                    "the search was stopped before the starting program could be measured"
+                    + (f": {reason}" if reason else ""),
+                ))
+                reporter.emit(events.search_finished(
+                    "stopped", None, 0, stop_reason=reason,
+                    expansions_planned=spec.expansions,
+                ))
+                log.info("run %s stopped before the seed was measured", spec.search_id)
+                return
             raise _Refusal(str(error)) from error
 
         reporter.note_outcome(outcome, spec.expansions)

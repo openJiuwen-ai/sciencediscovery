@@ -23,7 +23,10 @@ import type { ScientificArtifact, SessionArtifactOutput, SessionRun } from "@sci
 import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test, type Product } from "./system-fixture.js";
 
-test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" } });
+// [windows-desktop, issue #1690] The sessions here run with `always_allow`,
+// which the API now refuses unless a sandboxed provider backs it (F16); the
+// real bubblewrap Runner is therefore started for this spec too.
+test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm", ROUND2_REAL_RUNNER: "1" } });
 test.beforeAll(verifySwarmRuntime);
 
 const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@swarm:required"];
