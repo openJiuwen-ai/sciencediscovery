@@ -5,7 +5,7 @@
 // token invisible to the user (401 → token-entry fallback page), and close
 // hides to tray (real quit via tray menu — the full running-task
 // confirmation drain is out of scope for this feature).
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, safeStorage, session, shell as electronShell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, powerMonitor, safeStorage, screen, session, shell as electronShell, Tray } from "electron";
 import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -32,7 +32,7 @@ import { COLD_BACKEND_TIMEOUT_MS, killStackTree, spawnStack, startupBudgetMs, st
 import { shouldRetryUiLoad, UI_LOAD_RETRY_LIMIT, uiLoadRetryDelayMs, waitForUiOrigin } from "./ui-retry.ts";
 import { installShellNavigation, openExternalUrl } from "./navigation-guard.ts";
 import { parseHttpUrl } from "./navigation-policy.ts";
-import { loadWindowState, saveWindowState } from "./window-state.ts";
+import { loadWindowState, saveWindowState, visibleWindowBounds, type WindowBounds } from "./window-state.ts";
 import { loadExportState, saveExportState } from "./export-state.ts";
 import { ExportSinks, requireExportBytes } from "./export-sink.ts";
 import { ExportDestinations } from "./export-tokens.ts";
@@ -1855,8 +1855,35 @@ function registerWizardIpc(proxyEnv: NodeJS.ProcessEnv | null): void {
 
 // --- window / menu / tray --------------------------------------------------------
 
+/** Saved bounds made reachable on the displays attached right now (#3058). */
+function placeBoundsOnAttachedDisplays(bounds: WindowBounds): WindowBounds {
+  return visibleWindowBounds(
+    bounds,
+    screen.getAllDisplays().map((display) => ({ workArea: display.workArea })),
+    screen.getPrimaryDisplay().workArea,
+  );
+}
+
+/** Pull an existing main window back when it no longer sits on any display. */
+function keepMainWindowOnScreen(): void {
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.isMaximized() || mainWindow.isFullScreen()) return;
+  const bounds = mainWindow.getBounds();
+  const placed = placeBoundsOnAttachedDisplays(bounds);
+  if (placed.x !== undefined && placed.y !== undefined && (placed.x !== bounds.x || placed.y !== bounds.y)) {
+    mainWindow.setPosition(placed.x, placed.y);
+  }
+}
+
 function createWindow(): void {
-  const state = loadWindowState(app.getPath("userData"));
+  const restored = loadWindowState(app.getPath("userData"));
+  // A window last closed on a monitor that has since been disconnected would
+  // be created off-screen and unreachable (#3058): clamp x/y back onto the
+  // primary display's work area and persist the corrected position.
+  const state = placeBoundsOnAttachedDisplays(restored);
+  if (state.x !== restored.x || state.y !== restored.y) {
+    log(`window-state: restored position (${restored.x ?? "auto"},${restored.y ?? "auto"}) is off-screen; placing at (${state.x},${state.y})`);
+    saveWindowState(app.getPath("userData"), state);
+  }
   mainWindow = new BrowserWindow({
     width: state.width,
     height: state.height,
@@ -2028,6 +2055,7 @@ function buildTray(): void {
 /** Show (or recreate) the main window with the current content. */
 function openMainWindow(): void {
   if (BrowserWindow.getAllWindows().length > 0) {
+    keepMainWindowOnScreen();
     mainWindow?.show();
     mainWindow?.focus();
     return;
@@ -2724,6 +2752,10 @@ void app.whenReady().then(async () => {
   };
   powerMonitor.on("resume", broadcastSessionWake);
   powerMonitor.on("unlock-screen", broadcastSessionWake);
+  // A removed display can leave the window on coordinates no monitor covers;
+  // pull it back as soon as the display layout changes (#3058).
+  screen.on("display-removed", keepMainWindowOnScreen);
+  screen.on("display-metrics-changed", keepMainWindowOnScreen);
   // Be explicit that renderer traffic follows the OS system proxy
   // (Chromium default, stated here so no one "fixes" it to direct; the
   // system source differs per platform — registry on win32, scutil on
