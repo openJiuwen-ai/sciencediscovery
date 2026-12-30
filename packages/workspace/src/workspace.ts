@@ -14,7 +14,7 @@
 
 import { lstat, mkdir, open, readdir, readFile, realpath, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { githubFailure, githubGuidance, planGithubShell, type GithubShell } from "./github-shell.js";
+import { GithubSettingsUnavailableError, githubFailure, githubGuidance, planGithubShell, type GithubShell } from "./github-shell.js";
 import { ArtifactPublicationError, type ArtifactPublicationFailure } from "./publication-error.js";
 import { RunnerUnavailableError, runnerBlockedModelText } from "./runner-readiness.js";
 import { dirname, extname, isAbsolute, relative, resolve, sep } from "node:path";
@@ -661,7 +661,7 @@ export interface WorkspaceToolOptions {
     }, signal?: AbortSignal): Promise<unknown>;
   };
   shellExecutions?: {
-    start(code: string, input: { skipGithubReadToken?: boolean; background?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
+    start(code: string, input: { githubCredentials?: "settings"; background?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] } & import("@sciencediscovery/schema").ShellRecoveryOptions, signal?: AbortSignal, toolCallId?: string, runnerId?: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     wait(id: string, waitMs: number, signal?: AbortSignal): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
     list(): import("@sciencediscovery/schema").AgentShellExecution[];
     get(id: string): Promise<import("@sciencediscovery/schema").AgentShellExecution>;
@@ -709,7 +709,7 @@ export interface WorkspaceToolOptions {
     signal?: AbortSignal,
     toolCallId?: string,
     machine?: string,
-    environment?: { skipGithubReadToken?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] },
+    environment?: { githubCredentials?: "settings"; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] },
   ) => Promise<ShellExecutionResult>;
   executeScientific?: (
     language: ScientificLanguage,
@@ -2426,7 +2426,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     const shellParameters = Type.Object({
       ...(options.githubShell ? {
         github_credentials: Type.Optional(Type.Literal("settings", {
-          description: "For a local gh read, explicitly choose the Settings read token over an available host login.",
+          description: "Require the Settings token for a local GitHub read. Missing or unreadable credentials block dispatch.",
         })),
       } : {}),
       recovery_metadata_path: Type.Optional(Type.String({ minLength: 1, maxLength: 1000, description: options.compactFixedPrompt ? "Optional adapter recovery metadata path." : "Workspace-relative adapter JSON written by this execution for optional recovery evidence after failure." })),
@@ -2581,14 +2581,19 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         const ptcSources = Array.isArray((params as { ptc_sources?: unknown }).ptc_sources)
           ? (params as { ptc_sources?: string[] }).ptc_sources
           : undefined;
-        const github = options.githubShell && params.command && (!params.runner_id || params.runner_id.trim() === "local")
+        const local = !params.runner_id || params.runner_id.trim() === "local";
+        if (params.github_credentials !== undefined && (!local || params.github_credentials !== "settings" || !options.githubShell)) {
+          return invalidToolArguments("github_credentials only supports settings on the local Runner. No command ran.",
+            { constraint: "local Settings credentials", field: "github_credentials" });
+        }
+        const github = options.githubShell && params.command && local
           && !ptcSources?.length && !params.recovery_context && !params.recovery_metadata_path && !params.directory_authorization_id
           ? await planGithubShell(options.githubShell, githubTools, code, params.network_authorization_id !== undefined,
             params.github_credentials === "settings", signal) : undefined;
-        if (github && "blocked" in github) {
+        if (github) {
           return { isError: true, content: [{ type: "text", text: JSON.stringify(github.blocked) }], details: github.blocked };
         }
-        const credentials = github?.skipGithubReadToken ? { skipGithubReadToken: true } : {};
+        const credentials: { githubCredentials?: "settings" } = params.github_credentials ? { githubCredentials: params.github_credentials } : {};
         if (options.shellExecutions) {
           let execution = await options.shellExecutions.start(code, {
             ...credentials,
@@ -2658,6 +2663,10 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     runShell.execute = async (...args) => {
       try { return await execute(...args); }
       catch (error) {
+        if (error instanceof GithubSettingsUnavailableError) {
+          const details = { code: "GITHUB_SETTINGS_UNAVAILABLE", dispatched: false, instruction: error.message };
+          return { isError: true, content: [{ type: "text", text: JSON.stringify(details) }], details };
+        }
         const recovery = sandboxNetworkArgumentRecovery(error);
         if (recovery) return recovery;
         if (!(error instanceof RunnerUnavailableError)) throw error;

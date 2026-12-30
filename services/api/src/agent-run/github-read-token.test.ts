@@ -18,7 +18,7 @@ const { test } = createTest(import.meta.url, {
 });
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
@@ -37,6 +37,7 @@ async function githubTokenBindings(t: TestContext, options: {
   token?: () => Promise<string | undefined>;
   remote?: boolean;
   hostHome?: boolean;
+  fallback?: boolean;
   hostNetwork?: boolean;
   domains?: string[];
   configured?: boolean;
@@ -49,7 +50,7 @@ async function githubTokenBindings(t: TestContext, options: {
   const contexts: Array<Record<string, unknown>> = [];
   const runnerClient = {
     executionCapability: async () => ({ ready: true, reason: "ready", platform: "macos",
-      hostNetwork: options.hostNetwork, sandbox: options.hostHome ? "none" : "seatbelt", shellHome: options.hostHome ? "host" : "isolated" }),
+      hostNetwork: options.hostNetwork, sandbox: options.hostHome || options.fallback ? "none" : "seatbelt", shellHome: options.hostHome ? "host" : "isolated" }),
   } as unknown as RunnerClient;
   const store = {
     dataDir: root,
@@ -108,7 +109,7 @@ async function githubTokenBindings(t: TestContext, options: {
     assert.ok(tool);
     return tool;
   };
-  return { bindings, shellDispatches, pythonDispatches, contexts, shell, approvals: () => approvals };
+  return { root, bindings, shellDispatches, pythonDispatches, contexts, shell, approvals: () => approvals };
 }
 
 test("the local Runner shell request carries the stored GitHub read token", async (t) => {
@@ -240,4 +241,78 @@ test("a managed gh read uses a one-use network ticket and cannot replay it", asy
   const replay = await tool.execute("replay", approved);
   assert.equal(replay.isError, true);
   assert.equal(f.shellDispatches.length, 1);
+});
+
+test("host HOME keeps a single account across auth checks, writes, pipelines and scripts", async t => {
+  let reads = 0;
+  const f = await githubTokenBindings(t, { hostHome: true, domains: ["api.github.com"],
+    token: async () => { reads++; return TOKEN; } });
+  await writeFile(resolve(f.root, "list.sh"), "#!/bin/bash\ngh pr list\n");
+  const inputs = [
+    { command: "gh auth status" },
+    { command: "gh pr list" },
+    { command: "gh pr list | head" },
+    { command: 'gh pr comment 1 -b "see https://example.com"' },
+    { command: "gh api repos/a/b/issues/1/comments -f body=hello" },
+    { command: "cd repo && gh pr list" },
+    { scriptPath: "list.sh" },
+  ];
+  for (const managed of [false, true]) {
+    const shell = f.shell([], managed);
+    for (const input of inputs) {
+      await shell.execute(randomUUID(), { ...input, background: managed });
+    }
+  }
+  assert.equal(f.shellDispatches.length, inputs.length * 2);
+  assert.equal(reads, 0);
+  assert.ok(f.shellDispatches.every(row => !Object.hasOwn(row, "githubReadToken")));
+  const tool = f.shell([], true);
+  await tool.execute("override", { command: "gh pr list | head", github_credentials: "settings", background: true });
+  assert.equal(f.shellDispatches.at(-1)?.githubReadToken, TOKEN);
+  assert.equal(reads, 1);
+  assert.ok(!JSON.stringify(f.contexts).includes(TOKEN));
+});
+
+test("isolated shells including automatic fallback use Settings consistently", async t => {
+  for (const fallback of [false, true]) {
+    const f = await githubTokenBindings(t, { fallback, domains: ["api.github.com"], token: async () => TOKEN });
+    const tool = f.shell();
+    for (const command of ["gh auth status", "gh pr list", "gh pr list | head"]) {
+      await tool.execute(randomUUID(), { command });
+    }
+    assert.deepEqual(f.shellDispatches.map(row => row.githubReadToken), [TOKEN, TOKEN, TOKEN]);
+  }
+});
+
+test("an explicit Settings request fails before dispatch and preserves a one-use network ticket", async t => {
+  let available = false;
+  const f = await githubTokenBindings(t, { hostHome: true, token: async () => available ? TOKEN : undefined });
+  const grant = await f.bindings.sandboxNetwork?.request({ hosts: ["api.github.com"], purpose: "List PRs" });
+  assert.ok(grant?.state === "allowed" && grant.authorizationId);
+  const tool = f.shell([], true);
+  const input = { command: "gh pr list", github_credentials: "settings" as const,
+    network_authorization_id: grant.authorizationId, background: true };
+  const failure = await tool.execute("missing", input);
+  assert.equal(failure.isError, true);
+  assert.match(JSON.stringify(failure.details), /GITHUB_SETTINGS_UNAVAILABLE.*"dispatched":false/);
+  assert.equal(f.contexts.length, 0);
+  assert.equal(f.shellDispatches.length, 0);
+  available = true;
+  await tool.execute("retry", input);
+  assert.equal(f.shellDispatches.length, 1);
+  assert.equal(f.shellDispatches[0]?.githubReadToken, TOKEN);
+});
+
+test("explicit Settings never falls through on a reader error or a remote target", async t => {
+  const f = await githubTokenBindings(t, { remote: true, hostHome: true, hostNetwork: true,
+    token: async () => { throw new Error(TOKEN); } });
+  const shell = f.shell();
+  const input = { command: "gh auth status", github_credentials: "settings" as const };
+  const failed = await shell.execute("failed", input);
+  assert.match(JSON.stringify(failed.details), /GITHUB_SETTINGS_UNAVAILABLE/);
+  assert.ok(!JSON.stringify(failed).includes(TOKEN));
+  const remote = await shell.execute("remote", { ...input, runner_id: "runner-1" });
+  assert.equal(remote.isError, true);
+  assert.match(JSON.stringify(remote.details), /github_credentials/);
+  assert.equal(f.shellDispatches.length, 0);
 });
