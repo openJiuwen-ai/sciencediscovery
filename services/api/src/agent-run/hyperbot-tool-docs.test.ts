@@ -339,3 +339,21 @@ test("live catalog keeps only core and prompt-named tools eager, and Hyperbot om
   assert.doesNotMatch(host.prompt, /use `tool_search` to fetch `mcp__pubmed__search`/);
   assert.doesNotMatch(host.prompt, /prefer that MCP tool/);
 });
+
+test("Hyperbot run_shell advertises local GitHub credential and network state", async t => {
+  const root = await mkdtemp(join(tmpdir(), "github-tools-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const prepared = await prepareHyperbotTools({
+    ...fullOptions(root), githubShell: {
+      status: () => ({ tokenConfigured: true, apiAllowed: false }),
+      capability: unused, operation: refuse,
+    },
+  }, new AbortController().signal, () => {});
+  try {
+    const shell = prepared.catalog.find(tool => tool.name === "run_shell");
+    assert.match(shell?.description ?? "", /Settings read token configured, API network restricted/);
+    assert.match(JSON.stringify(shell?.parameters), /github_credentials/);
+  } finally {
+    await prepared.dispose();
+  }
+});

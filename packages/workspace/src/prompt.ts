@@ -617,6 +617,7 @@ export interface WorkspaceAgentOptions {
   pluginSettings?: import("@sciencediscovery/schema").RuntimeSettingsOverrides["plugins"];
   workspaceTransfers?: WorkspaceToolOptions["workspaceTransfers"];
   shellExecutions?: WorkspaceToolOptions["shellExecutions"];
+  githubShell?: WorkspaceToolOptions["githubShell"];
   sandboxKindFor?: WorkspaceToolOptions["sandboxKindFor"];
   timers?: WorkspaceToolOptions["timers"];
   schedules?: WorkspaceToolOptions["schedules"];

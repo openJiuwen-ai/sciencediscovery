@@ -22,7 +22,7 @@ import type { TestContext } from "node:test";
 
 import type { PermissionEpoch, ShellExecutionRequest } from "@sciencediscovery/schema";
 
-import { buildDirectLaunch, buildSandboxLaunch, launchEnvironment } from "./executor.js";
+import { buildDirectLaunch, buildSandboxLaunch, githubCredentialSource, launchEnvironment } from "./executor.js";
 import { sedimentableVariables } from "./session-env-profile.js";
 
 const READ_TOKEN = "github_pat_11AAAAAA0exampleReadOnlyToken0123456789";
@@ -161,4 +161,12 @@ test("executeDirectShell never injects the GitHub read token", async (context: T
   assert.match(result.stdout, /^GH=unset$/m);
   assert.equal(result.environmentVariables.GH_TOKEN, undefined);
   assert.ok(!JSON.stringify(result).includes(READ_TOKEN), "the token must never appear in the direct result");
+});
+
+test("gh result metadata names the offered credential source without the token", () => {
+  const code = "gh pr list";
+  assert.deepEqual(githubCredentialSource({ code }, false), { githubCredentialSource: "isolated" });
+  assert.deepEqual(githubCredentialSource({ code }, true), { githubCredentialSource: "host" });
+  assert.deepEqual(githubCredentialSource({ code, githubReadToken: READ_TOKEN }, true), { githubCredentialSource: "settings" });
+  assert.deepEqual(githubCredentialSource({ code: "echo gh" }, false), {});
 });

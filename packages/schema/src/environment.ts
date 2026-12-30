@@ -482,6 +482,8 @@ export interface ShellExecutionDiagnostic {
 }
 
 export interface ShellExecutionResult extends Omit<ScientificExecutionResult, "environmentRevisionId" | "language"> {
+  /** Credential source offered to gh, not a claim that login or repository access succeeded. */
+  githubCredentialSource?: "host" | "settings" | "isolated";
   /** Rooted publication receipt; separate from the content tree. */
   workspaceVersion?: ScientificExecutionResult["workspaceSnapshot"];
   /** Actionable interpretation of a Shell failure; stderr remains the source evidence. */
@@ -761,6 +763,8 @@ export interface SandboxNetworkCapability {
 
 /** Reported by the Runner process, never inferred from its installation shell. */
 export interface RunnerExecutionCapability {
+  /** Effective HOME of ordinary ephemeral POSIX shells. Absent on older Runners. */
+  shellHome?: "host" | "isolated";
   instanceId: string;
   checkedAt: string;
   sandbox: SandboxKind;

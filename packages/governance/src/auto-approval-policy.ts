@@ -288,23 +288,8 @@ function decideShell(command: string, input: AutoApprovalInput): AutoApprovalDec
  * decide whether the request writes.
  */
 function decideGithubCli(argv: string[]): AutoApprovalDecision {
-  let index = 1;
-  // Leading global flags only select the target; any other global flag asks.
-  while (index < argv.length) {
-    const arg = argv[index]!;
-    if (arg === "-R" || arg === "--repo" || arg === "--hostname") {
-      if (index + 1 >= argv.length) return githubAsk();
-      index += 2;
-      continue;
-    }
-    if (arg.startsWith("--repo=") || arg.startsWith("--hostname=")) {
-      index += 1;
-      continue;
-    }
-    if (arg.startsWith("-")) return githubAsk();
-    break;
-  }
-  if (index >= argv.length) return githubAsk();
+  const index = githubCommandIndex(argv);
+  if (index < 0) return githubAsk();
   const command = argv[index]!;
   let rest = argv.slice(index + 1);
   if (command === "api") return decideGithubApi(rest);
@@ -316,6 +301,63 @@ function decideGithubCli(argv: string[]): AutoApprovalDecision {
   if (!Object.hasOwn(GH_READ_ONLY_COMMANDS, table)) return githubAsk();
   rest = [...rest.slice(0, subIndex), ...rest.slice(subIndex + 1)];
   return githubArguments(table, rest);
+}
+
+function githubCommandIndex(argv: string[]): number {
+  let index = 1;
+  // Leading global flags only select the target; any other global flag asks.
+  while (index < argv.length) {
+    const arg = argv[index]!;
+    if (arg === "-R" || arg === "--repo" || arg === "--hostname") {
+      if (index + 1 >= argv.length) return -1;
+      index += 2;
+      continue;
+    }
+    if (arg.startsWith("--repo=") || arg.startsWith("--hostname=")) {
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) return -1;
+    break;
+  }
+  if (index >= argv.length) return -1;
+  return index;
+}
+
+const GITHUB_WRITES = new Set([
+  "pr create", "pr comment", "pr edit", "pr close", "pr reopen", "pr merge", "pr review", "pr ready",
+  "issue create", "issue comment", "issue edit", "issue close", "issue reopen", "issue delete",
+  "release create", "release edit", "release delete", "release upload", "workflow run", "run cancel", "run rerun",
+]);
+
+/** Routing only. Unknown flags and scripts keep normal Shell handling and never gain approval. */
+export function githubCliOperation(command: string): "local" | "read" | "write" | undefined {
+  if (!/^\s*gh\s/u.test(command)) return undefined;
+  const argv = tokenizeShell(command.trim());
+  if (!argv || argv[0] !== "gh") return undefined;
+  if (argv.length === 2 && ["--version", "version", "help", "--help", "-h"].includes(argv[1] ?? "")) return "local";
+  if (argv.some(arg => arg === "--help" || arg === "-h"
+    || /^--hostname(?:=|$)/u.test(arg))) return undefined;
+  const index = githubCommandIndex(argv);
+  if (index < 0 || argv[index] === "auth") return undefined;
+  // Custom hosts and user-supplied credentials do not use the github.com Settings contract.
+  for (const [i, arg] of argv.entries()) {
+    const repo = arg === "-R" || arg === "--repo" ? argv[i + 1] : arg.startsWith("--repo=") ? arg.slice(7) : undefined;
+    if (repo && repo.split("/").length > 2) return undefined;
+  }
+  if (argv.some(arg => arg.includes("://") && !arg.startsWith("https://github.com/"))) return undefined;
+  if (decideGithubCli(argv).outcome === "allow") return "read";
+  if (GITHUB_WRITES.has(argv[index] + " " + argv[index + 1])) return "write";
+  if (argv[index] === "api") {
+    const args = argv.slice(index + 1);
+    if (args.some(arg => /^(?:-H|--header|graphql)/iu.test(arg))) return undefined;
+    const methods = args.flatMap((arg, i) => {
+      if (arg === "-X" || arg === "--method") return [args[i + 1]];
+      return arg.startsWith("-X") || arg.startsWith("--method=") ? [arg.replace(/^(?:-X|--method=)/u, "")] : [];
+    });
+    if (methods.length === 1 && /^(?:POST|PUT|PATCH|DELETE)$/iu.test(methods[0] ?? "")) return "write";
+  }
+  return undefined;
 }
 
 function githubAsk(): AutoApprovalDecision {

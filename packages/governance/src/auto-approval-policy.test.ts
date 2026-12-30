@@ -6,6 +6,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 import {
   AUTO_APPROVAL_GRANT_CANNOT_ANSWER,
   decideAutoApproval,
+  githubCliOperation,
   tokenizeShell,
   type AutoApprovalInput,
   type AutoApprovalPlatform,
@@ -397,5 +398,21 @@ test("gh commands that write or carry unsafe options ask", () => {
     "gh auth status --show-token=false", "gh auth status -at", "gh auth status -at=false", "gh api repos/x --method GET --input -",
   ]) {
     assertAsks(shell(command), "not-proven-read-only");
+  }
+});
+
+test("gh routing reuses proven reads without inferring writes from approval failures", () => {
+  for (const command of ["gh -R org/repo pr view 9 --json title", "gh issue list", "gh api repos/org/repo"]) {
+    assert.equal(githubCliOperation(command), "read", command);
+  }
+  for (const command of ["gh --repo=org/repo pr comment 9 -b 'looks good'", "gh issue create --title title",
+    "gh api -X PATCH repos/org/repo/issues/1", "gh api --method=POST repos/org/repo/issues", "gh api -XDELETE repos/org/repo"]) {
+    assert.equal(githubCliOperation(command), "write", command);
+  }
+  assert.equal(githubCliOperation("gh --version"), "local");
+  for (const command of ["gh auth status", "gh pr view --help", "gh pr list --unknown",
+    "gh pr list | cat", "gh api graphql -f query=foo", "gh api --hostname enterprise.test user",
+    "gh -R enterprise.test/org/repo pr view 1", "gh api -H 'Authorization: other' user", "echo gh pr view"]) {
+    assert.equal(githubCliOperation(command), undefined, command);
   }
 });

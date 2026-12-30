@@ -328,6 +328,15 @@ test("none-provider run_shell reports an unset Bash variable with its name", asy
   assert.match(result.stderr, /MISSING_VAR: unbound variable/u);
 });
 
+test("an explicitly enabled host HOME is available to the ordinary shell", async context => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const result = await executeShell({ ...noneConfig(dataDir), hostHome: true }, {
+    agentId: "main", code: 'printf "%s" "$HOME"', executionId: "github-host-home", permissionEpoch: epoch(), workspaceRoot,
+  }, undefined, undefined, gatewaysFor(context, dataDir));
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.stdout, userInfo().homedir);
+});
+
 test("none-provider readiness reports the host shell it will actually run", async () => {
   const capability = await new RunnerReadiness("none", "unused", hostShellCapability).get();
   assert.equal(capability.ready, true);
@@ -361,6 +370,7 @@ test("a none-provider Runner advertises the host Shell it will run", async (cont
     headers: { authorization: "Bearer test-token" },
   }).then(response => response.json()) as RunnerExecutionCapability;
   assert.equal(capability.sandbox, "none");
+  assert.equal(capability.shellHome, "isolated");
   // Before this probe the none provider reported no Shell field at all on
   // POSIX, so `check_runner` could not tell whether Shell routes worked.
   assert.equal(capability.shell?.name, "bash");

@@ -1431,6 +1431,7 @@ export function buildTools(options: NativeAgentOptions, deferTool?: (name: strin
     ...(options.remoteRunners ? { remoteRunners: options.remoteRunners } : {}),
     ...(options.workspaceTransfers ? { workspaceTransfers: options.workspaceTransfers } : {}),
     ...(options.shellExecutions ? { shellExecutions: options.shellExecutions } : {}),
+    ...(options.githubShell ? { githubShell: options.githubShell } : {}),
     ...(options.sandboxKindFor ? { sandboxKindFor: options.sandboxKindFor } : {}),
     ...(options.timers ? { timers: options.timers } : {}),
     ...(options.schedules ? { schedules: options.schedules } : {}),
