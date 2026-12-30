@@ -2042,7 +2042,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
         runIds: ["run-imported"],
       }), "utf8");
 
-      let launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info, skipModelSetup: true });
+      let launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info });
       client = launched.client;
       let win = launched.win;
       const apiIndex = await trajectoryIndex(client, sid);
