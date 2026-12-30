@@ -563,6 +563,52 @@ const isExpiredCredentialError = (error: unknown, classification: string) =>
   && error.statusCode === 401
   && isInvalidTokenMessage(error.message);
 const finishReason = (turn: ModelTurn) => turn.truncated ? "length" : turn.toolCalls.length ? "tool_calls" : "stop";
+
+/** Read reasoning text from the normalized protocol shapes the model client returns. */
+function reasoningValueText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(reasoningValueText).join("");
+  if (!value || typeof value !== "object") return "";
+  const record = value as Record<string, unknown>;
+  for (const key of ["text", "content", "reasoning", "reasoning_content", "thinking", "summary"]) {
+    const text = reasoningValueText(record[key]);
+    if (text) return text;
+  }
+  return "";
+}
+
+/** Reasoning the provider returned only in its completed turn, without streaming deltas. */
+function completedTurnThinking(turn: ModelTurn): string {
+  const message = turn.assistantMessage as Record<string, unknown>;
+  const direct = [message.reasoning_content, message.reasoning, message.reasoning_details]
+    .map(reasoningValueText).find(Boolean);
+  if (direct) return direct;
+  const anthropic = Array.isArray(message.anthropic_content) ? message.anthropic_content : [];
+  const thinkingBlocks = anthropic.flatMap((block) => {
+    if (!block || typeof block !== "object" || (block as { type?: unknown }).type !== "thinking") return [];
+    const thinking = (block as { thinking?: unknown }).thinking;
+    return typeof thinking === "string" ? [thinking] : [];
+  }).join("");
+  if (thinkingBlocks) return thinkingBlocks;
+  const items = Array.isArray(message.response_items) ? message.response_items : [];
+  return items.flatMap((item) => {
+    if (!item || typeof item !== "object" || (item as { type?: unknown }).type !== "reasoning") return [];
+    const reasoning = reasoningValueText((item as { summary?: unknown }).summary
+      ?? (item as { content?: unknown }).content);
+    return reasoning ? [reasoning] : [];
+  }).join("");
+}
+
+/** Keep the complete reasoning text, extending a streamed prefix with the completed turn when needed. */
+function completionThinking(streamed: string, turn: ModelTurn): string {
+  const completed = completedTurnThinking(turn);
+  if (!completed) return streamed;
+  if (!streamed) return completed;
+  if (completed.startsWith(streamed)) return completed;
+  if (streamed.startsWith(completed)) return streamed;
+  // The two shapes differ only in representation; the streamed text was already shown.
+  return streamed;
+}
 /** Which recovery attempt a request is, from the feedback Swarm's recovery boundary appended last. */
 const recoveryAttemptOf = (body: ChatRequest) => {
   const latest = body.messages?.at(-1);
@@ -1172,7 +1218,7 @@ export function prepareModelGateway(
               callbacks.onThinkingDelta?.(delta);
             },
           }));
-          completedThinking = thinking;
+          completedThinking = completionThinking(thinking, turn);
           return turn;
         } catch (error) {
           // A model stream can fail after sending hidden reasoning or partial

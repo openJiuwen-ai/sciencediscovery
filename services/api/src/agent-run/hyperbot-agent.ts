@@ -820,6 +820,8 @@ class HyperbotAgent implements NativeAgentHandle {
     let taskModelTurns = 0;
     let streamedResponseId: string | undefined;
     let streamedText = "";
+    let streamedThinking = "";
+    let streamedThinkingResponseId: string | undefined;
     let releaseOwnership: Awaited<ReturnType<typeof trackHyperbotRun>> | undefined;
     let terminal = false;
     let toolFailure: unknown;
@@ -873,7 +875,10 @@ class HyperbotAgent implements NativeAgentHandle {
               } });
             },
             onThinkingDelta: (delta) => {
-              if (this.response) this.emit({ type: "message_update", assistantMessageEvent: {
+              if (!this.response) return;
+              streamedThinkingResponseId = this.response.id;
+              streamedThinking += delta;
+              this.emit({ type: "message_update", assistantMessageEvent: {
                 type: "thinking_delta", responseId: this.response.id, delta,
               } });
             },
@@ -928,6 +933,8 @@ class HyperbotAgent implements NativeAgentHandle {
                   this.beginResponse(request.call.responseId);
                   streamedResponseId = request.call.responseId;
                   streamedText = "";
+                  streamedThinking = "";
+                  streamedThinkingResponseId = request.call.responseId;
                 }
               }
             },
@@ -944,8 +951,14 @@ class HyperbotAgent implements NativeAgentHandle {
                 const output = turn.usage ? `, output_tokens=${turn.usage.outputTokens}` : "";
                 modelGatewayFailure = `The model reached its output limit before completing the response (finish_reason=length${output}).`;
               }
-              if (thinking && call) this.emit({ type: "message_update",
-                assistantMessageEvent: { type: "thinking_delta", responseId: call.responseId, delta: thinking } });
+              if (thinking && call) {
+                const alreadyStreamed = streamedThinkingResponseId === call.responseId ? streamedThinking : "";
+                const missing = thinking.startsWith(alreadyStreamed)
+                  ? thinking.slice(alreadyStreamed.length)
+                  : alreadyStreamed ? "" : thinking;
+                if (missing) this.emit({ type: "message_update",
+                  assistantMessageEvent: { type: "thinking_delta", responseId: call.responseId, delta: missing } });
+              }
               const boundary = currentTurnBoundary(history, priorHistory, text, submittedInput);
               if (!turn.truncated && !turn.toolCalls.length && boundary >= 0) {
                 this.lastModelMessages = [
