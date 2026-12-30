@@ -19,15 +19,19 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createServer, type Server } from "node:http";
+import { randomUUID } from "node:crypto";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { _electron as electron, errors, expect, type ElectronApplication, type Page, type TestInfo } from "@playwright/test";
 
 import type { ModelProfile } from "../../packages/schema/src/index.ts";
 import { healthUrlForPorts, portsForEpoch, uiUrlForPorts, type StackPorts } from "../src/ports.ts";
 import { portAvailability, portOccupant } from "../../scripts/lib/stack-platform.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
 
 export function createPackagedTestDirectory(prefix: string): string {
   const configuredRoot = process.platform === "win32" ? process.env.SD_E2E_TEMP_ROOT?.trim() : undefined;
@@ -51,6 +55,131 @@ function installedBackend(executablePath: string): "hyperbot" | "jiuwenswarm" {
   if (!existsSync(manifestPath)) return "jiuwenswarm";
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as { agentBackend?: string };
   return manifest.agentBackend === "hyperbot" ? "hyperbot" : "jiuwenswarm";
+}
+
+/**
+ * Packaged Electron's renderer does not receive status/headers from
+ * Playwright's route.fulfill (the page sees status 0 / Request failed). Route
+ * controlled fulfill replies through a per-page loopback HTTP responder so the
+ * real renderer fetch path keeps its status, headers and body.
+ */
+function installPackagedRouteResponder(page: Page): void {
+  const pending = new Map<string, { status: number; headers: Record<string, string>; body: Buffer }>();
+  const server = createServer((request, response) => {
+    const key = (request.url ?? "").replace(/^\/+/, "").split("?")[0] ?? "";
+    const reply = pending.get(key);
+    if (reply === undefined) {
+      response.writeHead(404, { "content-type": "application/json" });
+      response.end("{}");
+      return;
+    }
+    pending.delete(key);
+    response.writeHead(reply.status, reply.headers);
+    response.end(reply.body);
+  });
+  server.unref();
+  let basePromise: Promise<string> | undefined;
+  const ensureBase = (): Promise<string> => {
+    if (basePromise !== undefined) return basePromise;
+    basePromise = new Promise<string>((resolveListen, rejectListen) => {
+      server.once("error", rejectListen);
+      server.listen(0, "127.0.0.1", () => {
+        const address = server.address();
+        if (address === null || typeof address === "string") {
+          rejectListen(new Error("packaged route responder did not bind a TCP port"));
+          return;
+        }
+        resolveListen(`http://127.0.0.1:${address.port}`);
+      });
+    });
+    return basePromise;
+  };
+  page.on("close", () => {
+    server.close(() => undefined);
+  });
+  const routeHandlers = new WeakMap<object, (...args: unknown[]) => unknown>();
+  const mutable = page as unknown as {
+    route: (url: unknown, handler: (route: any, request: any) => unknown, options?: unknown) => unknown;
+    unroute: (...args: any[]) => unknown;
+  };
+  const originalRoute = mutable.route.bind(page as unknown as object);
+  const originalUnroute = mutable.unroute.bind(page as unknown as object);
+  mutable.route = (url, handler, options) => {
+    const wrapped = async (route: any, request: any): Promise<unknown> => {
+      const base = await ensureBase();
+      const proxy = {
+        request: () => route.request(),
+        abort: (...args: any[]) => route.abort(...args),
+        continue: (...args: any[]) => route.continue(...args),
+        fallback: (...args: any[]) => route.fallback?.(...args),
+        fetch: async (options: { headers?: Record<string, string>; method?: string; postData?: string; url?: string } = {}) => {
+          const original = route.request();
+          const headers: Record<string, string> = { ...(original.headers() as Record<string, string>), ...(options.headers ?? {}) };
+          const target = options.url === undefined ? original.url() : new URL(String(options.url), original.url()).href;
+          const response = await fetch(target, {
+            method: options.method ?? original.method(),
+            headers,
+            ...(options.postData === undefined && original.postData() === null ? {} : { body: options.postData ?? original.postData() ?? undefined }),
+          });
+          const bytes = Buffer.from(await response.arrayBuffer());
+          const text = bytes.toString("utf8");
+          const responseHeaders: Record<string, string> = {};
+          response.headers.forEach((value, key) => { responseHeaders[key] = value; });
+          return {
+            status: () => response.status,
+            statusText: () => response.statusText,
+            ok: () => response.ok,
+            headers: () => responseHeaders,
+            body: async () => bytes,
+            text: async () => text,
+            json: async () => JSON.parse(text) as unknown,
+            dispose: async () => undefined,
+          };
+        },
+        fulfill: async (fulfillOptions: {
+          body?: string | Buffer;
+          contentType?: string;
+          headers?: Record<string, string>;
+          json?: unknown;
+          path?: string;
+          status?: number;
+        } = {}) => {
+          const key = randomUUID();
+          const headers: Record<string, string> = {
+            "access-control-allow-origin": "*",
+            "access-control-allow-headers": "*",
+            "access-control-allow-methods": "*",
+            "content-type": "application/json",
+          };
+          for (const [name, value] of Object.entries(fulfillOptions.headers ?? {})) {
+            headers[name.toLowerCase()] = String(value);
+          }
+          if (fulfillOptions.contentType !== undefined) headers["content-type"] = String(fulfillOptions.contentType);
+          let body: Buffer;
+          if (fulfillOptions.body !== undefined) body = Buffer.isBuffer(fulfillOptions.body) ? fulfillOptions.body : Buffer.from(String(fulfillOptions.body));
+          else if (fulfillOptions.json !== undefined) body = Buffer.from(JSON.stringify(fulfillOptions.json));
+          else if (fulfillOptions.path !== undefined) body = readFileSync(String(fulfillOptions.path));
+          else body = Buffer.alloc(0);
+          pending.set(key, { status: Number(fulfillOptions.status ?? 200), headers, body });
+          await route.continue({ url: `${base}/${key}` });
+        },
+      };
+      return await handler(proxy, request);
+    };
+    routeHandlers.set(handler as object, wrapped);
+    return originalRoute(url, wrapped, options);
+  };
+  mutable.unroute = (...args: any[]) => {
+    if (args.length >= 2 && typeof args[1] === "function") {
+      const wrapped = routeHandlers.get(args[1] as object);
+      if (wrapped !== undefined) {
+        const next = [...args];
+        next[1] = wrapped;
+        return originalUnroute(...next);
+      }
+    }
+    return originalUnroute(...args);
+  };
 }
 
 async function waitForStackPortsFree(ports: StackPorts, timeoutMs: number, phase: string): Promise<void> {
@@ -194,7 +323,7 @@ export async function launchPackagedClient(options: {
   const ports = portsForEpoch(portEpoch);
   const apiOrigin = uiUrlForPorts(ports);
   const healthEndpoint = healthUrlForPorts(ports, backend === "jiuwenswarm");
-  if (options.windowsL5) await waitForStackPortsFree(ports, 0, "before launch");
+  if (process.platform === "win32") await waitForStackPortsFree(ports, options.windowsL5 ? 0 : 30_000, "before launch");
 
   const ownedRoot = options.userDataDir ? null : createPackagedTestDirectory("e2e-");
   const userDataDir = options.userDataDir ?? join(ownedRoot!, "userData");
@@ -249,6 +378,7 @@ export async function launchPackagedClient(options: {
   };
   try {
     const window = await app.firstWindow({ timeout: 60_000 });
+    installPackagedRouteResponder(window);
     if (options.windowSize) {
       await app.evaluate(({ BrowserWindow }, size) => {
         const mainWindow = BrowserWindow.getAllWindows()[0];
@@ -338,6 +468,26 @@ export async function launchPackagedClient(options: {
       }
     }
 
+    // Isolate the fresh dataDir from any Windows host proxy mirrored into the
+    // embedded stack so loopback stubs and the configured model endpoint are
+    // reached directly by the first-run model probe.
+    if (apiToken) {
+      try {
+        const proxyResponse = await fetch(apiOrigin + "/api/proxy/settings", {
+          method: "PUT",
+          headers: { authorization: `Bearer ${apiToken}`, "content-type": "application/json" },
+          body: JSON.stringify({ defaultPolicy: "none" }),
+          signal: AbortSignal.timeout(10_000),
+        });
+        if (!proxyResponse.ok) {
+          console.log(`[packaged-client] proxy isolation returned HTTP ${proxyResponse.status}`);
+        }
+      } catch (error) {
+        console.log(`[packaged-client] proxy isolation skipped: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+
+    let closed = false;
     return {
       app,
       window,
@@ -346,9 +496,11 @@ export async function launchPackagedClient(options: {
       apiOrigin,
       apiToken,
       async close() {
+        if (closed) return;
+        closed = true;
         try {
           await closeOwnedElectron(app);
-          if (options.windowsL5) await waitForStackPortsFree(ports, 15_000, "after shutdown");
+          if (process.platform === "win32") await waitForStackPortsFree(ports, 30_000, "after shutdown");
         } finally {
           saveDiagnostics();
         }
@@ -362,7 +514,7 @@ export async function launchPackagedClient(options: {
   } catch (error) {
     try {
       await closeOwnedElectron(app);
-      if (options.windowsL5) await waitForStackPortsFree(ports, 15_000, "after failed startup");
+      if (process.platform === "win32") await waitForStackPortsFree(ports, 30_000, "after failed startup");
     } catch (cleanupError) {
       console.error("Electron startup cleanup:", cleanupError);
     } finally {
@@ -413,11 +565,25 @@ export async function stubSaveDialog(
   }, targetFilePath);
 }
 
+export type LocalOpenAiStubFailure = "none" | "http-500" | "http-503" | "abort";
+
 export interface LocalOpenAiStub {
   baseUrl: string;
   model: string;
   apiToken: string;
+  /** Hold streaming turn replies until `release()` is called. */
+  setHold(held: boolean): void;
+  /** Release every held streaming reply and stop holding new ones. */
+  release(): void;
+  streamRequestCount(): number;
+  waitForStreamRequest(count?: number, timeoutMs?: number): Promise<void>;
   stop(): Promise<void>;
+  /** Control the next chat-completion responses; "none" restores normal replies. */
+  setFailure(mode: LocalOpenAiStubFailure): void;
+  /** Number of completion requests rejected while a failure mode was active. */
+  failureRequests(): number;
+  /** Delay every normal chat-completion response by this many milliseconds. */
+  setDelay(ms: number): void;
 }
 
 /**
@@ -432,11 +598,34 @@ export async function startLocalOpenAiStub(options: {
   replyText?: string;
   model?: string;
   apiToken?: string;
+  holdStream?: boolean;
+  streamDelayMs?: number;
 } = {}): Promise<LocalOpenAiStub> {
   const replyText = options.replyText ?? "PACKAGED_ELECTRON_SMOKE_OK";
   const model = options.model ?? "packaged-smoke-model";
   const apiToken = options.apiToken ?? "packaged-smoke-stub-token";
   let seq = 0;
+  let failureMode: LocalOpenAiStubFailure = "none";
+  let failureCount = 0;
+  let responseDelayMs = 0;
+  let streamRequests = 0;
+  let holding = options.holdStream === true;
+  const streamWaiters: Array<() => void> = [];
+  const requestWaiters: Array<{ count: number; resolve: () => void }> = [];
+  let gate: Array<() => void> = [];
+  const notifyRequestWaiters = () => {
+    for (let index = requestWaiters.length - 1; index >= 0; index -= 1) {
+      if (streamRequests >= requestWaiters[index]!.count) {
+        requestWaiters[index]!.resolve();
+        requestWaiters.splice(index, 1);
+      }
+    }
+  };
+  const releaseGate = () => {
+    const waiting = gate;
+    gate = [];
+    for (const resolveGate of waiting) resolveGate();
+  };
 
   const server: Server = createServer((req, res) => {
     const url = req.url ?? "/";
@@ -447,18 +636,45 @@ export async function startLocalOpenAiStub(options: {
     }
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(Buffer.from(c)));
-    req.on("end", () => {
+    req.on("end", async () => {
       let body: { stream?: boolean; model?: string } = {};
       try {
         body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
       } catch {
         body = {};
       }
+      if (failureMode !== "none") {
+        failureCount += 1;
+        if (failureMode === "abort") {
+          req.socket.destroy();
+          return;
+        }
+        const status = failureMode === "http-500" ? 500 : 503;
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          error: { message: `stub injected ${status}`, type: "server_error", code: `stub_${status}` },
+        }));
+        return;
+      }
+      if (responseDelayMs > 0) {
+        await new Promise((resolveDelay) => setTimeout(resolveDelay, responseDelayMs));
+      }
+      if (res.destroyed) return;
       seq += 1;
       const id = `chatcmpl-packaged-smoke-${seq}`;
       const created = Math.floor(Date.now() / 1000);
       const activeModel = body.model || model;
       if (body.stream) {
+        streamRequests += 1;
+        notifyRequestWaiters();
+        for (const waiter of streamWaiters.splice(0)) waiter();
+        if (holding) {
+          await new Promise<void>((resolveGate) => { gate.push(resolveGate); });
+        }
+        if (options.streamDelayMs && options.streamDelayMs > 0) {
+          await new Promise((resolveDelay) => setTimeout(resolveDelay, options.streamDelayMs));
+        }
+        if (res.destroyed || res.writableEnded) return;
         res.writeHead(200, { "cache-control": "no-cache", "content-type": "text/event-stream" });
         res.write(
           `data: ${JSON.stringify({
@@ -505,11 +721,38 @@ export async function startLocalOpenAiStub(options: {
     baseUrl: `http://127.0.0.1:${addr.port}/v1`,
     model,
     apiToken,
+    setHold(held: boolean) {
+      holding = held;
+      if (!held) releaseGate();
+    },
+    release() {
+      holding = false;
+      releaseGate();
+    },
+    streamRequestCount: () => streamRequests,
+    waitForStreamRequest(count = 1, timeoutMs = 30_000) {
+      if (streamRequests >= count) return Promise.resolve();
+      return new Promise<void>((resolveWait, rejectWait) => {
+        const timer = setTimeout(() => {
+          const at = requestWaiters.findIndex((entry) => entry.resolve === resolveWait);
+          if (at >= 0) requestWaiters.splice(at, 1);
+          rejectWait(new Error(`local model stub did not receive ${count} streaming request(s) within ${timeoutMs}ms`));
+        }, timeoutMs);
+        requestWaiters.push({
+          count,
+          resolve: () => { clearTimeout(timer); resolveWait(); },
+        });
+      });
+    },
     stop: () =>
       new Promise<void>((resolveClose) => {
+        releaseGate();
         server.close(() => resolveClose());
         server.closeAllConnections();
       }),
+    setFailure: (mode: LocalOpenAiStubFailure) => { failureMode = mode; },
+    failureRequests: () => failureCount,
+    setDelay: (ms: number) => { responseDelayMs = Math.max(0, Math.floor(ms)); },
   };
 }
 
@@ -519,7 +762,53 @@ export interface RealLlmCredentials {
   token: string;
 }
 
+const REAL_LLM_ENV_KEYS = [
+  "CI_ALLOW_REAL",
+  "E2E_REAL",
+  "E2E_LLM_BASE_URL",
+  "E2E_LLM_MODEL",
+  "E2E_LLM_TOKEN",
+  "E2E_LLM_API_VARIANT",
+  "E2E_LLM_VARIANT",
+] as const;
+
+/**
+ * Fill missing real-model variables from the repository root `.env`.
+ *
+ * Values already set in the process environment win, so CI secrets are never
+ * shadowed. Credential values are only placed into `process.env`; nothing is
+ * logged, returned or attached to a test report.
+ */
+export function loadRealLlmEnvFromDotEnv(env: NodeJS.ProcessEnv = process.env): void {
+  const configured = env.SD_E2E_ENV_FILE?.trim();
+  const candidates = [configured, resolve(here, "../../.env")].filter((value): value is string => Boolean(value));
+  const file = candidates.find((candidate) => existsSync(candidate));
+  if (!file) return;
+  let contents: string;
+  try {
+    contents = readFileSync(file, "utf8");
+  } catch {
+    return;
+  }
+  const allowed = new Set<string>(REAL_LLM_ENV_KEYS);
+  for (const rawLine of contents.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const assignment = line.startsWith("export ") ? line.slice("export ".length).trim() : line;
+    const separator = assignment.indexOf("=");
+    if (separator <= 0) continue;
+    const key = assignment.slice(0, separator).trim();
+    if (!allowed.has(key) || env[key]?.trim()) continue;
+    let value = assignment.slice(separator + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (value) env[key] = value;
+  }
+}
+
 export function requireRealLlmCredentials(info: TestInfo): RealLlmCredentials {
+  loadRealLlmEnvFromDotEnv();
   const missing: string[] = [];
   if (process.env.CI_ALLOW_REAL !== "1" && process.env.E2E_REAL !== "1") {
     missing.push("CI_ALLOW_REAL=1");
@@ -575,14 +864,22 @@ export async function configureModelThroughFirstRunUi(
       && /^\/api\/projects\/[^/]+\/sessions$/.test(new URL(response.url()).pathname),
   { timeout: 90_000 }).catch(() => undefined);
 
-  const probe = win.waitForResponse(response => {
-    const path = new URL(response.url()).pathname;
-    return response.request().method() === "POST"
-      && (path === "/api/providers/test-connection" || /^\/api\/models\/[^/]+\/test$/u.test(path));
-  }, { timeout: 90_000 });
-  const [connection] = await Promise.all([probe, win.getByRole("button", { name: "测试并继续" }).click()]);
-  expect(connection.ok(), `First-run model probe returned HTTP ${connection.status()}`).toBe(true);
-  const verdict = await connection.json() as { ok?: boolean; category?: string; providerStatus?: number };
+  let verdict: { ok?: boolean; category?: string; providerStatus?: number } = {};
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    const probe = win.waitForResponse(response => {
+      const path = new URL(response.url()).pathname;
+      return response.request().method() === "POST"
+        && (path === "/api/providers/test-connection" || /^\/api\/models\/[^/]+\/test$/u.test(path));
+    }, { timeout: 90_000 });
+    const [connection] = await Promise.all([probe, win.getByRole("button", { name: "测试并继续" }).click()]);
+    expect(connection.ok(), `First-run model probe returned HTTP ${connection.status()}`).toBe(true);
+    verdict = await connection.json() as { ok?: boolean; category?: string; providerStatus?: number };
+    if (verdict.ok) break;
+    const transient = (verdict.category === "provider_error" && [429, 502, 503, 504].includes(Number(verdict.providerStatus)))
+      || verdict.category === "network" || verdict.category === "timeout";
+    if (!transient || attempt === 5) break;
+    await win.waitForTimeout(5_000);
+  }
   expect(verdict.ok, `First-run model probe: ${verdict.category ?? "unknown"} (provider HTTP ${verdict.providerStatus ?? "n/a"})`)
     .toBe(true);
 
@@ -709,10 +1006,21 @@ export async function ensureModelSelectedInWindow(win: Page, modelProfileId: str
   const modelPicker = win.getByRole("button", { name: "选择模型", exact: true });
   await modelPicker.waitFor({ state: "visible", timeout: 20_000 });
   const menu = win.locator(".composer-dropdown.is-models");
-  if (!(await menu.isVisible())) await modelPicker.click();
-
   const option = menu.locator(`.model-option[data-model-id=${JSON.stringify(modelProfileId)}]`);
-  await expect(option, "The configured model profile must be available in the composer").toBeVisible({ timeout: 10_000 });
+  await expect.poll(async () => {
+    if (await option.isVisible().catch(() => false)) return true;
+    if (await menu.isVisible().catch(() => false)) {
+      await win.locator("body").click({ position: { x: 4, y: 4 } }).catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    await modelPicker.click().catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    return option.isVisible().catch(() => false);
+  }, {
+    message: "The configured model profile must be available in the composer",
+    timeout: 20_000,
+    intervals: [250, 500, 1_000],
+  }).toBe(true);
   if (await option.getAttribute("aria-current") === "true") {
     await win.locator("body").click({ position: { x: 4, y: 4 } });
   } else {

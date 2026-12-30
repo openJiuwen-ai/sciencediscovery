@@ -8065,6 +8065,27 @@ export class SessionStore {
     return structuredClone(annotations as ArtifactAnnotation[]);
   }
 
+  /**
+   * Return annotations that were attached to a rejected message back to
+   * `pending`, clearing `attachedMessageId`, so the message that replaces it
+   * (a requeued row's fresh user message) can attach them again. Only
+   * annotations still attached to that exact message are released, and the
+   * rejected transcript message keeps its copy so the notice stays consistent.
+   */
+  async releaseArtifactAnnotations(sessionId: string, annotationIds: string[], messageId: string): Promise<void> {
+    if (annotationIds.length === 0) return;
+    const uniqueIds = new Set(annotationIds);
+    let changed = false;
+    for (const annotation of this.catalog.artifactAnnotations) {
+      if (annotation.sessionId !== sessionId || !uniqueIds.has(annotation.id)) continue;
+      if (annotation.status !== "attached" || annotation.attachedMessageId !== messageId) continue;
+      delete annotation.attachedMessageId;
+      annotation.status = "pending";
+      changed = true;
+    }
+    if (changed) await this.saveCatalog();
+  }
+
   /** Which secrets exist for a machine; the values themselves never leave the API. */
   private describeRemoteHostSecrets(host: RemoteHostTarget): RemoteHostTarget {
     const privateKey = this.remoteHostSecret(host.id, "privateKey");

@@ -1384,6 +1384,130 @@ test("a send preparing the account session keeps the draft and blocks a second p
   }
 });
 
+test("two send clicks in the same task submit once for a synchronous send, then send again", async () => {
+  // #3090: two clicks in one task share the pre-send closure, whose `canSend`
+  // still sees the old draft. The synchronous ref guard has to hold until the
+  // cleared draft commits, not release as soon as `setText("")` is queued.
+  const attempts: string[] = [];
+  let view;
+  await act(async () => {
+    view = create(composerElement({
+      onSend: (content) => { attempts.push(content); return true; },
+    }));
+  });
+  assert.ok(view);
+  try {
+    const textarea = view.root.findByType("textarea");
+    await act(async () => {
+      textarea.props.onChange?.({ target: { value: "/evolve-design 压缩比实验" } });
+    });
+    const send = view.root.findByProps({ "aria-label": TEXT.composer.send });
+    const onClick = send.props.onClick as () => void;
+    await act(async () => {
+      onClick();
+      onClick();
+    });
+    assert.deepEqual(attempts, ["/evolve-design 压缩比实验"], "two clicks in one task submit one message");
+    assert.equal(view.root.findByType("textarea").props.value, "", "the cleared draft commits");
+
+    const nextArea = view.root.findByType("textarea");
+    await act(async () => {
+      nextArea.props.onChange?.({ target: { value: "第二条消息" } });
+    });
+    const nextSend = view.root.findByProps({ "aria-label": TEXT.composer.send });
+    await act(async () => { (nextSend.props.onClick as () => void)(); });
+    assert.deepEqual(attempts, ["/evolve-design 压缩比实验", "第二条消息"],
+      "the guard releases after the cleared draft commits, so a later send still works");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("two send clicks in the same task wait on one pending send, then allow another", async () => {
+  const attempts: string[] = [];
+  let release: ((sent: boolean) => void) | undefined;
+  const pending = new Promise<boolean>((resolve) => { release = resolve; });
+  let view;
+  await act(async () => {
+    view = create(composerElement({
+      onSend: (content) => {
+        attempts.push(content);
+        return attempts.length === 1 ? pending : true;
+      },
+    }));
+  });
+  assert.ok(view);
+  try {
+    let textarea = view.root.findByType("textarea");
+    await act(async () => {
+      textarea.props.onChange?.({ target: { value: "/evolve-design 压缩比实验" } });
+    });
+    const send = view.root.findByProps({ "aria-label": TEXT.composer.send });
+    const onClick = send.props.onClick as () => void;
+    await act(async () => {
+      onClick();
+      onClick();
+    });
+    assert.deepEqual(attempts, ["/evolve-design 压缩比实验"], "the pending send is only started once");
+    assert.equal(textarea.props.value, "/evolve-design 压缩比实验", "the draft stays while the send is pending");
+    assert.equal(view.root.findByProps({ "aria-label": TEXT.composer.send }).props.disabled, true);
+
+    assert.ok(release);
+    await act(async () => { release(true); await pending; });
+    assert.equal(view.root.findByType("textarea").props.value, "", "the draft clears after the send settles");
+    assert.equal(view.root.findByProps({ "aria-label": TEXT.composer.send }).props.disabled, true,
+      "the button stays disabled for the empty draft");
+
+    textarea = view.root.findByType("textarea");
+    await act(async () => {
+      textarea.props.onChange?.({ target: { value: "第二条消息" } });
+    });
+    const nextSend = view.root.findByProps({ "aria-label": TEXT.composer.send });
+    await act(async () => { (nextSend.props.onClick as () => void)(); });
+    assert.deepEqual(attempts, ["/evolve-design 压缩比实验", "第二条消息"],
+      "the guard releases after the pending send settles");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
+test("a rejected send keeps the draft and releases the guard for a retry", async () => {
+  const attempts: string[] = [];
+  let shouldFail = true;
+  let view;
+  await act(async () => {
+    view = create(composerElement({
+      onSend: (content) => {
+        attempts.push(content);
+        return shouldFail ? Promise.reject(new Error("send failed")) : true;
+      },
+    }));
+  });
+  assert.ok(view);
+  try {
+    const textarea = view.root.findByType("textarea");
+    await act(async () => {
+      textarea.props.onChange?.({ target: { value: "/evolve-design 压缩比实验" } });
+    });
+    const send = view.root.findByProps({ "aria-label": TEXT.composer.send });
+    const onClick = send.props.onClick as () => void;
+    await act(async () => {
+      onClick();
+      onClick();
+    });
+    assert.deepEqual(attempts, ["/evolve-design 压缩比实验"], "two clicks in one task submit one message");
+    assert.equal(textarea.props.value, "/evolve-design 压缩比实验", "a failed send keeps the draft");
+
+    shouldFail = false;
+    await act(async () => { (send.props.onClick as () => void)(); });
+    assert.deepEqual(attempts, ["/evolve-design 压缩比实验", "/evolve-design 压缩比实验"],
+      "the guard releases after a failed send so the same draft can be sent again");
+    assert.equal(textarea.props.value, "", "the retry clears the draft");
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
 test("the idea-tree row hands the composer draft to the parameters card", async () => {
   // The card's token carries the objective, and `create_idea_research` needs
   // one, so a sentence the reader already wrote is handed to the card instead of

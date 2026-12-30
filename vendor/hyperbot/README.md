@@ -41,6 +41,31 @@ lockfile with build paths removed, plus the Python version and the resolved
 Worker package names and versions. Worker transitive versions still resolve
 at build time. The inventory records what shipped for that platform.
 
+The bundler also applies [`worker-timing.patch`](./worker-timing.patch) to the
+pinned Worker source. It adds `[SD-PERF] stack hyperbot-worker-{boot,imports,runtime-init,listen} +Nms`
+lines on stdout while keeping the `Hyperbot worker listening at ...` readiness
+line unchanged, and adds opt-in `HYPERBOT_WORKER_IMPORTTIME` (`-X importtime`
+re-exec) and `HYPERBOT_WORKER_PYC_REPORT=1` startup bytecode hit/miss reporting.
+The patch participates in the bundle cache key so cached runtimes are rebuilt
+when timing instrumentation changes.
+
+The bundlers gate Worker dependency bytecode coverage (`workerPycVerdict`).
+Linux binary and Docker payloads precompile the Worker startup dependency tree
+during `bundleDesktopHyperbot` / `bundle-payload-hyperbot.mjs` with the target
+Python (excluding unused `anthropic`/`transformers` bytecode so package size
+and extraction stay smaller) and reject startup coverage below 90%. Desktop
+builds precompile through `assemble-backend.mjs`, where Windows applies the
+same optional-package exclusion while compiling `openai`, which `openjiuwen`
+imports during Worker startup. Worker compileall runs with
+`-f -s <workerRoot> -p hyperbot/worker` and checked-hash invalidation, so shipped
+`.pyc` files carry runtime-neutral `hyperbot/worker/...` filenames instead of
+build cache paths and still hit after relocation. Worker `uv pip install`
+commands force `UV_COMPILE_BYTECODE=0`, and any pre-existing optional-package
+`.pyc` trees are removed before the normalized compileall pass, so Docker's
+global bytecode setting cannot leave excluded bytecode with build-stage paths.
+The bundle cache recipe includes `hyperbot-pyc.mjs` and `pyc-budget.mjs` so
+compile-plan changes invalidate cached bytecode.
+
 To rebuild, check out the pinned Hyperbot commit and use Node 24 and the
 upstream project's pinned pnpm version. In the upstream checkout run:
 

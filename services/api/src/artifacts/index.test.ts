@@ -348,6 +348,60 @@ test("provenance HTTP route answers generic 500 for damaged snapshots and 200 fo
   assert.deepEqual(Object.keys(healthyLog.processEnvironment ?? {}), ["ALPHA", "ZETA"]);
 });
 
+test("artifact provenance normalizes the memory-graph completed status to schema succeeded", async () => {
+  const currentRun = executionRun("run-current", null);
+  const store = {
+    getArtifactVersion: () => version,
+    getSession: (id: string) => id === version.sessionId ? { id } : undefined,
+    listEnvironmentRevisions: () => [],
+    listExecutionRuns: async () => [currentRun],
+    listPromptManifests: async () => [],
+    listReviews: async () => [],
+    readMessages: async () => [],
+  } as unknown as Parameters<typeof artifactVersionProvenance>[0];
+  const recorder = {
+    cas: {
+      read: async (hash: string) => Buffer.from(hash.endsWith("code") ? "graph-code" : hash.endsWith("stdout") ? "graph-output" : ""),
+    },
+  } as unknown as Parameters<typeof artifactVersionProvenance>[1];
+  const graphWithStatus = (status: string) => ({
+    getArtifactProvenance: async () => ({
+      artifactId: version.artifactId,
+      version: version.version,
+      contentHash: version.content.hash,
+      codeHash: currentRun.code.hash,
+      codeId: currentRun.id,
+      exitCode: currentRun.exitCode,
+      finishedAt: currentRun.finishedAt,
+      // Real memory-graph sidecar value for a succeeded run
+      // (services/memory-graph _normalise_subtask_status).
+      status,
+      stderrHash: currentRun.stderr.hash,
+      stdoutHash: currentRun.stdout.hash,
+    }),
+  }) as unknown as NonNullable<Parameters<typeof artifactVersionProvenance>[2]>;
+
+  const fromCompletedGraph = await artifactVersionProvenance(
+    store,
+    recorder,
+    graphWithStatus("completed"),
+    "session-1",
+    version.id,
+  );
+  assert.equal(fromCompletedGraph.executionLog.length, 1);
+  assert.equal(fromCompletedGraph.executionLog[0]?.status, "succeeded");
+
+  // An unknown graph status falls back to the canonical stored run status.
+  const fromUnknownGraph = await artifactVersionProvenance(
+    store,
+    recorder,
+    graphWithStatus("running"),
+    "session-1",
+    version.id,
+  );
+  assert.equal(fromUnknownGraph.executionLog[0]?.status, "succeeded");
+});
+
 test("artifact provenance falls back to the legacy store when the graph is disabled or unavailable", async () => {
   const currentRun = executionRun("run-current", null);
   const store = {

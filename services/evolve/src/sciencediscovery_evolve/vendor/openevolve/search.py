@@ -39,6 +39,7 @@ from agentdescent.evolvable import Diff, EvidenceCard, vv_staleness
 from agentdescent.ledger import CASConflict, Ledger
 from agentdescent.staleness import StaleAction, get_policy
 
+from ...cancellation import BaselineCancelled, cancelled_reason, is_cancelled
 from ..puct.domain import Domain
 from .program import Program, extract_program, program_id, code_distance
 
@@ -507,8 +508,14 @@ class OpenEvolveAggregator:
         if not code:
             code = self.domain.initial_program
         valid, metrics, error = self._evaluate(code)
+        if is_cancelled(metrics):
+            # The stop cut the baseline evaluation short; that is a user stop,
+            # not a broken initial program.
+            raise BaselineCancelled(cancelled_reason(metrics))
         if not valid and metrics.get("undecidable") and metrics.get("gradingDispersion") == "stddev":
             valid, metrics, error = self._evaluate(code)
+            if is_cancelled(metrics):
+                raise BaselineCancelled(cancelled_reason(metrics))
         if not valid:
             if metrics.get("undecidable"):
                 raise RuntimeError(f"the baseline judge is unstable; search cannot start: {error}")

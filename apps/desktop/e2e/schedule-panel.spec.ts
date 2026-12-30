@@ -25,14 +25,103 @@
  * OtherExternal: none. Credentials: fixture token only. CostSideEffects: local fixtures only.
  */
 
-import { expect, test } from "@playwright/test";
+// M14 scope note (stage 4): this file implements 正/态/边 cases only. The following
+// 并/故/权/存 cases are intentionally NOT implemented in this round:
+//   并 (concurrency/idempotency): E2E-M14-12, 13, 30, 31, 32, 51, 52, 53, 67
+//   故 (fault/fallback): E2E-M14-14, 15, 16, 33, 34, 35, 54, 55, 68
+//   权 (permission/isolation): E2E-M14-17, 18, 36, 37, 38, 56, 57 (M14-04 权 exempt per map; E2E-M14-OPT-01 not included)
+//   存 (persistence/consistency): E2E-M14-19, 20, 39, 40, 41, 58, 59, 60, 69, 70
+
+import { randomUUID } from "node:crypto";
+
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSession } from "./fixtures.js";
+import {
+  installScheduleMock,
+  m14ScheduleSession,
+  openSchedulePanel,
+  scheduleTaskRecord,
+  type ScheduleMock,
+  type ScheduleTaskRecord,
+} from "./m14-schedule-fixture.js";
 
 type Task = {
   id: string; sessionId: string; agentId: string; projectId: string; title: string; prompt: string;
   timing: { kind: string; expression: string; timezone?: string; intervalSeconds?: number };
   target: string; state: string; createdAt: string; updatedAt: string; nextAt?: string;
 };
+
+const m14Suffix = (): string => randomUUID().slice(0, 8);
+
+function titleInput(panel: Locator): Locator {
+  return panel.locator('input[placeholder*="每 5 分钟"]');
+}
+
+function promptInput(panel: Locator): Locator {
+  return panel.locator("textarea");
+}
+
+async function fillNewTask(
+  panel: Locator,
+  values: {
+    title: string;
+    prompt: string;
+    target?: "this_session" | "new_once" | "new";
+    repeat?: "everyMinutes" | "everyHours" | "everyDays" | "daily" | "weekly" | "cron";
+    interval?: string;
+    time?: string;
+    weekday?: string;
+    cron?: string;
+    timezone?: string;
+  },
+): Promise<void> {
+  await expect(panel.getByRole("button", { name: "创建任务", exact: true })).toBeDisabled();
+  await titleInput(panel).fill(values.title);
+  await promptInput(panel).fill(values.prompt);
+  if (values.target !== undefined) {
+    await panel.getByLabel("执行位置").selectOption(values.target);
+  }
+  if (values.repeat !== undefined) {
+    await panel.getByLabel("重复", { exact: true }).selectOption(values.repeat);
+  }
+  if (values.interval !== undefined) {
+    await panel.locator("#automation-repeat-interval").fill(values.interval);
+  }
+  if (values.time !== undefined) {
+    await panel.getByLabel("时间", { exact: true }).fill(values.time);
+  }
+  if (values.weekday !== undefined) {
+    await panel.getByLabel("星期", { exact: true }).selectOption(values.weekday);
+  }
+  if (values.cron !== undefined) {
+    await panel.locator('input[placeholder*="*/5"]').fill(values.cron);
+  }
+  if (values.timezone !== undefined) {
+    await panel.getByLabel("时区", { exact: true }).selectOption(values.timezone);
+  }
+}
+
+async function closePanelTabs(page: Page): Promise<void> {
+  const panel = page.locator(".automation-panel");
+  for (let attempt = 0; attempt < 12 && await panel.count() > 0; attempt += 1) {
+    const close = panel.locator(".automation-tab-close").last();
+    if (await close.count() === 0) break;
+    await close.click();
+  }
+  await expect(panel).toHaveCount(0);
+}
+
+async function setNumberInput(input: Locator, value: string): Promise<void> {
+  try {
+    await input.fill(value);
+  } catch {
+    await input.evaluate((element, next) => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      setter?.call(element, next);
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+    }, value);
+  }
+}
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [TOKEN_STORAGE_KEY, TOKEN] as const);
@@ -395,4 +484,112 @@ test("H1 switching sessions closes the task detail instead of editing the old se
   await page.locator(".side-session").filter({ hasText: "会话A" }).click();
   await expect(page.locator(".task-head-title")).toHaveText("会话A");
   await expect(page.locator(".automation-panel")).toHaveCount(0);
+});
+
+// ── M14 auxiliary L2: deterministic frontend validation only ─────────────────
+const M14_TAGS = ["@ui-st", "@category:st", "@os:linux"] as const;
+
+test.describe("M14 固定时区下拉（当前时区不属于内置时区时共 7 项）", () => {
+  test.use({ timezoneId: "Asia/Dubai" });
+
+  test("E2E-M14-09: 新建表单校验拦截非法输入且不发送写请求", { tag: [...M14_TAGS] }, async ({ page }) => {
+    test.setTimeout(90_000);
+    const suffix = m14Suffix();
+    const entryTitle = `入口任务-${suffix}`;
+    const title = `合法任务-${suffix}`;
+    const prompt = `合法内容-${suffix}`;
+    let mock: ScheduleMock | undefined;
+    try {
+      mock = await installScheduleMock(page, { tasks: [{ id: "m14-entry", title: entryTitle }] });
+      await page.goto("/");
+      const panel = await openSchedulePanel(page, entryTitle);
+      // Remove the seed card from the list so the new task starts from an empty task list.
+      await panel.getByRole("button", { name: "返回列表" }).click();
+      const seedCard = panel.locator(".automation-card").filter({ hasText: entryTitle });
+      await seedCard.getByRole("button", { name: "删除", exact: true }).click();
+      await seedCard.getByRole("button", { name: `再按一次删除「${entryTitle}」` }).click();
+      await expect(panel.locator(".automation-card")).toHaveCount(0);
+      await expect(panel.locator(".automation-hint")).toContainText("创建后");
+      await panel.getByRole("button", { name: "新建定时任务" }).click();
+      await expect(panel.locator(".automation-window-tab")).toHaveCount(1);
+      await expect(panel.locator(".automation-window-tab")).toContainText("新建定时任务");
+
+      const create = panel.getByRole("button", { name: "创建任务", exact: true });
+      const error = panel.locator(".automation-error[role=alert]");
+      const posts = () => mock!.requests.filter((entry) => entry.method === "POST").length;
+      const patches = () => mock!.requests.filter((entry) => entry.method === "PATCH").length;
+
+      // ① empty title
+      await promptInput(panel).fill(prompt);
+      await create.click();
+      await expect(error).toContainText("请填写任务名称");
+      expect(posts()).toBe(0);
+      // ② whitespace-only title
+      await titleInput(panel).fill("   ");
+      await create.click();
+      await expect(error).toContainText("请填写任务名称");
+      expect(posts()).toBe(0);
+      // ③ empty prompt / whitespace-only prompt
+      await titleInput(panel).fill(title);
+      await promptInput(panel).fill("");
+      await create.click();
+      await expect(error).toContainText("请填写任务内容");
+      await promptInput(panel).fill("   ");
+      await create.click();
+      await expect(error).toContainText("请填写任务内容");
+      expect(posts()).toBe(0);
+      // ④ interval 0, -1 and non-numeric
+      await promptInput(panel).fill(prompt);
+      await panel.getByLabel("重复", { exact: true }).selectOption("everyMinutes");
+      const interval = panel.locator("#automation-repeat-interval");
+      for (const invalid of ["0", "-1", "abc", ""]) {
+        await setNumberInput(interval, invalid);
+        await create.click();
+        await expect(error).toContainText("请填写大于 0 的间隔");
+        await expect(titleInput(panel)).toHaveValue(title);
+        await expect(promptInput(panel)).toHaveValue(prompt);
+        expect(posts()).toBe(0);
+        expect(patches()).toBe(0);
+      }
+      // ⑤ empty cron expression
+      await setNumberInput(interval, "1");
+      await panel.getByLabel("重复", { exact: true }).selectOption("cron");
+      await panel.locator('input[placeholder*="*/5"]').fill("");
+      await create.click();
+      await expect(error).toContainText("请填写 Cron 表达式");
+      expect(posts()).toBe(0);
+      // ⑥ invalid times for daily and weekly
+      await panel.getByLabel("重复", { exact: true }).selectOption("daily");
+      const time = panel.getByLabel("时间", { exact: true });
+      for (const invalid of ["24:00", "12:60", "abc"]) {
+        await time.fill(invalid);
+        await create.click();
+        await expect(error).toContainText("请填写有效时间（HH:MM）");
+        expect(posts()).toBe(0);
+      }
+      await panel.getByLabel("重复", { exact: true }).selectOption("weekly");
+      await time.fill("24:00");
+      await create.click();
+      await expect(error).toContainText("请填写有效时间（HH:MM）");
+      expect(posts()).toBe(0);
+      // ⑦ timezone options carry no empty value
+      const timezoneOptions = await panel.getByLabel("时区", { exact: true }).locator("option")
+        .evaluateAll((options) => options.map((option) => (option as HTMLOptionElement).value));
+      expect(timezoneOptions).toHaveLength(7);
+      expect(timezoneOptions.every((value) => value.trim() !== "")).toBe(true);
+
+      // Fixing the form saves exactly one task.
+      await panel.getByLabel("重复", { exact: true }).selectOption("everyMinutes");
+      await setNumberInput(interval, "1");
+      await create.click();
+      await expect.poll(() => mock!.requests.filter((entry) => entry.method === "POST").length).toBe(1);
+      await expect(panel.locator(".automation-detail-title")).toHaveText(title);
+      expect(mock.tasks()).toHaveLength(1);
+      expect(mock.tasks()[0]!.title).toBe(title);
+      expect(mock.tasks().some((task) => task.id === "m14-entry")).toBe(false);
+      expect(mock.requests.filter((entry) => entry.method === "PATCH")).toHaveLength(0);
+    } finally {
+      await mock?.dispose();
+    }
+  });
 });

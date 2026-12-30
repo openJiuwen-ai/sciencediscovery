@@ -801,3 +801,115 @@ def test_the_terminal_reason_is_the_gate_cause_not_max_iters():
     reporter.note_outcome(SimpleNamespace(stop_reason="max_iters", error="", retired_workers=0), 8)
 
     assert reporter._stop_reason == CAUSE_TEXT[BUDGET]
+
+
+# --- #3088: a stop during baseline seeding is a user stop -------------------
+
+
+def _staged_baseline_fixture(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """The real OpenEvolve engine with only the measurement and model faked."""
+    from sciencediscovery_evolve import puct_engine, scorecard_domain as scorecard_domain_module
+    from sciencediscovery_evolve.measurement import CriterionPlan, Dataset, Shard
+
+    shards = tuple(
+        Shard(index=index, role=role, train=tmp_path / "train.csv",
+              test=tmp_path / "test.csv", truth=(1.0,))
+        for index, role in [(0, "rollout"), (1, "rollout"), (2, "rollout"), (3, "rollout"),
+                            (4, "gate"), (5, "gate"), (6, "gate"), (7, "gate"),
+                            (8, "test"), (9, "test")]
+    )
+    dataset = Dataset((CriterionPlan("acc", "accuracy", shards),))
+    monkeypatch.setattr(puct_engine, "load_dataset", lambda _root, _card: dataset)
+    monkeypatch.setattr(openevolve_engine, "missing_candidate_runtime", lambda: [])
+    return scorecard_domain_module
+
+
+def _run_openevolve_baseline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str):
+    from sciencediscovery_evolve.measurement import Measurement
+
+    scorecard_domain_module = _staged_baseline_fixture(monkeypatch, tmp_path)
+    gate = StopGate()
+
+    def measure_shards(*_args: Any, **_kwargs: Any) -> Measurement:
+        gate.stop(reason="user pressed stop", cause=USER)
+        return Measurement(
+            ok=False, error="a user stop", cancelled=True, cancel_reason="user pressed stop",
+        )
+
+    monkeypatch.setattr(scorecard_domain_module, "measure_shards", measure_shards)
+    events: List[Dict[str, Any]] = []
+
+    def completion_factory(*_args: Any) -> Callable[..., str]:
+        def complete(*_a: Any, **_k: Any) -> str:
+            raise AssertionError("no model call should happen while baseline seeding is cancelled")
+
+        return complete
+
+    OpenEvolveEngine(
+        completion_factory=completion_factory, store_root=tmp_path / "store",
+    ).run(
+        _spec(
+            expansions=2, workers=1, options={"mode": mode}, dataset_dir="/staged",
+            baseline_code="def solve():\n    return 0\n",
+        ),
+        events.append,
+        gate,
+    )
+    return events
+
+
+@pytest.mark.parametrize("mode", ["serial", "async"])
+def test_a_user_stop_during_baseline_evaluation_is_stopped_not_failed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str,
+) -> None:
+    """A stop before the first `expanded` must finalize as stopped (#3088).
+
+    The cancelled baseline marker used to be ignored by OpenEvolveAggregator.seed,
+    raising the initial-program failure and reporting search_finished("failed").
+    """
+    events = _run_openevolve_baseline(monkeypatch, tmp_path, mode)
+
+    finished = [event for event in events if event["type"] == "search_finished"]
+    assert len(finished) == 1
+    assert finished[0]["status"] == "stopped"
+    assert finished[0]["stopReason"] == "user pressed stop"
+    assert finished[0]["bestNodeIndex"] is None
+    assert [event for event in events if event["type"] == "expanded"] == []
+    logs = " ".join(event.get("message", "") for event in events if event["type"] == "log")
+    assert "initial OpenEvolve program failed" not in logs
+    assert all(event.get("status") != "failed" for event in finished)
+
+
+def test_a_genuine_baseline_failure_is_still_a_failed_search(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from sciencediscovery_evolve.measurement import Measurement
+
+    scorecard_domain_module = _staged_baseline_fixture(monkeypatch, tmp_path)
+
+    def measure_shards(*_args: Any, **_kwargs: Any) -> Measurement:
+        return Measurement(ok=False, error="SyntaxError: the initial program does not import")
+
+    monkeypatch.setattr(scorecard_domain_module, "measure_shards", measure_shards)
+    events: List[Dict[str, Any]] = []
+    gate = StopGate()
+
+    def completion_factory(*_args: Any) -> Callable[..., str]:
+        return lambda *_a, **_k: ""
+
+    OpenEvolveEngine(
+        completion_factory=completion_factory, store_root=tmp_path / "store",
+    ).run(
+        _spec(
+            expansions=1, workers=1, options={"mode": "serial"}, dataset_dir="/staged",
+            baseline_code="def solve():\n    return 0\n",
+        ),
+        events.append,
+        gate,
+    )
+
+    finished = [event for event in events if event["type"] == "search_finished"]
+    assert finished and finished[0]["status"] == "failed"
+    logs = " ".join(event.get("message", "") for event in events if event["type"] == "log")
+    assert "initial OpenEvolve program failed" in logs
+    assert "SyntaxError" in logs

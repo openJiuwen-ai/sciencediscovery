@@ -194,6 +194,8 @@ export interface LedgerTurn {
 export interface LedgerSubagent {
   id: string;
   label: string;
+  /** The Agent that delegated this sub-agent, from the index roster. */
+  parentId?: string;
   parentRunId?: string;
   /** Ledger rows recorded for the sub-agent. */
   count: number;
@@ -524,94 +526,117 @@ export function buildLedger(
     });
   }
 
-  // Sub-agents delegated by this Agent. A delegation row is the `task` call.
+  // Sub-agents delegated by this Agent, including every deeper descendant so
+  // nested levels stay visible and searchable from any ledger. A delegation
+  // row is the `task` call owned by this ledger's own Agent; only its direct
+  // children can match those rows, while deeper descendants stay attributed to
+  // their own parent's ledger (and are listed here with their parent link).
   // The child's parentRunId is the Session run that created it, and the call
   // event records that id as requestExecutionId; the event's runId is a
   // per-Agent id space and is only a fallback for records with no evidence.
   const subagents: LedgerSubagent[] = [];
-  if (options.agentId === undefined) {
-    const rootId = mainAgentId(index);
-    const children = index.agents.filter((agent) => agent.parentId === rootId);
-    const taskName = (label: string): boolean => label === "task" || label.startsWith("task · ");
-    const taskRows: { row: LedgerRow; requestExecutionId?: string; runId?: string }[] = [];
-    for (const turn of turnsOut) {
-      for (const row of turn.rows) {
-        if (row.kind === "tool" && taskName(row.text)) {
-          taskRows.push({
-            row,
-            ...(row.requestExecutionId === undefined ? {} : { requestExecutionId: row.requestExecutionId }),
-            ...(row.runId === undefined ? {} : { runId: row.runId }),
-          });
-        }
+  const ledgerId = options.agentId ?? mainAgentId(index);
+  const descendants: { agent: LedgerAgent; depth: number }[] = [];
+  if (ledgerId !== undefined) {
+    const seen = new Set<string>([ledgerId]);
+    const collect = (parentId: string, depth: number): void => {
+      for (const agent of index.agents) {
+        if (agent.parentId !== parentId || seen.has(agent.id)) continue;
+        seen.add(agent.id);
+        descendants.push({ agent, depth });
+        collect(agent.id, depth + 1);
+      }
+    };
+    collect(ledgerId, 1);
+  }
+  const subagentById = new Map<string, LedgerSubagent>();
+  for (const { agent: child } of descendants) {
+    const count = allEntries.filter((entry) => entry.agentId === child.id && isLedgerEntry(entry)).length;
+    const subagent: LedgerSubagent = {
+      id: child.id, label: child.label, count, matched: false,
+      ...(child.parentId === undefined ? {} : { parentId: child.parentId }),
+      ...(child.usage === undefined ? {} : { usage: child.usage }),
+      ...(child.parentRunId === undefined ? {} : { parentRunId: child.parentRunId }),
+    };
+    subagents.push(subagent);
+    subagentById.set(child.id, subagent);
+  }
+  const directChildren = descendants
+    .filter(({ depth }) => depth === 1)
+    .map(({ agent }) => subagentById.get(agent.id))
+    .filter((subagent): subagent is LedgerSubagent => subagent !== undefined);
+  const taskName = (label: string): boolean => label === "task" || label.startsWith("task · ");
+  const taskRows: { row: LedgerRow; requestExecutionId?: string; runId?: string }[] = [];
+  for (const turn of turnsOut) {
+    for (const row of turn.rows) {
+      if (row.kind === "tool" && taskName(row.text)) {
+        taskRows.push({
+          row,
+          ...(row.requestExecutionId === undefined ? {} : { requestExecutionId: row.requestExecutionId }),
+          ...(row.runId === undefined ? {} : { runId: row.runId }),
+        });
       }
     }
-    // Legacy records may not carry the Session run id at all; only then does
-    // the per-Agent run id become the pairing key.
-    const usesSessionRun = taskRows.some((call) => call.requestExecutionId !== undefined);
-    const callMatches = (call: { requestExecutionId?: string; runId?: string }, parentRunId: string): boolean =>
-      usesSessionRun ? call.requestExecutionId === parentRunId : call.runId === parentRunId;
-    const byRun = new Map<string, LedgerSubagent[]>();
-    const unmatched: LedgerSubagent[] = [];
-    for (const child of children) {
-      const count = allEntries.filter((entry) => entry.agentId === child.id && isLedgerEntry(entry)).length;
-      const subagent: LedgerSubagent = {
-        id: child.id, label: child.label, count, matched: false,
-        ...(child.usage === undefined ? {} : { usage: child.usage }),
-        ...(child.parentRunId === undefined ? {} : { parentRunId: child.parentRunId }),
-      };
-      subagents.push(subagent);
-      if (child.parentRunId === undefined) { unmatched.push(subagent); continue; }
-      const group = byRun.get(child.parentRunId) ?? [];
-      group.push(subagent);
-      byRun.set(child.parentRunId, group);
-    }
-    for (const [parentRunId, group] of byRun) {
-      const calls = taskRows.filter((call) => callMatches(call, parentRunId))
-        .sort((left, right) => (timestampNumber(left.row.time) ?? 0) - (timestampNumber(right.row.time) ?? 0));
-      group.forEach((subagent, position) => {
-        const call = calls[position];
-        if (call === undefined) { unmatched.push(subagent); return; }
-        subagent.matched = true;
-        call.row.subagentId = subagent.id;
-        call.row.subagentLabel = subagent.label;
-        call.row.subagentCount = subagent.count;
-        if (subagent.usage !== undefined) call.row.subagentUsage = subagent.usage;
-        // The result event that follows the call carries the sub-agent summary.
-        const result = allEntries
-          .filter((entry) => entry.agentId === rootId && entry.kind === "tool" && taskName(entry.label)
-            && (entry.eventType === "tool.completed" || entry.eventType === "tool_execution_end")
-            && (usesSessionRun ? entry.requestExecutionId === parentRunId : entry.runId === parentRunId)
-            && entry.id !== call.row.entryId)
-          .sort((left, right) => (timestampNumber(left.timestamp) ?? 0) - (timestampNumber(right.timestamp) ?? 0))
-          .find((entry) => (timestampNumber(entry.timestamp) ?? 0) >= (timestampNumber(call.row.time) ?? 0));
-        if (result !== undefined) call.row.taskResultEntryId = result.id;
-      });
-    }
-    for (const subagent of unmatched) {
-      const childEntries = allEntries.filter((entry) => entry.agentId === subagent.id && isLedgerEntry(entry));
-      const firstTime = timestampNumber(childEntries[0]?.timestamp ?? null);
-      // The child numbers its own turns inside its run; place the group by the
-      // parent's recorded time range, never by the child's turn number.
-      const target = turnsOut.find((candidate) => {
-        const start = timestampNumber(candidate.start), end = timestampNumber(candidate.end);
-        return firstTime !== null && start !== null && end !== null && firstTime >= start && firstTime <= end;
-      }) ?? (firstTime === null ? undefined : turnsOut.find((candidate) => {
-        const start = timestampNumber(candidate.start);
-        return start !== null && start >= firstTime;
-      })) ?? turnsOut.at(-1);
-      const bucket = target ?? { turn: null, rows: [], start: null, end: null };
-      if (target === undefined) turnsOut.push(bucket);
-      bucket.rows.push({
-        key: `subagent-group:${subagent.id}`,
-        kind: "subagent-group",
-        text: subagent.label,
-        subagentId: subagent.id,
-        subagentLabel: subagent.label,
-        subagentCount: subagent.count,
-        turn: bucket.turn,
-        time: childEntries[0]?.timestamp ?? null,
-      });
-    }
+  }
+  // Legacy records may not carry the Session run id at all; only then does
+  // the per-Agent run id become the pairing key.
+  const usesSessionRun = taskRows.some((call) => call.requestExecutionId !== undefined);
+  const callMatches = (call: { requestExecutionId?: string; runId?: string }, parentRunId: string): boolean =>
+    usesSessionRun ? call.requestExecutionId === parentRunId : call.runId === parentRunId;
+  const byRun = new Map<string, LedgerSubagent[]>();
+  const unmatched: LedgerSubagent[] = [];
+  for (const subagent of directChildren) {
+    if (subagent.parentRunId === undefined) { unmatched.push(subagent); continue; }
+    const group = byRun.get(subagent.parentRunId) ?? [];
+    group.push(subagent);
+    byRun.set(subagent.parentRunId, group);
+  }
+  for (const [parentRunId, group] of byRun) {
+    const calls = taskRows.filter((call) => callMatches(call, parentRunId))
+      .sort((left, right) => (timestampNumber(left.row.time) ?? 0) - (timestampNumber(right.row.time) ?? 0));
+    group.forEach((subagent, position) => {
+      const call = calls[position];
+      if (call === undefined) { unmatched.push(subagent); return; }
+      subagent.matched = true;
+      call.row.subagentId = subagent.id;
+      call.row.subagentLabel = subagent.label;
+      call.row.subagentCount = subagent.count;
+      if (subagent.usage !== undefined) call.row.subagentUsage = subagent.usage;
+      // The result event that follows the call carries the sub-agent summary.
+      const result = allEntries
+        .filter((entry) => entry.agentId === ledgerId && entry.kind === "tool" && taskName(entry.label)
+          && (entry.eventType === "tool.completed" || entry.eventType === "tool_execution_end")
+          && (usesSessionRun ? entry.requestExecutionId === parentRunId : entry.runId === parentRunId)
+          && entry.id !== call.row.entryId)
+        .sort((left, right) => (timestampNumber(left.timestamp) ?? 0) - (timestampNumber(right.timestamp) ?? 0))
+        .find((entry) => (timestampNumber(entry.timestamp) ?? 0) >= (timestampNumber(call.row.time) ?? 0));
+      if (result !== undefined) call.row.taskResultEntryId = result.id;
+    });
+  }
+  for (const subagent of unmatched) {
+    const childEntries = allEntries.filter((entry) => entry.agentId === subagent.id && isLedgerEntry(entry));
+    const firstTime = timestampNumber(childEntries[0]?.timestamp ?? null);
+    // The child numbers its own turns inside its run; place the group by the
+    // parent's recorded time range, never by the child's turn number.
+    const target = turnsOut.find((candidate) => {
+      const start = timestampNumber(candidate.start), end = timestampNumber(candidate.end);
+      return firstTime !== null && start !== null && end !== null && firstTime >= start && firstTime <= end;
+    }) ?? (firstTime === null ? undefined : turnsOut.find((candidate) => {
+      const start = timestampNumber(candidate.start);
+      return start !== null && start >= firstTime;
+    })) ?? turnsOut.at(-1);
+    const bucket = target ?? { turn: null, rows: [], start: null, end: null };
+    if (target === undefined) turnsOut.push(bucket);
+    bucket.rows.push({
+      key: `subagent-group:${subagent.id}`,
+      kind: "subagent-group",
+      text: subagent.label,
+      subagentId: subagent.id,
+      subagentLabel: subagent.label,
+      subagentCount: subagent.count,
+      turn: bucket.turn,
+      time: childEntries[0]?.timestamp ?? null,
+    });
   }
 
   // The header shows the first request once, with the prompt and tool catalog

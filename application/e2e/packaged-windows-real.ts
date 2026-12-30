@@ -30,7 +30,10 @@ import {
 
 export async function prepareElectronRealSession(
   info: TestInfo,
-  { expectEmptyModels = false } = {},
+  { expectEmptyModels = false, startupTimeoutMs = PACKAGED_L5_CLIENT_STARTUP_TIMEOUT_MS }: {
+    expectEmptyModels?: boolean;
+    startupTimeoutMs?: number;
+  } = {},
 ): Promise<{
   client: PackagedClientHandle;
   headers: Record<string, string>;
@@ -58,7 +61,7 @@ export async function prepareElectronRealSession(
       windowsL5: info,
       userDataDir,
       dataDir,
-      startupTimeoutMs: PACKAGED_L5_CLIENT_STARTUP_TIMEOUT_MS,
+      startupTimeoutMs,
       windowSize: { width: 1_440, height: 960 },
     });
     ownedClient = client;
