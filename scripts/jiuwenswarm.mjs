@@ -294,6 +294,35 @@ function run(command, args, { cwd, env, timeoutMs = EXEC_TIMEOUT_MS } = {}) {
   });
 }
 
+/**
+ * Provisioning `uv sync` fetches openjiuwen from gitcode; retry a transient
+ * fetch failure a bounded number of times with backoff and per-attempt logging
+ * (mirrors scripts/jiuwenswarm.sh run_uv_step). Exhaustion rethrows with the
+ * SWARM_UNAVAILABLE token so the fail-closed setup outcome is unchanged.
+ */
+async function runUvProvisioningStep(cfg, label, action) {
+  const maxAttempts = 3;
+  let delayMs = 1000;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    process.stderr.write(`JiuwenSwarm: ${label} attempt ${attempt}/${maxAttempts}...\n`);
+    await diag(cfg, `${label} attempt ${attempt}/${maxAttempts}`);
+    try {
+      return await action();
+    } catch (error) {
+      const detail = errSummary(error);
+      if (attempt === maxAttempts) {
+        await diag(cfg, `${label} attempt ${attempt}/${maxAttempts} failed; giving up — ${detail}`);
+        process.stderr.write(`JiuwenSwarm: ${label} attempt ${attempt}/${maxAttempts} failed; giving up (SWARM_UNAVAILABLE).\n`);
+        throw new Error(`SWARM_UNAVAILABLE: JiuwenSwarm ${label} failed after ${maxAttempts} attempts: ${detail}`, { cause: error });
+      }
+      await diag(cfg, `${label} attempt ${attempt}/${maxAttempts} failed; retrying in ${delayMs / 1000}s — ${detail}`);
+      process.stderr.write(`JiuwenSwarm: ${label} attempt ${attempt}/${maxAttempts} failed; retrying in ${delayMs / 1000}s...\n`);
+      await delay(delayMs);
+      delayMs *= 2;
+    }
+  }
+}
+
 /** run() 的诊断版：起止/耗时/失败摘要（含 stderr 尾部）都落诊断文件。 */
 async function runLogged(cfg, label, command, args, opts = {}) {
   const started = Date.now();
@@ -576,13 +605,15 @@ export async function cmdSetup(cfg = jwConfig()) {
     // here too. The CI contract check restores pytest itself
     // (.ci/run-research-python.sh) and drives the bash path, so nothing
     // consumes the dev groups from this venv.
-    await run("uv", ["sync", "--python", "3.12", "--no-default-groups"], {
-      cwd: cfg.src,
-      env: {
-        UV_HTTP_TIMEOUT: process.env.UV_HTTP_TIMEOUT ?? "300",
-        ...(process.env.SCIENCE_AGENT_PYPI_INDEX ? { UV_DEFAULT_INDEX: process.env.SCIENCE_AGENT_PYPI_INDEX } : {}),
-      },
-    });
+    const uvEnv = {
+      UV_HTTP_TIMEOUT: process.env.UV_HTTP_TIMEOUT ?? "300",
+      ...(process.env.SCIENCE_AGENT_PYPI_INDEX ? { UV_DEFAULT_INDEX: process.env.SCIENCE_AGENT_PYPI_INDEX } : {}),
+    };
+    await runUvProvisioningStep(cfg, "uv sync", () =>
+      run("uv", ["sync", "--python", "3.12", "--no-default-groups"], {
+        cwd: cfg.src,
+        env: uvEnv,
+      }));
     // [W39] assemble-backend's freeze build runs PyInstaller FROM THIS venv
     // ("Build contract: PyInstaller runs from the staged tree's OWN venv
     // python"), but PyInstaller lives in the jw pyproject's `dev` extra —
@@ -600,13 +631,11 @@ export async function cmdSetup(cfg = jwConfig()) {
     const probe = spawnSync(venvPy, ["-c", "import PyInstaller"], { stdio: "ignore", windowsHide: true });
     if (probe.status !== 0) {
       process.stderr.write("JiuwenSwarm: installing the freeze build tool (pyinstaller 6.20.0, hooks-contrib 2026.4)...\n");
-      await run("uv", ["pip", "install", "--python", venvPy, "pyinstaller==6.20.0", "pyinstaller-hooks-contrib==2026.4"], {
-        cwd: cfg.src,
-        env: {
-          UV_HTTP_TIMEOUT: process.env.UV_HTTP_TIMEOUT ?? "300",
-          ...(process.env.SCIENCE_AGENT_PYPI_INDEX ? { UV_DEFAULT_INDEX: process.env.SCIENCE_AGENT_PYPI_INDEX } : {}),
-        },
-      });
+      await runUvProvisioningStep(cfg, "uv pip install", () =>
+        run("uv", ["pip", "install", "--python", venvPy, "pyinstaller==6.20.0", "pyinstaller-hooks-contrib==2026.4"], {
+          cwd: cfg.src,
+          env: uvEnv,
+        }));
     }
   }
   await mkdir(cfg.dataDir, { recursive: true });
