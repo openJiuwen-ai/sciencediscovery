@@ -122,6 +122,12 @@ export function createEvolveTools(runtime?: EvolveToolRuntime): AgentTool[] {
       // a model has to unescape before it can write the file back.
       const { bestSource, ...figures } = summary;
       const text = [JSON.stringify(figures)];
+      if (summary.usageUnknown) {
+        // The figures alone would let `tokens: 0` pass for an exact spend. Say
+        // what the number is so the agent reports it as unknown (#1680 review).
+        text.push("Token usage was not fully reported by the provider: `tokens` is a lower bound, "
+          + "not an exact total. Tell the user the spend is unknown instead of reporting that number as the total.");
+      }
       if (bestSource !== undefined) {
         const cut = summary.bestSourceTruncated
           ? ` (first ${bestSource.length} of ${summary.bestSourceTruncated.chars} characters; the rest is in ${summary.resultArtifact ?? "the result artifact"})`

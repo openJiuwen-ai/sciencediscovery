@@ -157,6 +157,21 @@ test("a search with no winner returns just the figures", async () => {
   const text = ((await get.execute("call", {} as never, new AbortController().signal)).content[0] as { text: string }).text;
   assert.ok(!text.includes("<best_candidate"));
   assert.equal(JSON.parse(text).status, "running");
+  assert.doesNotMatch(text, /lower bound/, "a fully reported run says nothing about unknown usage");
+});
+
+test("an incomplete token total is labelled for the agent, not left as a definite zero", async () => {
+  const get = createEvolveTools(runtime({ getEvolveRun: async () => ({
+    baselineScore: null, bestScore: null, bestTestScore: null, candidates: 6,
+    id: "run-1680", status: "failed" as const, tokens: 0, usageUnknown: true as const,
+  }) })).find((tool) => tool.name === "get_evolve_run")!;
+  const text = ((await get.execute("call", {} as never, new AbortController().signal)).content[0] as { text: string }).text;
+  const [figures, warning] = text.split("\n");
+  // The machine-readable half carries the marker; the sentence tells the model
+  // what to do with it instead of quoting `tokens: 0` as the total.
+  assert.equal(JSON.parse(figures!).usageUnknown, true);
+  assert.match(warning!, /lower bound/);
+  assert.match(warning!, /unknown/);
 });
 
 test("Idea Tree status reader returns the actual background research to the agent", async () => {

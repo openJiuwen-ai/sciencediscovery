@@ -93,6 +93,10 @@ export interface EvolveRunView {
   stopReason?: string;
   expansionsPlanned?: number;
   tokens: number;
+  /** The reported token total is only a lower bound: at least one model call
+   *  never reported its usage. False for a run whose every call reported one,
+   *  and for a stream that predates the marker — an old log is not guessed at. */
+  usageUnknown: boolean;
 }
 
 export function emptyRunView(): EvolveRunView {
@@ -107,6 +111,7 @@ export function emptyRunView(): EvolveRunView {
     rootVisits: 0,
     status: "pending",
     tokens: 0,
+    usageUnknown: false,
   };
 }
 
@@ -220,7 +225,14 @@ function applyEvent(state: EvolveRunView, event: EvolveEvent): EvolveRunView {
       }));
 
     case "cost":
-      return { ...state, costCents: event.cents, tokens: event.tokens };
+      // Set-and-keep: a later successful call cannot recover an earlier call's
+      // missing usage, so a known cost event must not clear the marker.
+      return {
+        ...state,
+        costCents: event.cents,
+        tokens: event.tokens,
+        usageUnknown: state.usageUnknown || event.usageUnknown === true,
+      };
 
     case "search_finished":
       return {

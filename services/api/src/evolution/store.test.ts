@@ -134,6 +134,31 @@ test("a created run round-trips and starts at the zero watermark", async () => {
   }
 });
 
+test("an unknown-usage marker is persisted, and a record without one stays known", async () => {
+  const dataDir = temporaryDataDir("evolution-usage-unknown");
+  const store = new EvolutionStore(dataDir);
+  try {
+    await store.initialize();
+    const run = await store.createRun({ goal: goal(), sessionId: "s1" });
+    const file = join(dataDir, "evolution", "runs", run.id, "run.json");
+
+    // A created run is known to have spent nothing yet: no marker.
+    assert.equal(run.usageUnknown, undefined);
+
+    await store.patchRun(run.id, { tokens: 0, usageUnknown: true });
+    assert.equal((await store.readRun(run.id))?.usageUnknown, true);
+    assert.match(await readFile(file, "utf8"), /"usageUnknown": true/);
+
+    // A record written before the field existed must read back as known, not
+    // be retroactively guessed into "unknown".
+    await writeFile(file, (await readFile(file, "utf8"))
+      .replace(/,?\s*"usageUnknown":\s*true/, ""));
+    assert.equal((await store.readRun(run.id))?.usageUnknown, undefined);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
+
 test("listRuns filters by session and returns newest first", async () => {
   const dataDir = temporaryDataDir("evolution-list");
   const store = new EvolutionStore(dataDir);
