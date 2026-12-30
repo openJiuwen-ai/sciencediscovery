@@ -158,6 +158,14 @@ export interface ExecutorConfig extends SandboxRuntimeConfig {
   npuDeviceProbe?: (requested: readonly number[]) => Promise<NpuInventory>;
   /** Packaged Python interpreter used when no managed environment is selected. */
   pythonPath?: string;
+  /**
+   * Use the OS account's real `HOME` (`userInfo().homedir`) for POSIX
+   * `executeHostShell` runs instead of isolating `HOME` to `workspaceRoot`.
+   * Enabled only when the operator explicitly opted into unsandboxed host
+   * execution (`SCIENCE_AGENT_HOST_HOME=1`), never on automatic probe-failure
+   * fallbacks (#3160).
+   */
+  hostHome?: boolean;
   /** Wall-clock limit for a single execution. */
   execTimeoutMs: number;
   /** Workspace total quota in bytes; 0 disables. */
@@ -1934,6 +1942,8 @@ export function buildDirectLaunch(options: {
   envProfile?: SessionEnvProfile;
   /** Read-only GitHub token exported as GH_TOKEN for this execution only. */
   githubReadToken?: string;
+  /** Override `HOME` for explicit host-mode runs; defaults to `workspaceRoot`. */
+  home?: string;
   executable: string;
   language: "python" | "r" | "shell";
   pathEnv: string;
@@ -1951,7 +1961,7 @@ export function buildDirectLaunch(options: {
     }
   }
   env.PATH = options.pathEnv;
-  env.HOME = options.workspaceRoot;
+  env.HOME = options.home ?? options.workspaceRoot;
   if (options.language === "python") env.PYTHONNOUSERSITE = "1";
   if (options.skillRoots) {
     env[SKILL_PACKAGES_ENVIRONMENT_VARIABLE] = options.skillRoots.packagesRoot;
@@ -2722,6 +2732,8 @@ export async function executeShell(
     command: request.code,
     cwd: launch.hostCwd ?? launch.chdir,
     platform: process.platform,
+    externalWorkspace: Boolean(request.workspaceExternalRoot),
+    remoteRunner: Boolean(request.runnerWorkspaceKey),
     networkPolicy: networkAccess.mode,
     ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
   });
@@ -2841,7 +2853,7 @@ export async function executeDirectShell(
       signal.throwIfAborted();
       return await spawnSandboxProcess(config, launch, ["--noprofile", "--norc", "-euo", "pipefail", "-s"], "baseline");
     }));
-  const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none");
+  const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none", { hostHome: true });
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const allPaths = [...after.keys()];
   const relatedPaths = [...new Set([...before.keys(), ...allPaths])];
@@ -2971,6 +2983,7 @@ async function executeHostShell(
   return await runDirectShell(config, request, signal, envProfile, egress, ptc, onOutput, {
     environmentRevisionId: runtime?.revision.id ?? SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
     executable,
+    ...(config.hostHome ? { home: userInfo().homedir } : {}),
     pathEnv: [
       ...(runtime ? condaActivationPaths(runtime.prefixPath) : []),
       process.env.PATH ?? "",
@@ -2982,6 +2995,7 @@ async function executeHostShell(
 interface DirectShellSource {
   environmentRevisionId: string;
   executable: string;
+  home?: string;
   pathEnv: string;
 }
 
@@ -3028,6 +3042,7 @@ async function runDirectShell(
     egress,
     envProfile,
     githubReadToken: request.githubReadToken,
+    ...(source.home ? { home: source.home } : {}),
     executable: source.executable,
     language: "shell",
     pathEnv: source.pathEnv,
@@ -3057,6 +3072,9 @@ async function runDirectShell(
   ));
   const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none", {
     ...directShellFailureContext(request.code, chdir, process.platform, source.pathEnv),
+    hostHome: source.home !== undefined,
+    externalWorkspace: Boolean(request.workspaceExternalRoot),
+    remoteRunner: Boolean(request.runnerWorkspaceKey),
     networkPolicy: networkAccess.mode,
   });
 
