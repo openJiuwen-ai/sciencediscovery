@@ -42,7 +42,9 @@ function extractFunction(src: string, signature: string): string {
 test("[2506] every startupFlow call goes through runStartupFlow", () => {
   const wrapper = extractFunction(mainSrc, "function runStartupFlow(");
   assert.ok(wrapper, "runStartupFlow must exist");
-  assert.match(wrapper, /startupFlow\(proxyEnv\)\.catch\(/, "the wrapper is what catches the rejection");
+  assert.match(wrapper, /startupFlow\(proxyEnv,\s*attempt\)/, "the wrapper starts the guarded startup flow");
+  assert.match(wrapper, /\.catch\(async \(err\) =>/, "the wrapper is what catches the rejection");
+  assert.match(wrapper, /surfaceStartupFailure\(err\)/, "the wrapper routes failures to the visible error state");
 
   // Strip the wrapper; the only `startupFlow(` left must be the definition.
   const rest = code.replace(extractFunction(code, "function runStartupFlow("), "");
