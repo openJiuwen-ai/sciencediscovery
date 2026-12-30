@@ -32,7 +32,7 @@ import { act, create } from "./support/dom-renderer.js";
 afterEach(() => setLanguage("zh-CN"));
 
 function render(
-  notice?: { reason: "stopped" | "unstarted" } | { reason: "confirm"; step?: number; total?: number },
+  notice?: { reason: "stopped" | "unstarted" | "limit" } | { reason: "confirm"; step?: number; total?: number },
   busy = false,
 ): string {
   return renderToStaticMarkup(
@@ -63,6 +63,33 @@ test("a refused create_evolve_run is described as such", () => {
   assert.match(html, /data-reason="unstarted"/);
   assert.match(html, /调用过 create_evolve_run/);
   assert.doesNotMatch(html, /同一步已经自动推过一次/);
+  assert.ok(html.includes(TEXT.evolve.checkpoint.autoResume));
+});
+
+test("a design that reached the automatic turn limit says so instead of blaming a repeated step", () => {
+  // #3084: stopping on the cap is a different fact from refusing one repeated
+  // step, and the notice has to name the automatic paid-turn limit explicitly.
+  const html = render({ reason: "limit" });
+  assert.match(html, /role="status"/);
+  assert.match(html, /class="evolve-stall" data-reason="limit"/);
+  assert.match(html, /自动续跑已达上限/);
+  assert.match(html, /8 次自动付费回合/);
+  // Not the repeated-step wording.
+  assert.doesNotMatch(html, /同一步已经自动推过一次/);
+  assert.doesNotMatch(html, /搜索还没开始/);
+  // The reader can still continue by hand.
+  assert.ok(html.includes(TEXT.evolve.checkpoint.autoResume));
+  assert.match(html, /class="evolve-stall-action"/);
+});
+
+test("the limit notice works in English too", () => {
+  setLanguage("en");
+  const html = render({ reason: "limit" });
+  assert.match(html, /data-reason="limit"/);
+  assert.match(html, /Automatic turn limit reached/);
+  assert.match(html, /8 automatic paid turns/);
+  assert.doesNotMatch(html, /already carried once/);
+  assert.doesNotMatch(html, /search has not started/);
   assert.ok(html.includes(TEXT.evolve.checkpoint.autoResume));
 });
 

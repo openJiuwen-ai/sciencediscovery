@@ -149,9 +149,10 @@ async function waitForRunTerminal(
   return current;
 }
 
-test.beforeEach(() => {
+test.beforeEach(({}, testInfo) => {
   if (process.env.CI_ALLOW_REAL !== "1" && process.env.E2E_REAL !== "1") {
-    throw new Error("BLOCKED: explicitly set E2E_REAL=1 or CI_ALLOW_REAL=1 before real execution");
+    testInfo.annotations.push({ type: "BLOCKED", description: "requires CI_ALLOW_REAL=1 or E2E_REAL=1" });
+    test.skip(true, "BLOCKED: explicitly set E2E_REAL=1 or CI_ALLOW_REAL=1 before real execution");
   }
 });
 
@@ -384,7 +385,50 @@ test.describe("memory-declare-real.spec", {
         await expect(card.locator(".memory-facts, .evidence-detail").first(), "the card must show the record's own fields").toBeVisible({ timeout: 60_000 });
         if (chipAlias.startsWith("sourcefile")) {
           await expect(card, "a File chip must name the uploaded file").toContainText(SOURCE_NAME, { timeout: 60_000 });
+          // E2E-M07-16: the card exposes the SourceFile's own fields (name,
+          // path, media type, recorded time) and offers no delete action.
+          const facts = card.locator(".memory-facts");
+          await expect(facts, "the SourceFile card names the uploaded file").toContainText(SOURCE_NAME, { timeout: 60_000 });
+          await expect(facts, "the SourceFile card records its media type").toContainText(/text\/csv|CSV/u);
+          await expect(facts.locator(".memory-fact").filter({ hasText: "记录时间" })).toContainText(/\S/u);
+          await expect(card.getByRole("button", { name: "删除这条记忆" })).toHaveCount(0);
+        } else if (chipAlias.startsWith("evidence")) {
+          // Evidence meta fields: each present field is rendered, absent ones
+          // are omitted; 溯源 shows its upstream source card.
+          await expect(card.locator(".evidence-content-text").first(), "the Evidence claim is shown").toBeVisible({ timeout: 60_000 });
+          await expect(card.locator(".evidence-meta-prop").first(), "the Evidence metadata strip is rendered").toBeVisible();
+          await card.getByRole("button", { name: "溯源" }).click();
+          await expect(card.locator(".evidence-source-paper").first(), "a source card is rendered").toBeVisible({ timeout: 60_000 });
+          if (await card.getByText(SOURCE_NAME, { exact: true }).count() > 0) {
+            const sourceCard = card.locator(".evidence-source-paper").filter({ hasText: SOURCE_NAME });
+            await expect(sourceCard.locator("a.evidence-source-paper-link"), "a CSV source offers a download link").toHaveAttribute("download", SOURCE_NAME);
+          }
         }
+      });
+
+      await journey.step("Reopen the report after a reload and verify the citation still resolves", "The persisted chip resolves to the same registered node after the page reloads.", async () => {
+        // Reload through the product so both the report version and the
+        // citation map are read from the persisted Store again.
+        await openSession(page, fixture!);
+        const panel = page.locator("aside.workspace-panel");
+        const toggle = page.getByRole("button", { name: "工作区面板" });
+        if (await toggle.isVisible().catch(() => false)) await toggle.click();
+        const artifactsTab = panel.getByRole("tab", { name: "产物" });
+        await expect(artifactsTab).toBeVisible({ timeout: 60_000 });
+        if (await artifactsTab.getAttribute("aria-selected") !== "true") await artifactsTab.click();
+        const row = panel.locator(".panel-list-row", { hasText: report!.name });
+        await expect(row.first()).toBeVisible({ timeout: 120_000 });
+        await row.first().click();
+        const reportBody = panel.locator(".doc-body");
+        const chip = reportBody.getByRole("button", { name: chipAlias, exact: true }).first();
+        await expect(chip, "the persisted citation chip renders after reload").toBeVisible({ timeout: 60_000 });
+        await chip.click();
+        const card = page.getByRole("dialog", { name: "科学记忆" });
+        await expect(card, "the persisted citation still resolves after reload").toBeVisible({ timeout: 60_000 });
+        await expect(card).not.toContainText("没有找到这条记忆");
+        await expect(card).not.toContainText("暂时无法定位");
+        await page.keyboard.press("Escape");
+        await expect(card).toHaveCount(0);
       });
 
       await journey.step("Trace provenance from the cited record and from the report", "The trace answers with a chain or an explicit reason, never a blank body.", async () => {

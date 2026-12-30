@@ -495,6 +495,136 @@ test("manual review selects report deliverables and ignores code/data Artifacts"
   await coordinator.cancelSession(session.id);
 });
 
+test("declared JSON report queues Quick automatic review even when the Session level is Deep", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-json-auto-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer JSON automatic");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  await store.updateReviewerSpecialistSettings({ enabled: true });
+  await store.updateSessionReviewerSpecialistSettings(session.id, { automaticReviewEnabled: true, level: "deep" });
+  const report = await store.createArtifactVersion({
+    content: { hash: "b".repeat(64), size: 2 }, kind: "json", logicalName: "report.json", mediaType: "application/json",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.json",
+  });
+  const coordinator = new ReviewerAuditCoordinator(store, { run: async () => [] }, { quickBatchQuietMs: 500 });
+  const task = await coordinator.enqueueArtifactVersion({
+    artifactVersionId: report.version.id,
+    contentHash: report.version.content.hash,
+    mediaType: report.version.mediaType,
+    sessionId: session.id,
+  });
+  assert.ok(task);
+  assert.equal(task.origin, "artifact_registered");
+  assert.equal(task.reviewLevel, "quick", "declared JSON forces Quick despite the Deep Session level");
+  await coordinator.cancelSession(session.id);
+});
+
+test("undeclared dataset and intermediate JSON stays outside automatic and manual review candidates", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-json-undeclared-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer undeclared JSON");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  await store.updateReviewerSpecialistSettings({ enabled: true });
+  await store.updateSessionReviewerSpecialistSettings(session.id, { automaticReviewEnabled: true, level: "deep" });
+  const report = await store.createArtifactVersion({
+    content: { hash: "c".repeat(64), size: 1 }, kind: "markdown", logicalName: "report.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "report.md",
+  });
+  const coordinator = new ReviewerAuditCoordinator(store, { run: async () => [] }, { quickBatchQuietMs: 500 });
+  for (const [hash, origin] of [
+    ["d".repeat(64), "user_upload"],
+    ["e".repeat(64), "mcp_download"],
+    ["f".repeat(64), "server_generated"],
+    ["1".repeat(64), "legacy_auto"],
+  ] as const) {
+    const json = await store.createArtifactVersion({
+      content: { hash, size: 2 }, kind: "dataset", logicalName: `${origin}.json`, mediaType: "application/json",
+      origin, sessionId: session.id, sourcePath: `${origin}.json`,
+    });
+    assert.equal(await coordinator.enqueueArtifactVersion({
+      artifactVersionId: json.version.id,
+      contentHash: json.version.content.hash,
+      mediaType: json.version.mediaType,
+      sessionId: session.id,
+    }), undefined, `${origin} JSON is not an automatic candidate`);
+  }
+  const task = await coordinator.enqueueManual(session.id, "manual-undeclared-json");
+  assert.deepEqual(task.artifactVersionIds, [report.version.id]);
+  await coordinator.cancelSession(session.id);
+});
+
+test("manual JSON-only review at Deep Session level queues Quick without Deep credentials", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-json-manual-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer JSON manual");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  await store.updateReviewerSpecialistSettings({ enabled: true });
+  await store.updateSessionReviewerSpecialistSettings(session.id, { automaticReviewEnabled: false, level: "deep" });
+  const report = await store.createArtifactVersion({
+    content: { hash: "2".repeat(64), size: 2 }, kind: "json", logicalName: "deliverable.json", mediaType: "application/json",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "deliverable.json",
+  });
+  const originalEnsure = store.ensureSecretKey.bind(store);
+  let secretKeyReads = 0;
+  store.ensureSecretKey = async () => {
+    secretKeyReads += 1;
+    return await originalEnsure();
+  };
+  const reviewed: ReviewerAuditTask[] = [];
+  const coordinator = new ReviewerAuditCoordinator(store, {
+    run: async (task) => {
+      reviewed.push(task);
+      return [];
+    },
+  }, { quickBatchQuietMs: 0 });
+  const task = await coordinator.enqueueManual(session.id, "manual-json-only");
+  assert.equal(task.reviewLevel, "quick");
+  assert.deepEqual(task.artifactVersionIds, [report.version.id]);
+  await waitFor(async () => (await store.listReviewerAuditTasks(session.id))[0]?.status === "completed");
+  assert.equal(reviewed[0]?.reviewLevel, "quick");
+  assert.equal(secretKeyReads, 0, "a Quick JSON-only manual review never resolves Deep credentials");
+  coordinator.close();
+});
+
+test("manual mixed review keeps narrative Deep and includes declared JSON Quick candidate", async (context) => {
+  const dataDir = resolve(process.cwd(), ".tmp", `reviewer-json-mixed-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => removeDataDir(dataDir));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const project = await store.createProject("Reviewer JSON mixed");
+  const session = await store.createSession(project.id, "Audit", {}, {}, { allowUnconfiguredModel: true });
+  await store.updateReviewerSpecialistSettings({ enabled: true });
+  await store.updateSessionReviewerSpecialistSettings(session.id, { automaticReviewEnabled: false, level: "deep" });
+  const report = await store.createArtifactVersion({
+    content: { hash: "3".repeat(64), size: 1 }, kind: "markdown", logicalName: "narrative.md", mediaType: "text/markdown",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "narrative.md",
+  });
+  const json = await store.createArtifactVersion({
+    content: { hash: "4".repeat(64), size: 2 }, kind: "json", logicalName: "summary.json", mediaType: "application/json",
+    origin: "llm_declared", sessionId: session.id, sourcePath: "summary.json",
+  });
+  const undeclared = await store.createArtifactVersion({
+    content: { hash: "5".repeat(64), size: 2 }, kind: "json", logicalName: "intermediate.json", mediaType: "application/json",
+    origin: "server_generated", sessionId: session.id, sourcePath: "intermediate.json",
+  });
+  const coordinator = new ReviewerAuditCoordinator(store, { run: async () => [] }, { quickBatchQuietMs: 500 });
+  const task = await coordinator.enqueueManual(session.id, "manual-mixed");
+  assert.equal(task.reviewLevel, "deep");
+  assert.deepEqual(new Set(task.artifactVersionIds), new Set([report.version.id, json.version.id]));
+  assert.ok(!task.artifactVersionIds.includes(undeclared.version.id));
+  await coordinator.cancelSession(session.id);
+});
+
 test("Session automatic-review settings skip background work but set the manual review level", async (context) => {
   const dataDir = resolve(process.cwd(), ".tmp", `reviewer-session-settings-${Date.now()}-${process.pid}`);
   await mkdir(dataDir, { recursive: true });

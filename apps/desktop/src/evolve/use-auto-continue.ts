@@ -166,6 +166,12 @@ export interface AutoContinueInput {
  *  past a turn that ended with nothing at all. */
 const STALLED_STEP = 0;
 
+/** The hard ceiling on automatic paid turns (both `auto_continue` and
+ *  `auto_resume`) for one design. A non-advancing sequence whose steps keep
+ *  changing cannot buy turns past this budget; the reader can still continue
+ *  by hand. The number matches the M10 E2E contract (`E2E-M10-REQ-05`). */
+export const AUTO_CONTINUE_TURN_LIMIT = 8;
+
 /** Why the client is no longer moving a design forward, or what it is waiting
  *  for.
  *
@@ -174,7 +180,10 @@ const STALLED_STEP = 0;
  *  answered. `unstarted` is a turn that called `create_evolve_run` and still
  *  produced no search — the call did not go through, and the answer in the
  *  conversation holds the reason. Both leave an unattended design idle, and both
- *  need the reader to know it.
+ *  need the reader to know it. `limit` is the per-design automatic paid-turn
+ *  budget running out, whether the ending was a card or a cardless stall: no
+ *  more automatic turns are sent, and the notice says the limit was reached
+ *  rather than blaming a repeated step.
  *
  *  `confirm` is a different thing entirely: a design started *with* pauses, whose
  *  turn ended on a checkpoint written as prose. The design is waiting for the
@@ -188,7 +197,7 @@ const STALLED_STEP = 0;
  *  an ambiguous answer must not send a numbered confirmation for the wrong
  *  step. */
 export type AutoContinueNotice =
-  | { reason: "stopped" | "unstarted" }
+  | { reason: "stopped" | "unstarted" | "limit" }
   | { reason: "confirm"; step?: number; total?: number };
 
 /** What the hook did to the conversation, for the transcript to draw.
@@ -222,6 +231,38 @@ interface Anchored<T> {
   value: T;
 }
 
+/** Everything one design's automatic continuation has spent and carried.
+ *
+ *  The design is the anchor: a new `/evolve-design` starts a fresh budget and
+ *  a fresh set of carried keys, while an unreadable transcript (`design`
+ *  undefined) stays on the design this record was already bound to. The set
+ *  holds every `autoContinueKey` this design has already triggered — not just
+ *  the last one — so alternating or reworded non-advancing steps cannot buy
+ *  another turn. */
+interface AutoContinueBudget {
+  sessionId?: string;
+  design?: string;
+  carried: Set<string>;
+  turns: number;
+}
+
+function rekeyCarried(
+  carried: Set<string>,
+  sessionId: string | undefined,
+  fromDesign: string | undefined,
+  toDesign: string | undefined,
+): Set<string> {
+  if (fromDesign === toDesign) return carried;
+  const session = sessionId ?? "";
+  const fromPrefix = `${session}\u0000${fromDesign ?? ""}\u0000`;
+  const toPrefix = `${session}\u0000${toDesign ?? ""}\u0000`;
+  const rekeyed = new Set<string>();
+  for (const key of carried) {
+    rekeyed.add(key.startsWith(fromPrefix) ? `${toPrefix}${key.slice(fromPrefix.length)}` : key);
+  }
+  return rekeyed;
+}
+
 function lastTurnCalled(run: RunStreamState, name: string): boolean {
   return (run.turns.at(-1)?.tools ?? []).some((tool) => tool.trace.name === name);
 }
@@ -230,12 +271,12 @@ export function useAutoContinue({
   checkpointMode, design, running, run, searchStarted, sendAutoContinuation, sessionId,
 }: AutoContinueInput): AutoContinueState {
   const wasRunning = useRef(false);
-  /** The ending already carried forward, as `autoContinueKey` spells it. A
-   *  model that ends on the same step twice — reworded or not — is not
-   *  answered twice, which would be a loop with a paid model call in it,
-   *  while a new design that happens to stop on the same step number still
-   *  is. */
-  const carried = useRef<string | undefined>(undefined);
+  /** The automatic turns already spent and the endings already carried for
+   *  the current design. A model that ends on any carried step again —
+   *  reworded or not — is not answered twice, and the total of automatic
+   *  sends is hard-capped so an ever-changing sequence cannot keep buying
+   *  paid turns. A new design or Session starts a clean record. */
+  const budget = useRef<AutoContinueBudget | undefined>(undefined);
   /** The step whose push was refused, for the card to show. State, not a ref:
    *  the transcript has to re-render for the reason to be on screen. */
   const [refusedStep, setRefusedStep] = useState<number | undefined>(undefined);
@@ -268,6 +309,30 @@ export function useAutoContinue({
   const writeNotice = (next: AutoContinueNotice | undefined, forDesign?: string) => {
     noticed.current = next === undefined ? undefined : { design: forDesign, value: next };
     setNotice(next);
+  };
+  /** The record for the design this ending belongs to, resetting on a new
+   *  Session or a different design anchor. An undefined anchor keeps the
+   *  current record (transcript lag after an automatic push), and an anchor
+   *  that first appears is bound to it, together with any keys already
+   *  carried under the unknown anchor. */
+  const currentBudget = (): AutoContinueBudget => {
+    const existing = budget.current;
+    if (existing === undefined || existing.sessionId !== sessionId) {
+      const next: AutoContinueBudget = { sessionId, design, carried: new Set(), turns: 0 };
+      budget.current = next;
+      return next;
+    }
+    if (existing.design === undefined) {
+      if (design !== undefined) {
+        existing.carried = rekeyCarried(existing.carried, sessionId, undefined, design);
+        existing.design = design;
+      }
+    } else if (design !== undefined && design !== existing.design) {
+      const next: AutoContinueBudget = { sessionId, design, carried: new Set(), turns: 0 };
+      budget.current = next;
+      return next;
+    }
+    return existing;
   };
 
   /** Keep an anchored stop attached to the design it describes: bind it when
@@ -323,19 +388,30 @@ export function useAutoContinue({
     const answer = lastAnswer(run);
     const next = answer === undefined ? undefined : trailingAutoStep(answer);
     if (next !== undefined) {
-      const key = autoContinueKey(sessionId, design, next.step);
-      if (carried.current === key) {
+      const record = currentBudget();
+      const activeDesign = record.design;
+      const key = autoContinueKey(sessionId, activeDesign, next.step);
+      if (record.turns >= AUTO_CONTINUE_TURN_LIMIT) {
+        // The design has already spent its automatic-turn budget. Another
+        // paid continuation is refused whatever step this ending names, and
+        // the notice says the limit was reached rather than blaming a repeat.
+        writeRefused(undefined);
+        writeNotice({ reason: "limit" }, activeDesign);
+        return;
+      }
+      if (record.carried.has(key)) {
         // The step came back after it was already carried. Pushing it again is
         // a paid turn answering the same card, so the client stops here — and
         // says so, because otherwise the design is a folded record with
         // nothing to press and no sign of why it stopped.
         writeNotice(undefined);
-        writeRefused(next.step, design);
+        writeRefused(next.step, activeDesign);
         return;
       }
       writeRefused(undefined);
       writeNotice(undefined);
-      carried.current = key;
+      record.carried.add(key);
+      record.turns += 1;
       latestAutoSend.current(TEXT.evolve.checkpoint.autoContinue(next.step, next.total), "auto_continue");
       return;
     }
@@ -396,14 +472,23 @@ export function useAutoContinue({
     // A turn that called tools and then ended is still stalled — the search is
     // what it owed — and a turn that called nothing at all is the shape seen
     // most often. Both are answered the same way, once.
-    const key = autoContinueKey(sessionId, design, STALLED_STEP);
-    if (carried.current === key) {
-      // The step came back after it was carried once. There is no card to
-      // carry the badge, so the stop is said in the conversation instead.
-      writeNotice({ reason: "stopped" }, design);
+    const record = currentBudget();
+    const activeDesign = record.design;
+    const key = autoContinueKey(sessionId, activeDesign, STALLED_STEP);
+    if (record.turns >= AUTO_CONTINUE_TURN_LIMIT) {
+      // The cardless stall also draws on the same per-design budget; reaching
+      // it stops the client with the limit notice instead of a repeat notice.
+      writeNotice({ reason: "limit" }, activeDesign);
       return;
     }
-    carried.current = key;
+    if (record.carried.has(key)) {
+      // The step came back after it was carried once. There is no card to
+      // carry the badge, so the stop is said in the conversation instead.
+      writeNotice({ reason: "stopped" }, activeDesign);
+      return;
+    }
+    record.carried.add(key);
+    record.turns += 1;
     writeNotice(undefined);
     latestAutoSend.current(TEXT.evolve.checkpoint.autoResume, "auto_resume");
   }, [checkpointMode, design, run, running, searchStarted, sessionId]);

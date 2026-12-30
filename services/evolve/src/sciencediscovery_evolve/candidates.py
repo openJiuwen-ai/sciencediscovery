@@ -73,16 +73,28 @@ class CandidateStore:
         return self.root / search_id / f"{code_hash.removeprefix('sha256:')}.py"
 
     def put(self, search_id: str, code: str) -> str:
-        digest = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        encoded = code.encode("utf-8")
+        digest = hashlib.sha256(encoded).hexdigest()
         path = self.path_for(search_id, digest)
         path.parent.mkdir(parents=True, exist_ok=True)
-        if not path.exists():
-            path.write_text(code, encoding="utf-8")
+        try:
+            existing = path.read_bytes()
+        except FileNotFoundError:
+            existing = None
+        if existing != encoded:
+            # Binary write: no platform newline translation, so the bytes on
+            # disk always hash to the content-addressed filename. An existing
+            # file with different bytes (for example CRLF left by an older
+            # Windows run) no longer matches its name and is repaired here.
+            path.write_bytes(encoded)
         return f"sha256:{digest}"
 
     def get(self, search_id: str, code_hash: str) -> Optional[str]:
         path = self.path_for(search_id, code_hash)
-        return path.read_text(encoding="utf-8") if path.exists() else None
+        try:
+            return path.read_bytes().decode("utf-8")
+        except FileNotFoundError:
+            return None
 
 
 def run_candidate(

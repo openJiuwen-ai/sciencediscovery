@@ -1195,6 +1195,79 @@ test("a failing authoritative-failure commit is bounded too, not just an existin
   assert.equal(f.service.list(owner)[0]?.finalization, "failed");
 });
 
+test("RESULT_NOT_COMMITTED terminal observation is non-retryable and stops background churn", async context => {
+  const f = await fixture(context);
+  let queries = 0;
+  const lost = await lostAck(f, async id => {
+    queries += 1;
+    const value = recoveredTerminal(id, f);
+    value.evidence = { ...value.evidence!, workspaceVersionDigest: "sha256:different" };
+    return value;
+  });
+  let finalized = 0;
+  const handlers = { runner: () => lost.runner,
+    finalize: async (_: unknown, result: ShellExecutionResult) => { finalized += 1; return result; } };
+  const record = await f.service.reconcile(lost.job.id, owner, handlers);
+  assert.equal(record.state, "unknown");
+  assert.equal(record.provenance, "unconfirmed");
+  assert.equal(record.finalization, "failed");
+  assert.equal(record.observation?.lastError?.code, "RESULT_NOT_COMMITTED");
+  assert.equal(record.observation?.lastError?.retryable, false);
+  assert.equal(record.observation?.nextRetryAt, undefined);
+  assert.equal(record.observation?.failureCount, 1);
+  assert.equal(finalized, 0);
+  assert.equal(lost.submissions(), 1);
+  assert.equal(queries, 1);
+
+  // Startup installs recovery and performs one forced recheck; regular
+  // background scans afterwards must neither contact the Runner nor write.
+  f.service.configureRecovery(handlers);
+  context.after(() => f.service.close());
+  await f.service.reconcilePending();
+  const queriesAfterStartup = queries;
+  const writesAfterStartup = f.db.prepare("SELECT total_changes() AS changes").get()!.changes;
+  await f.service.reconcilePending();
+  assert.equal(queries, queriesAfterStartup, "a normal scan makes no Runner request");
+  assert.equal(f.db.prepare("SELECT total_changes() AS changes").get()!.changes, writesAfterStartup,
+    "a normal scan writes nothing");
+  assert.equal(finalized, 0);
+});
+
+test("unpinned retryable terminal commit failures count to the limit and halt without blocking a later commit", async context => {
+  const f = await fixture(context);
+  const lost = await lostAck(f, async id => ({ ...owner, id, state: "failed", queuedAt: "now", receipt: receipt(2),
+    finishedAt: "2026-01-01T00:00:01.000Z", error: "Admission denied",
+    evidence: { runnerInstanceId: "original-ledger", runnerBootId: "boot-one", revision: 2, processTerminated: true, terminationReason: "not_started" } }));
+  // No finalizeFailure handler: commitFailure throws before pinning candidateFailure,
+  // so only the terminal failed-finalization guard can preserve failureCount.
+  const handlers = { runner: () => lost.runner,
+    finalize: async (_: unknown, result: ShellExecutionResult) => result };
+  let record = await f.service.reconcile(lost.job.id, owner, handlers);
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    if (attempt > 1) record = await f.service.reconcile(lost.job.id, owner, handlers);
+    assert.equal(record.observation?.failureCount, attempt, `failureCount at attempt ${attempt}`);
+    assert.equal(record.observation?.lastError?.code, "PROVENANCE_COMMIT_FAILED");
+    assert.equal(record.state, "unknown");
+    assert.equal(record.provenance, "unconfirmed");
+    assert.equal(record.finalization, "failed");
+    if (attempt < 5) {
+      assert.equal(record.observation?.lastError?.retryable, true);
+      assert.notEqual(record.observation?.nextRetryAt, undefined);
+    } else {
+      assert.equal(record.observation?.lastError?.retryable, false);
+      assert.equal(record.observation?.nextRetryAt, undefined);
+      assert.match(record.observation?.lastError?.message ?? "", /Retrying the commit stopped after 5 attempts/);
+    }
+  }
+  const committed = await f.service.reconcile(lost.job.id, owner, {
+    ...handlers, finalizeFailure: async () => undefined });
+  assert.equal(committed.state, "failed");
+  assert.equal(committed.provenance, "committed");
+  assert.equal(committed.finalization, "committed");
+  assert.equal(committed.error, "Admission denied");
+  assert.equal(lost.submissions(), 1);
+});
+
 test("the export projection holds its blocked value while a commit retry is in flight", async context => {
   // #1018 review F2: `observed()` used to reopen the record as `running` for the
   // duration of every attempt, so a preview sampled mid-retry still saw a moving

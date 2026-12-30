@@ -1,0 +1,92 @@
+--- a/packages/agent-core/worker/worker.py
++++ b/packages/agent-core/worker/worker.py
+@@ -1,6 +1,68 @@
+ """Loopback HTTP worker for Hyperbot's Agent Core execution adapter."""
+ from __future__ import annotations
+
++import os as _os
++import sys as _sys
++import time as _time
++
++if (_os.environ.get("HYPERBOT_WORKER_IMPORTTIME", "").strip() not in {"", "0", "false", "False"}
++        and _os.environ.get("_HYPERBOT_WORKER_IMPORTTIME_REEXEC") != "1"):
++    _os.environ["_HYPERBOT_WORKER_IMPORTTIME_REEXEC"] = "1"
++    _os.execv(_sys.executable, [_sys.executable, "-X", "importtime", *_sys.argv])
++
++_WORKER_TIMING_STARTED = _time.monotonic()
++_WORKER_COMPILED_FILES = set()
++if (_os.environ.get("HYPERBOT_WORKER_PYC_REPORT", "") == "1"
++        and hasattr(_sys, "addaudithook")):
++    def _worker_record_compile(event, args):
++        if event != "compile" or len(args) < 2:
++            return
++        filename = args[1]
++        if isinstance(filename, (str, bytes, _os.PathLike)):
++            try:
++                _WORKER_COMPILED_FILES.add(_os.path.realpath(_os.fsdecode(filename)))
++            except (TypeError, ValueError):
++                pass
++    _sys.addaudithook(_worker_record_compile)
++
++def _worker_stage(stage, extra=""):
++    elapsed_ms = int(1000 * (_time.monotonic() - _WORKER_TIMING_STARTED))
++    suffix = f" {extra}" if extra else ""
++    print(f"[SD-PERF] stack hyperbot-worker-{stage} +{elapsed_ms}ms{suffix}", flush=True)
++
++def _worker_pyc_details():
++    if _os.environ.get("HYPERBOT_WORKER_PYC_REPORT", "") != "1":
++        return ""
++    roots = [p for p in _os.environ.get("PYTHONPATH", "").split(_os.pathsep) if p]
++    roots.append(_os.path.dirname(_os.path.abspath(__file__)))
++    real_roots = [_os.path.realpath(p) for p in roots]
++    loaded = hits = misses = openai_loaded = openai_hits = openai_misses = 0
++    for module in list(_sys.modules.values()):
++        path = getattr(module, "__file__", None)
++        if not path or not path.endswith(".py"):
++            continue
++        real = _os.path.realpath(_os.path.abspath(path))
++        if not any(real.startswith(root + _os.sep) for root in real_roots):
++            continue
++        loaded += 1
++        miss = real in _WORKER_COMPILED_FILES
++        if miss:
++            misses += 1
++        else:
++            hits += 1
++        if f"{_os.sep}openai{_os.sep}" in real:
++            openai_loaded += 1
++            if miss:
++                openai_misses += 1
++            else:
++                openai_hits += 1
++    if loaded == 0:
++        return ""
++    return (f"deps={loaded} pyc_hits={hits} pyc_misses={misses}"
++            f" openai_modules={openai_loaded} openai_hits={openai_hits} openai_misses={openai_misses}")
++
++_worker_stage("boot")
++
+ import asyncio
+ from concurrent.futures import CancelledError as RequestCancelled
+ from dataclasses import dataclass
+@@ -932,10 +994,12 @@
+
+
+ def main():
++    _worker_stage("imports", _worker_pyc_details())
+     token = os.environ.get("HYPERBOT_WORKER_TOKEN", "")
+     if len(token) < 24 or not all(33 <= ord(char) <= 126 for char in token):
+         raise SystemExit("HYPERBOT_WORKER_TOKEN requires at least 24 printable characters")
+     runtime = JiuwenRuntime(*model_settings(os.environ))
++    _worker_stage("runtime-init")
+     # Agent Core can reuse model clients. Keep their event loop alive across requests.
+     with asyncio.Runner() as runner, ThreadingHTTPServer(
+         ("127.0.0.1", int(os.environ.get("HYPERBOT_WORKER_PORT", "8702"))),
+@@ -943,6 +1007,7 @@
+     ) as server:
+         service = Thread(target=server.serve_forever, daemon=True)
+         service.start()
++        _worker_stage("listen")
+         print(f"Hyperbot worker listening at http://127.0.0.1:{server.server_port}", flush=True)
+         try:
+             runner.run(wait_for_shutdown())

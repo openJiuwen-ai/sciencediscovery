@@ -56,6 +56,7 @@ from agentdescent.evolvable import Diff, EvidenceCard, vv_staleness
 from agentdescent.ledger import CASConflict, Ledger
 from agentdescent.staleness import StaleAction, get_policy
 
+from ...cancellation import BaselineCancelled, cancelled_reason, is_cancelled
 from .domain import Domain
 from .program import Program, program_id
 from .tree import PuctTree, Node
@@ -439,10 +440,16 @@ class PuctTreeAggregator:
         head = self.ledger.snapshot(Ledger.DEV).get(self.artifact_id)
         code = head.state.get("code", self.domain.initial_program)
         valid, metrics, error = _evaluate(self.domain, code, self._held_out_shards())
+        if is_cancelled(metrics):
+            # The stop cut the baseline evaluation short; that is a user stop,
+            # not a broken initial program.
+            raise BaselineCancelled(cancelled_reason(metrics))
         if not valid and metrics.get("undecidable") and metrics.get("gradingDispersion") == "stddev":
             # A judged search only begins after `/probe` accepted this baseline;
             # take one fresh sample before aborting the run with zero candidates.
             valid, metrics, error = _evaluate(self.domain, code, self._held_out_shards())
+            if is_cancelled(metrics):
+                raise BaselineCancelled(cancelled_reason(metrics))
         if not valid:
             # Upstream prints the initial score and carries on even if it is
             # -inf. Refusing instead: a root that cannot run means the sandbox

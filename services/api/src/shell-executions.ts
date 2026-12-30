@@ -530,12 +530,15 @@ export class ShellExecutions {
     if (value.receipt) { execution.receipt = value.receipt; execution.expectedRunnerInstanceId = value.receipt.runnerInstanceId; }
     if (value.evidence) execution.evidence = value.evidence;
     if (value.startedAt && !execution.startedAt) execution.startedAt = new Date().toISOString();
-    // A retry of a pinned, already-failed commit must not reopen the outcome for
-    // the duration of the attempt: the package carries `state`, so a projection
+    // A retry of an already-failed commit must not reopen the outcome for the
+    // duration of the attempt: the package carries `state`, so a projection
     // read mid-attempt would see `running`/`pending` for a record whose outcome
-    // never changed (#1018 review F2). Receipts and evidence still advance; the
-    // verdict the export reads does not.
-    if (this.retryingPinnedCommit(execution)) {
+    // never changed (#1018 review F2). This covers every terminal finalization
+    // failure, including those that failed before pinning a candidate result or
+    // failure. Receipts and evidence still advance; the verdict the export
+    // reads does not.
+    if (this.retryingPinnedCommit(execution)
+      || (execution.finalization === "failed" && terminal(value.state))) {
       execution.observation = {
         ...execution.observation, status: "fresh", lastObservedAt: new Date().toISOString(),
         lastRunnerState: value.state,
@@ -557,7 +560,8 @@ export class ShellExecutions {
   /** True while a record is retrying a commit that has already failed once. Both
    *  provenance commits are covered: an existing result pins `candidateResultRef`, a
    *  terminal failure pins `candidateFailure`, and without the second term the failure
-   *  commit was reopened by every attempt and its budget could never run out. */
+   *  commit was reopened by every attempt and its budget could never run out. Unpinned
+   *  terminal failures are preserved by the caller's finalization/terminal check. */
   private retryingPinnedCommit(execution: Record): boolean {
     return execution.finalization === "failed"
       && Boolean(execution.candidateResultRef || execution.candidateFailure)
@@ -616,7 +620,7 @@ export class ShellExecutions {
       : httpStatus === 404 ? "EXECUTION_NOT_FOUND" : fallback;
     const retryable = !["AUTHORIZATION_REVOKED", "EXECUTION_NOT_FOUND", "ORIGINAL_RUNNER_MISMATCH",
       "EXECUTION_IDENTITY_MISMATCH", "EXECUTION_ID_CONFLICT", "RESULT_DIGEST_MISMATCH", "EXECUTION_RESULT_CONFLICT",
-      "PROCESS_STATE_UNVERIFIABLE", "RECOVERY_CONTEXT_UNAVAILABLE"].includes(code)
+      "RESULT_NOT_COMMITTED", "PROCESS_STATE_UNVERIFIABLE", "RECOVERY_CONTEXT_UNAVAILABLE"].includes(code)
       && (httpStatus === undefined || httpStatus >= 500);
     const failureCount = (execution.observation?.failureCount ?? 0) + 1;
     // A failed provenance commit is deterministic: the same bytes are committed

@@ -81,6 +81,56 @@ test("R2-CAPI-010 manual Quick HTTP audit reviews only the latest report and per
   assert.deepEqual((await (await f.api.request(`/api/sessions/${empty.id}`)).json() as { messages: ChatMessage[] }).messages, []);
 });
 
+test("R2-CAPI-010b manual review of declared JSON at Deep Session level completes at Quick without Deep model credentials", async context => {
+  const api = await apiFixture(context);
+  const created = await api.json("/api/projects", { name: "owned json review" }, "POST");
+  assert.equal(created.status, 201);
+  const project = await created.json() as { id: string; firstSession: { id: string } };
+  const sessionId = project.firstSession.id;
+  await api.stop();
+  const store = new SessionStore(api.root); await store.load();
+  let versionId: string;
+  try {
+    await store.updateReviewerSpecialistSettings({ enabled: true });
+    await store.updateSessionReviewerSpecialistSettings(sessionId, { automaticReviewEnabled: false, level: "deep" });
+    const json = await store.createArtifactVersion({
+      sessionId,
+      kind: "json",
+      logicalName: "deliverable.json",
+      mediaType: "application/json",
+      origin: "llm_declared",
+      sourcePath: "deliverable.json",
+      content: await new CasStore(api.root).put(JSON.stringify({ summary: "ready", rows: [1, 2] })),
+    });
+    versionId = json.version.id;
+  } finally { store.close(); }
+  await api.start();
+  const messageId = randomUUID();
+  const response = await api.json(`/api/sessions/${sessionId}/reviewer-specialist/review`, { messageId }, "POST");
+  assert.equal(response.status, 202, await response.clone().text());
+  const { task } = await response.json() as { task: ReviewerAuditTask };
+  assert.deepEqual(task.artifactVersionIds, [versionId]);
+  assert.equal(task.reviewLevel, "quick");
+  const deadline = Date.now() + 10_000;
+  let terminal: ReviewerAuditTask | undefined;
+  while (Date.now() < deadline) {
+    const rows = await (await api.request(`/api/sessions/${sessionId}/reviewer-audit-tasks`)).json() as ReviewerAuditTask[];
+    terminal = rows.find(row => row.id === task.id);
+    if (terminal && !["queued", "running"].includes(terminal.status)) break;
+    await new Promise(done => setTimeout(done, 20));
+  }
+  assert.equal(terminal?.status, "completed", JSON.stringify(terminal));
+  const reviews = await (await api.request(`/api/sessions/${sessionId}/artifact-reviews`)).json() as ArtifactReviewRun[];
+  assert.equal(reviews.length, 1);
+  assert.equal(reviews[0]?.artifactVersionId, versionId);
+  assert.equal(reviews[0]?.reviewLevel, "quick");
+  assert.ok(reviews[0]?.checks?.includes("structure"));
+  assert.ok(!reviews[0]?.checks?.includes("citation"));
+  assert.equal(reviews[0]?.decision, "ACCEPT_AND_PROCEED");
+  const messages = (await (await api.request(`/api/sessions/${sessionId}`)).json() as { messages: ChatMessage[] }).messages;
+  assert.equal(messages.find(row => row.id === messageId)?.reviewerCheckpoint?.status, "completed");
+});
+
 test("R2-CAPI-014 publishing a new version makes an actual public review historical without rewriting its verdict", async context => {
   const f = await reviewerFixture(context); const { task } = await f.request();
   assert.equal((await f.terminal(task.id)).status, "completed");

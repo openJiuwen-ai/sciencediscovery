@@ -111,7 +111,19 @@ export interface EvolveSidecarOptions {
    *  unset. A deployment whose judge is known to be slower can raise it, and a
    *  test can lower it to exercise the wait without sitting through it. */
   probeTimeoutMs?: number;
+  /** How long `stop()` waits for the sidecar to answer `/stop`; `STOP_TIMEOUT_MS`
+   *  when unset. A stalled stop request must not block the stream loop forever. */
+  stopTimeoutMs?: number;
 }
+
+/** How long the API waits for the sidecar to acknowledge `/stop`.
+ *
+ *  Stopping is a small bookkeeping request — the real sidecar only records the
+ *  stop flag and answers at once; any bounded evaluation happens afterwards on
+ *  the already-open stream. Ten seconds is generous for a loopback/LAN call,
+ *  while still ensuring a wedged sidecar cannot freeze the run at `running`
+ *  forever. A deployment can raise it, and tests lower it. */
+export const STOP_TIMEOUT_MS = 10_000;
 
 /**
  * How long the API waits for `/probe` to answer.
@@ -305,14 +317,22 @@ export class EvolveSidecarClient {
   async stop(searchId: string, why?: EvolveStopReason): Promise<boolean> {
     try {
       const { url, internalToken } = await this.connection();
-      const response = await (this.options.fetch ?? fetch)(`${url}/runs/${encodeURIComponent(searchId)}/stop`, {
-        body: JSON.stringify(why ?? {}),
-        headers: { authorization: `Bearer ${internalToken}`, "content-type": "application/json" },
-        method: "POST",
-      });
-      if (!response.ok) return false;
-      const body = await response.json() as { stopped?: boolean };
-      return body.stopped === true;
+      const timeoutMs = this.options.stopTimeoutMs ?? STOP_TIMEOUT_MS;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await (this.options.fetch ?? fetch)(`${url}/runs/${encodeURIComponent(searchId)}/stop`, {
+          body: JSON.stringify(why ?? {}),
+          headers: { authorization: `Bearer ${internalToken}`, "content-type": "application/json" },
+          method: "POST",
+          signal: controller.signal,
+        });
+        if (!response.ok) return false;
+        const body = await response.json() as { stopped?: boolean };
+        return body.stopped === true;
+      } finally {
+        clearTimeout(timer);
+      }
     } catch {
       return false;
     }

@@ -13,11 +13,13 @@ import type {
   ReviewerSkipReason,
   ReviewerSpecialistLevel,
   ReviewFeedback,
+  ScientificArtifactVersion,
   SessionReviewerSpecialistSettings,
 } from "@sciencediscovery/schema";
 import {
   cancelReviewerCheckpoints,
   isReviewerReportCandidate,
+  isStructuredJsonMediaType,
   reviewerCheckpointPromptContent,
 } from "@sciencediscovery/provenance";
 
@@ -87,12 +89,20 @@ export class ReviewerAuditCoordinator {
   async enqueueManual(sessionId: string, messageId: string): Promise<ReviewerAuditTask> {
     if (!this.store.getReviewerSpecialistSettings().enabled) throw new Error("Reviewer Specialist is off");
     const sessionSettings = this.store.getSessionReviewerSpecialistSettings(sessionId);
+    const versions = this.latestReportArtifactVersions(sessionId);
+    // JSON-only manual review is a Quick structure pass even when the Session
+    // level is Deep, so it must not require Deep model credentials. A mixed
+    // review stays Deep for its narrative Artifacts and reviews JSON at Quick.
+    const reviewLevel: ReviewerSpecialistLevel = versions.length
+      && versions.every((version) => isStructuredJsonMediaType(version.mediaType))
+      ? "quick"
+      : sessionSettings.level;
     return await this.createTask({
-      artifactVersionIds: this.latestReportArtifactVersionIds(sessionId),
+      artifactVersionIds: versions.map((version) => version.id),
       checkpointMessageId: messageId,
       feedbackPolicy: READ_ONLY_FEEDBACK_POLICY,
       origin: "manual",
-      reviewLevel: sessionSettings.level,
+      reviewLevel,
       sessionId,
     }, true);
   }
@@ -113,9 +123,10 @@ export class ReviewerAuditCoordinator {
     const sourceRun = await this.artifactSourceRun(input.sessionId, version.turnId);
     const sessionSettings = sourceRun?.settingsSnapshot.sessionReviewer ?? this.store.getSessionReviewerSpecialistSettings(input.sessionId);
     if (!sessionSettings.automaticReviewEnabled) return undefined;
-    // Structured data is always checked deterministically. It must not spend a
-    // Deep model call merely because this Session selected Deep.
-    const reviewLevel: ReviewerSpecialistLevel = /(?:^|\/)json(?:;|$)/i.test(input.mediaType)
+    // Declared report/deliverable JSON is always checked deterministically at
+    // Quick. It must not spend a Deep model call merely because this Session
+    // selected Deep.
+    const reviewLevel: ReviewerSpecialistLevel = isStructuredJsonMediaType(version.mediaType)
       ? "quick"
       : sessionSettings.level;
     const tasks = await this.store.listReviewerAuditTasks(input.sessionId);
@@ -238,7 +249,7 @@ export class ReviewerAuditCoordinator {
     return activeTaskIds.size > 0 || cancelledCheckpoint || runningCheckpoints.length > 0;
   }
 
-  private latestReportArtifactVersionIds(sessionId: string): string[] {
+  private latestReportArtifactVersions(sessionId: string): ScientificArtifactVersion[] {
     return this.store.listArtifacts(sessionId)
       .flatMap((artifact) => {
         const version = this.store.listArtifactVersions(sessionId, artifact.id)
@@ -246,8 +257,7 @@ export class ReviewerAuditCoordinator {
           .at(-1);
         return version && isReviewerReportCandidate(artifact, version) ? [version] : [];
       })
-      .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt))
-      .map((version) => version.id);
+      .toSorted((left, right) => left.createdAt.localeCompare(right.createdAt));
   }
 
   private async createTask(input: {
