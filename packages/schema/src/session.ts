@@ -712,6 +712,9 @@ export interface SessionRun {
   error?: string;
   finishedAt?: string;
   id: string;
+  /** One-run inference endpoint override (Issue #3167): lives and dies with
+   *  this run, never written back to Session settings or the model catalog. */
+  inferenceOverride?: InferenceOverride;
   prompt: string;
   queueOrder: number;
   references: ComposerReference[];
@@ -1158,6 +1161,34 @@ export interface SessionThinkingControls {
   supported: boolean;
 }
 
+/** Per-run inference endpoint override (Issue #3167). Scoped to the one Run
+ *  that carries it: it never writes Session settings, the model catalog, or the
+ *  global default, so concurrent rollouts can each target their own gateway
+ *  path (for example `/sessions/A/v1` and `/sessions/B/v1`).
+ *
+ *  A credential supplied with the run is NOT part of this record: it is stored
+ *  encrypted through the store secret key in `run_inference_secrets` and is
+ *  readable only by the run that owns it. `hasApiToken` says whether one is
+ *  stored; the token itself never appears in run reads or exports. */
+export interface InferenceOverride {
+  /** Full inference base URL for this run; its path is preserved on every
+   *  model call (`endpointRoot` only trims a trailing endpoint suffix). */
+  baseUrl: string;
+  /** Model name sent to the endpoint; defaults to the session model's name. */
+  model?: string;
+  /** Whether a per-run credential is stored (encrypted) for this run. */
+  hasApiToken?: boolean;
+}
+
+/** The override a caller sends on `POST /api/sessions/:id/runs`: the record
+ *  half plus the credential. The credential is written encrypted to the store
+ *  secret channel and never stored on the run record, so run reads and package
+ *  exports carry no secret. */
+export interface InferenceOverrideRequest extends InferenceOverride {
+  /** Credential for this run; when present it replaces the stored model token. */
+  apiToken?: string;
+}
+
 export interface SendMessageRequest {
   annotationIds?: string[];
   /** Set only by the application, never by a person typing: the turn the client
@@ -1166,6 +1197,9 @@ export interface SendMessageRequest {
   content: string;
   /** #3170: per-run model-call policy for the run this message creates. */
   modelCallPolicy?: RunModelCallPolicy;
+  /** One-run inference endpoint override (Issue #3167); absent keeps the
+   *  session model's endpoint and credentials. */
+  inferenceOverride?: InferenceOverrideRequest;
   references?: ComposerReference[];
   /** Version-pinned skill libraries the application used to assemble this prompt. */
   skillLibraryRefs?: PromptSkillLibraryRef[];

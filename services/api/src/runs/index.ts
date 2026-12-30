@@ -1346,6 +1346,10 @@ async function executeAgentRun(
   const runnerRecovery = session.runnerRecovery;
   const persistedRun = await store.getSessionRun(sessionId, runId);
   if (persistedRun) settingsSnapshot = { ...settingsSnapshot, enabledConnectorIds: nativeApprovedRunConnectorIds(store, persistedRun) };
+  // Issue #3167: a per-run inference override rides on the run record itself.
+  // It overrides the endpoint, model name and credential for every model call
+  // this run makes, without touching the session settings or the catalog.
+  const inferenceOverride = persistedRun?.inferenceOverride;
   const configurationResume = persistedRun?.configurationResume;
   const storedCheckpoint = persistedRun?.configurationCheckpoint;
   let checkpointHistory: AgentHistoryMessage[] = [];
@@ -1372,6 +1376,20 @@ async function executeAgentRun(
   if (!selectedModel) {
     throw new ApiStatusError(400, "The session model is not available", "SESSION_MODEL_UNAVAILABLE");
   }
+  // Issue #3167: provenance follows the wire, not the session profile. The
+  // effective model is what every model call actually sent — the override's
+  // model name and endpoint host when one is present, the session profile
+  // otherwise — so manifests, usage rows, transcripts, run events and subagent
+  // records attribute the output to the model that produced it. The credential
+  // is never part of it.
+  const effectiveModel: typeof selectedModel = inferenceOverride
+    ? {
+        ...selectedModel,
+        baseUrl: inferenceOverride.baseUrl,
+        model: inferenceOverride.model ?? selectedModel.model,
+        name: inferenceOverride.model ?? selectedModel.name,
+      }
+    : selectedModel;
   // Remote machines are an addition, not a replacement: this run always has the
   // local runner, and each allowed machine is one more place the model may ask
   // to run. A machine that is not connected only fails the calls that name it.
@@ -1496,7 +1514,24 @@ async function executeAgentRun(
   // the store). POST /api/sessions/:id/messages matches no secret-surface
   // prefix, so resolve where the read happens.
   await store.ensureSecretKey();
-  const apiToken = store.getModelApiToken(selectedModel.id);
+  // Issue #3167: a supplied override credential replaces the stored model
+  // token; the run then needs no saved token and skips the missing-token check.
+  // The credential is not on the run record: it is read back through the
+  // encrypted, run-scoped secret channel (hasApiToken says one exists).
+  //
+  // Fail closed: when the run declared a per-run token, a missing stored secret
+  // must fail the run, never fall back to the session model's saved token —
+  // that would send the session credential to the caller-supplied override
+  // baseUrl. The session-token fallback is kept only for runs with no
+  // per-run token.
+  if (inferenceOverride?.hasApiToken) {
+    const stored = store.getRunInferenceToken(runId);
+    if (!stored) {
+      throw new ApiStatusError(400, "The per-run inference credential is not available for this run", "inference-credential-missing");
+    }
+  }
+  const overrideToken = inferenceOverride?.hasApiToken ? store.getRunInferenceToken(runId) : undefined;
+  const apiToken = overrideToken ?? store.getModelApiToken(selectedModel.id);
   if (!apiToken && !store.modelAllowsMissingToken(selectedModel)) {
     throw new ApiStatusError(400, "The selected model does not have a saved API token", "model-credential-missing");
   }
@@ -1989,7 +2024,7 @@ async function executeAgentRun(
     // (#1630). `0` is the server's own "disabled" value; an older replay has
     // no field and the transcript then says only that no progress is arriving.
     idleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
-    model: { id: selectedModel.id, model: selectedModel.model, name: selectedModel.name },
+    model: { id: effectiveModel.id, model: effectiveModel.model, name: effectiveModel.name },
     runId,
     settings: settingsSnapshot,
     steerSupported: executor.steerSupported,
@@ -2080,21 +2115,26 @@ async function executeAgentRun(
   const persistObservedTimeouts = async () => {
     for (const [key, timeout] of observedTimeouts) {
       if (persistedTimeouts.has(key)) continue;
-      await store.appendTimeoutMessage(sessionId, timeoutMessage(timeout), timeout, selectedModel);
+      await store.appendTimeoutMessage(sessionId, timeoutMessage(timeout), timeout, effectiveModel);
       persistedTimeouts.add(key);
     }
   };
 
   const selectedProvider = store.getProvider(selectedModel.providerId);
   const modelFacts = resolveRunModelFacts(selectedModel, selectedProvider?.presetId);
+  // Issue #3167: with a per-run override the effective endpoint, model name
+  // and credential come from the override; everything else (protocol, variant,
+  // thinking, proxy policy) still follows the session model.
+  const effectiveBaseUrl = inferenceOverride?.baseUrl ?? selectedModel.baseUrl;
+  const effectiveModelName = inferenceOverride?.model ?? selectedModel.model;
   const agentConfig: AgentConfig = {
     apiToken,
     apiProtocol: selectedModel.apiProtocol,
     apiVariant: selectedModel.apiVariant,
-    baseUrl: selectedModel.baseUrl,
+    baseUrl: effectiveBaseUrl,
     ...(modelFacts.contextWindow ? { contextWindow: modelFacts.contextWindow } : {}),
     dataDir: store.dataDir,
-    model: selectedModel.model,
+    model: effectiveModelName,
     // Conversation-level thinking choices override the profile defaults; the
     // variant mapping in the model client still decides whether any wire
     // field is actually sent.
@@ -2104,7 +2144,20 @@ async function executeAgentRun(
     // the run start with a diagnosable message instead of a hung request.
     // The Gateway receives the one effective URL/direct decision instead of
     // independently re-reading a potentially contradictory environment.
-    proxy: resolveProxyForUrl(store.resolveProxy(selectedModel.proxyPolicy), selectedModel.baseUrl),
+    proxy: resolveProxyForUrl(store.resolveProxy(selectedModel.proxyPolicy), effectiveBaseUrl),
+  };
+  // The per-request token resolver must honor the override too: a managed
+  // credits model reads the account token per call, and an override run must
+  // not fall back to the stored one.
+  const resolveRunModelToken = () => {
+    if (inferenceOverride?.hasApiToken) {
+      // Re-read per request: a rotation may have rewritten the stored secret.
+      // Fail closed if it is gone — never fall back to the session token.
+      const stored = store.getRunInferenceToken(runId);
+      if (!stored) throw new ApiStatusError(400, "The per-run inference credential is not available for this run", "inference-credential-missing");
+      return stored;
+    }
+    return store.getModelApiToken(selectedModel.id);
   };
   const responseSink = {
     emit: (event: RunStreamEvent) => {
@@ -2514,10 +2567,10 @@ async function executeAgentRun(
     // The credits model authenticates with the account access token, which the
     // desktop rotates on a timer. Read it per request so a run that outlives
     // the token it started with does not fail with 401 invalid_token.
-    resolveModelToken: () => store.getModelApiToken(selectedModel.id),
+    resolveModelToken: resolveRunModelToken,
     // Only the account token has a client that can write a renewal while the
     // run waits; a custom key must fail immediately instead of stalling.
-    ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
+    ...(!overrideToken && store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
     createSkill: async (input) => {
       return await skillCatalog.createReviewDraft(input, {
         sessionId,
@@ -2714,7 +2767,7 @@ async function executeAgentRun(
         });
         const semanticReview = reviewerSpecialistSupportsLevel(sessionReviewerSpecialistSettings.level, "deep")
           ? createReviewAgentOptions({
-              modelIdentity: `${selectedModel.id}:${selectedModel.model}`,
+              modelIdentity: `${effectiveModel.id}:${effectiveModel.model}`,
               runIdleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
               skills: pluginEnabled(settingsSnapshot.plugins, "skill") ? skillCatalog.resolve(["citation-reviewer", "computation-reviewer", "literature-searcher"]) : [],
               workspace: { ...agentOptions, mcpTools: reviewerMcpTools.mcpTools, mcpReadiness: reviewerMcpTools.mcpReadiness },
@@ -2851,7 +2904,7 @@ async function executeAgentRun(
           maxTurns: subagentConfig.maxTurns,
           model: codexRuntime
             ? { id: codexRuntime.kind, model: codexRuntime.model ?? `${codexRuntime.kind} default`, name: codexRuntime.kind }
-            : { id: selectedModel.id, model: selectedModel.model, name: selectedModel.name },
+            : { id: effectiveModel.id, model: effectiveModel.model, name: effectiveModel.name },
           ...(specialist ? { specialistConfigHash: specialistConfigHash(specialist) } : {}),
           timeoutSeconds: subagentConfig.timeoutSeconds,
         });
@@ -3123,8 +3176,8 @@ async function executeAgentRun(
             config: agentConfig,
             // Subagents talk to the same endpoint and must follow the same token
             // rotation as the run that started them.
-            resolveModelToken: () => store.getModelApiToken(selectedModel.id),
-            ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
+            resolveModelToken: resolveRunModelToken,
+            ...(!overrideToken && store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
             enabledConnectorIds: subagentConnectorIds,
             disabledMcpSources: mcpCatalog.disabledSources(subagentConnectorIds),
             ...(bridgeExternalApprovals ? { requestApproval, externalApprovalWaits } : {}),
@@ -3393,9 +3446,9 @@ async function executeAgentRun(
             void appendDelegatedModelUsage(store, {
               finishedAt: new Date().toISOString(),
               invocationId: `subagent:${subagent.id}:${runId}${additionalLegSuffix ?? ""}`,
-              model: subagent.model?.model ?? selectedModel.model,
-              modelProfileId: subagent.model?.id ?? selectedModel.id,
-              modelProfileName: subagent.model?.name ?? selectedModel.name,
+              model: subagent.model?.model ?? effectiveModel.model,
+              modelProfileId: subagent.model?.id ?? effectiveModel.id,
+              modelProfileName: subagent.model?.name ?? effectiveModel.name,
               parentRunId: runId,
               sessionId,
               startedAt: additionalLegStartedAt ?? subagent.createdAt,
@@ -4050,7 +4103,7 @@ async function executeAgentRun(
     assertRunActive();
     if (continuation) {
       const child = await agentOptions.runSubagent!(continuation.input, requestExecution.abortSignal);
-      const message = await store.appendMessage(sessionId, "assistant", `Subagent ${child.input.description}: ${subagentFinalText(child) ?? child.error ?? child.status}`, selectedModel);
+      const message = await store.appendMessage(sessionId, "assistant", `Subagent ${child.input.description}: ${subagentFinalText(child) ?? child.error ?? child.status}`, effectiveModel);
       await store.updateSessionRun(sessionId, runId, { assistantMessageId: message.id });
       // The outcome decides the terminal event. `runSubagent` records a child
       // failure — a timeout, the turn cap, a failed result validation, a
@@ -4185,7 +4238,7 @@ async function executeAgentRun(
     promptManifest = await createPromptManifest({
       cas: provenanceRecorder.cas,
       messages: manifestMessages(),
-      model: selectedModel,
+      model: effectiveModel,
       response: assistantText,
       runtimeSettings: settingsSnapshot,
       sessionId,
@@ -4212,7 +4265,7 @@ async function executeAgentRun(
       sessionId,
       "assistant",
       assistantText,
-      selectedModel,
+      effectiveModel,
       undefined,
       undefined,
       "message",
@@ -4270,7 +4323,7 @@ async function executeAgentRun(
             cas: provenanceRecorder.cas,
             error: "Agent run cancelled",
             messages: manifestMessages(),
-            model: selectedModel,
+            model: effectiveModel,
             runtimeSettings: settingsSnapshot,
             sessionId,
             startedAt: runStartedAt,
@@ -4316,7 +4369,7 @@ async function executeAgentRun(
       const draft = await store.appendInterruptedDraft(
         sessionId,
         assistantText,
-        selectedModel,
+        effectiveModel,
         assistantModelContext.length > 0 ? assistantModelContext : stoppedModelContext(),
       )
         .catch((draftError: unknown) => {
@@ -4364,7 +4417,7 @@ async function executeAgentRun(
           cas: provenanceRecorder.cas,
           error: error instanceof Error ? error.message : "Agent run failed",
           messages: manifestMessages(),
-          model: selectedModel,
+          model: effectiveModel,
           runtimeSettings: settingsSnapshot,
           sessionId,
           startedAt: runStartedAt,
@@ -5408,6 +5461,58 @@ export async function deliverSessionRunBySteer(
   return await work;
 }
 
+/**
+ * Validate and normalize a one-run inference endpoint override (Issue #3167).
+ *
+ * Returns undefined for an absent value, so every legacy caller keeps the
+ * session model's endpoint unchanged. A malformed base URL is refused here:
+ * the run should fail at enqueue rather than on its first model call.
+ *
+ * The credential is split off: the returned `record` is everything that may be
+ * persisted on the run, and `apiToken` (when present) is handed to the store's
+ * encrypted secret channel by the caller — it is never part of the record, so
+ * run reads and package exports cannot leak it.
+ */
+export function normalizeInferenceOverride(value: unknown): {
+  record: NonNullable<SessionRun["inferenceOverride"]>;
+  apiToken?: string;
+} | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new ApiStatusError(400, "inferenceOverride must be an object", "INFERENCE_OVERRIDE_INVALID");
+  }
+  const raw = value as Record<string, unknown>;
+  const baseUrl = typeof raw.baseUrl === "string" ? raw.baseUrl.trim() : "";
+  if (!baseUrl) {
+    throw new ApiStatusError(400, "inferenceOverride.baseUrl is required", "INFERENCE_OVERRIDE_INVALID");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new ApiStatusError(400, `inferenceOverride.baseUrl is not a valid URL: ${baseUrl}`, "INFERENCE_OVERRIDE_INVALID");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new ApiStatusError(400, "inferenceOverride.baseUrl must use http or https", "INFERENCE_OVERRIDE_INVALID");
+  }
+  if (raw.model !== undefined && typeof raw.model !== "string") {
+    throw new ApiStatusError(400, "inferenceOverride.model must be a string", "INFERENCE_OVERRIDE_INVALID");
+  }
+  if (raw.apiToken !== undefined && typeof raw.apiToken !== "string") {
+    throw new ApiStatusError(400, "inferenceOverride.apiToken must be a string", "INFERENCE_OVERRIDE_INVALID");
+  }
+  const model = typeof raw.model === "string" ? raw.model.trim() : undefined;
+  const apiToken = typeof raw.apiToken === "string" && raw.apiToken !== "" ? raw.apiToken : undefined;
+  return {
+    record: {
+      baseUrl,
+      ...(model ? { model } : {}),
+      ...(apiToken !== undefined ? { hasApiToken: true } : {}),
+    },
+    ...(apiToken !== undefined ? { apiToken } : {}),
+  };
+}
+
 export async function createQueuedRun(
   store: SessionStore,
   skillCatalog: SkillCatalog,
@@ -5466,6 +5571,11 @@ async function createQueuedRunInner(
     throw new ApiStatusError(400, "modelCallPolicy is not supported by the Hyperbot fixed executor; "
       + "set SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN to route model calls through the gateway, or omit modelCallPolicy");
   }
+  // Issue #3167: a per-run inference override is validated here so a malformed
+  // URL fails the enqueue (400) instead of surfacing mid-run as a network error.
+  // The credential rides separately: only its presence flag joins the run record.
+  const normalizedOverride = normalizeInferenceOverride(body.inferenceOverride);
+  const inferenceOverride = normalizedOverride?.record;
   let references: ComposerReference[];
   try {
     references = await resolveComposerReferences(body.references, sessionId, store, skillCatalog);
@@ -5545,6 +5655,8 @@ async function createQueuedRunInner(
     ...(scheduleDelivery ? { scheduleDelivery } : {}),
     ...(queuedOrigin ? { clientOrigin: queuedOrigin } : {}),
     ...(queueHeld ? { directSend: true } : {}),
+    ...(inferenceOverride ? { inferenceOverride } : {}),
+    ...(normalizedOverride?.apiToken ? { inferenceApiToken: normalizedOverride.apiToken } : {}),
     prompt,
     references,
     sessionId,
@@ -5555,6 +5667,10 @@ async function createQueuedRunInner(
     ...(uiLocale ? { uiLocale } : {}),
     webForceRefresh: body.webForceRefresh === true || slashRefresh,
   });
+  // Issue #3167: the per-run credential is never stored on the run record. It
+  // is encrypted and written in the same transaction as the run record (see
+  // `createSessionRun`), so a readable run with `hasApiToken` always has its
+  // secret; a failed secret write rolls the whole enqueue back.
   // A Stop received while validating/enqueuing this request wins over the earlier request.
   // A later user message may queue behind a parked run. It must not rotate the
   // Stop generation belonging to that run's still-actionable configuration card.

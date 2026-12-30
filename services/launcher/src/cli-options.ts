@@ -66,6 +66,12 @@ export interface RunSettings {
   modelRetries?: number;
   /** `--serve`: start a local API server when none is reachable, and stop it when the run ends. */
   serve: boolean;
+  /** `--inference-url <url>`: per-run inference base URL (Issue #3167). */
+  inferenceUrl?: string;
+  /** `--inference-model <name>`: per-run inference model name. */
+  inferenceModel?: string;
+  /** `--inference-token <token>`: per-run inference credential. */
+  inferenceToken?: string;
 }
 
 /** Options specific to `update`; `--channel` and `--check` are rejected elsewhere. */
@@ -141,6 +147,10 @@ run options:
                            max (implies --thinking on). A level the model does
                            not accept is an error, not a silent fallback
   --token <token>          Override the token read from the data directory
+  --inference-url <url>    Per-run inference base URL (sent with the run only;
+                           never saved to Session settings or the model catalog)
+  --inference-model <name> Per-run inference model name
+  --inference-token <tok>  Per-run inference credential
   --output <jsonl|text>    Output format, default jsonl (no TTY) / text (TTY)
   --timeout <ms>           Wall-clock timeout for the run
   --no-auxiliary-calls     Skip title generation and context compaction for
@@ -245,6 +255,7 @@ const OPTIONS_WITH_VALUE = new Set([
   "--host", "--port", "--runner-port", "--to", "--content", "--session", "--project", "--model",
   "--skills", "--connectors", "--approval", "--review", "--effort", "--thinking", "--token", "--output", "--timeout",
   "--model-retries",
+  "--inference-url", "--inference-model", "--inference-token",
   "--channel",
 ]);
 
@@ -384,6 +395,9 @@ export function parseInvocation(
         break;
       }
       case "--token": runOpts(argument).token = next(); break;
+      case "--inference-url": runOpts(argument).inferenceUrl = next(); break;
+      case "--inference-model": runOpts(argument).inferenceModel = next(); break;
+      case "--inference-token": runOpts(argument).inferenceToken = next(); break;
       case "--output": {
         const value = next();
         if (value !== "jsonl" && value !== "text" && value !== "json") {

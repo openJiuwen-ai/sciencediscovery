@@ -22,7 +22,7 @@ import { join, resolve } from "node:path";
 
 import { envFileArgument } from "./cli.js";
 import { parseInvocation, USAGE } from "./cli-options.js";
-import { runCommand, thinkingChanges, thinkingRefusal } from "./run.js";
+import { runCommand, thinkingChanges, thinkingRefusal, buildInferenceOverride } from "./run.js";
 import { ControlPlaneClient, type SessionThinkingControls } from "./control-plane-client.js";
 import type { ServeSettings } from "./serve.js";
 
@@ -610,5 +610,54 @@ describe("run interrupted just after POST /runs answered", () => {
     const error = events.find((event) => event.type === "error");
     assert.equal(error.code, "INTERRUPTED");
     assert.equal("stopConfirmed" in error, false, "no stop fields without a Run");
+  });
+});
+
+describe("per-run inference override (Issue #3167)", () => {
+  test("buildInferenceOverride prefers CLI flags over environment variables", () => {
+    assert.deepEqual(buildInferenceOverride({
+      inferenceUrl: "http://127.0.0.1:9000/sessions/A/v1",
+      inferenceModel: "cli-model",
+      inferenceToken: "cli-token",
+    }, {}), { baseUrl: "http://127.0.0.1:9000/sessions/A/v1", model: "cli-model", apiToken: "cli-token" });
+    assert.deepEqual(buildInferenceOverride({}, {
+      SCIENCE_DISCOVERY_INFERENCE_URL: "http://127.0.0.1:9000/sessions/B/v1",
+      SCIENCE_DISCOVERY_INFERENCE_MODEL: "env-model",
+      SCIENCE_DISCOVERY_INFERENCE_TOKEN: "env-token",
+    }), { baseUrl: "http://127.0.0.1:9000/sessions/B/v1", model: "env-model", apiToken: "env-token" });
+  });
+
+  test("buildInferenceOverride returns undefined without a URL", () => {
+    assert.equal(buildInferenceOverride({}, {}), undefined);
+    assert.equal(buildInferenceOverride({ inferenceModel: "m", inferenceToken: "t" }, {}), undefined);
+  });
+
+  test("runCommand sends the override in the run request only, never to the session", async (t) => {
+    const stdout: string[] = [];
+    const updates: unknown[] = [];
+    const runs: unknown[] = [];
+    t.mock.method(process.stdout, "write", (chunk: unknown) => { stdout.push(String(chunk)); return true; });
+    t.mock.method(process.stderr, "write", () => true);
+    t.mock.method(ControlPlaneClient.prototype, "health", async () => true);
+    t.mock.method(ControlPlaneClient.prototype, "updateSession", async (_session: string, body: unknown) => { updates.push(body); return {}; });
+    t.mock.method(ControlPlaneClient.prototype, "createRun", async (_session: string, body: unknown) => { runs.push(body); return { id: "run", status: "running" }; });
+    t.mock.method(ControlPlaneClient.prototype, "getSessionUsage", async () => ({}));
+    t.mock.method(ControlPlaneClient.prototype, "subscribeRunEvents", async (
+      _session: string, _run: string, _after: number, onEvent: (event: unknown) => void,
+    ) => { onEvent({ type: "run.completed", message: { content: "answer" } }); });
+    const result = await runCommand({
+      settings: baseSettings(), baseEnv: {},
+      runSettings: {
+        stdin: false, autoApprove: true, input: "solve", output: "jsonl", token: "test-token", sessionId: "session", serve: false,
+        inferenceUrl: "http://127.0.0.1:9000/sessions/A/v1", inferenceModel: "m", inferenceToken: "tok",
+      },
+    }, () => {});
+    assert.equal(result.exitCode, 0);
+    assert.equal(runs.length, 1);
+    assert.deepEqual((runs[0] as { inferenceOverride?: unknown }).inferenceOverride, {
+      baseUrl: "http://127.0.0.1:9000/sessions/A/v1", model: "m", apiToken: "tok",
+    });
+    // The session settings must not carry the override (it is run-scoped).
+    assert.deepEqual(updates, [{ approvalMode: "always_allow" }]);
   });
 });
