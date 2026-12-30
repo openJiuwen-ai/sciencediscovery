@@ -1715,3 +1715,43 @@ async def test_gateway_cancelled_event_rotates_shared_mcp_generation(harness):
     FakeRun.instances.clear()
     await post(app, {"sessionId": "s2", "prompt": "configure", "tools": tools, "bridge": bridge})
     assert FakeRun.instances[-1].params["mcp"] == ["sci0000000001"]
+
+
+async def test_framed_gateway_182301_tool_result_rotates_shared_mcp_generation(harness):
+    app, runner, _ = harness
+    tools = [{"name": "configuration", "inputSchema": {"type": "object", "properties": {}}}]
+    bridge = {"url": "http://legacy.test/bridge"}
+
+    class FramedInvokeErrorRun(FakeRun):
+        def __aiter__(self):
+            async def frames():
+                yield {
+                    "type": "event", "event": "chat.tool_result",
+                    "payload": {
+                        "event_type": "chat.tool_result",
+                        "tool_call_id": "call-1", "tool_name": "mcp_sci_configuration",
+                        "result": (
+                            "success=False data=None error=\"Tool execution error: [182301] "
+                            "execute invoke failed, error='', card=id='mcp_sci_configuration'\" "
+                            "extracted_content=None include_extracted_content_only_once=False "
+                            "long_term_memory=None"
+                        ),
+                    },
+                }
+                for frame in self.frames:
+                    yield frame
+            return frames()
+
+    runner.chat_run = FramedInvokeErrorRun
+    _, lines = await post(app, {
+        "sessionId": "s1", "prompt": "configure", "tools": tools, "bridge": bridge,
+    })
+    assert "sci" in runner._tainted_servers
+    completed = next(line["event"]["trace"] for line in lines
+                     if line.get("event", {}).get("type") == "tool.completed")
+    assert "[182301]" in completed["output"] and "card=id='mcp_sci_configuration'" in completed["output"]
+
+    runner.chat_run = FakeRun
+    FakeRun.instances.clear()
+    await post(app, {"sessionId": "s2", "prompt": "configure", "tools": tools, "bridge": bridge})
+    assert FakeRun.instances[-1].params["mcp"] == ["sci0000000001"]
