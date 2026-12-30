@@ -1,7 +1,7 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 import { randomUUID } from "node:crypto";
-import { platformDecisionSchema, decisionInstructions, decisionCorrection, parsePlatformDecision, PlatformDecisionError } from "./decision-contract.js";
+import { mayDispatch, platformDecisionSchema, decisionInstructions, decisionCorrection, parsePlatformDecision, PlatformDecisionError } from "./decision-contract.js";
 export { platformDecisionSchema } from "./decision-contract.js";
 import type { SpecialistRuntimeRequest, SpecialistEventSink, SpecialistResult } from "./adapter.js";
 import { CodexRuntimeError, SpecialistUnavailableError } from "./codex.js";
@@ -34,7 +34,7 @@ export async function runPlatformDecisions(request: SpecialistRuntimeRequest, si
         await sink({ type: "tool_call", id, name: tool.name, args });
         request.signal.throwIfAborted();
         const previous: boolean = dispatched;
-        dispatched ||= ["run_shell", "run_python", "run_scientific", "run_direct_shell", "declare_artifact"].includes(tool.name);
+        dispatched ||= mayDispatch(tool.name, args);
         const response = await tool.execute(id, args, request.signal);
         request.signal.throwIfAborted();
         const detail = response.details as { code?: string; dispatched?: boolean } | undefined;

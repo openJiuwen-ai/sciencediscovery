@@ -30,7 +30,7 @@ export class GithubSettingsUnavailableError extends Error {
 }
 
 const HANDOFF = "If blocked, return the GitHub operation, repository and intended working directory to the parent agent. Ask it to check the original Project folder and request local host consent if needed. Never forward credentials or approval IDs.";
-const HOST = "To use the local Runner account's gh login, request_direct_execution for the exact command and cwd, then call run_direct_shell only after approval. Respect sandbox-only requests.";
+const HOST = "To use the local Runner account's gh login, request_direct_execution with execute_after_approval=true for the exact command and cwd. Do not repeat with run_direct_shell. Respect sandbox-only requests.";
 const NETWORK = "Request api.github.com with request_sandbox_network, then pass network_authorization_id to run_shell.";
 
 export function localShellGuidance(mode: LocalShellMode): string {
@@ -58,7 +58,7 @@ export function githubGuidance(github: GithubShell, tools: GithubTools): string 
     : "No Settings read token.";
   if (github.externalSubagent) return summary + ` Local gh: ${read} ${HANDOFF}`;
   return summary + ` Local gh: ${read} Use run_shell for available reads. Settings credentials are for reads only.`
-    + (tools.direct ? " For writes or missing credentials, prefer request_direct_execution then run_direct_shell after approval unless run_shell already uses host credentials." : "");
+    + (tools.direct ? " For writes or missing credentials, prefer request_direct_execution with execute_after_approval=true. Do not repeat with run_direct_shell." : "");
 }
 
 export async function planGithubShell(github: GithubShell, tools: GithubTools, code: string,

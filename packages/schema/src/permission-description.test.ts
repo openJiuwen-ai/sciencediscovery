@@ -140,6 +140,6 @@ test("PTC permission descriptions preserve command truncation on replay and reje
 
 test("direct-host consent retains the external directory identity", () => {
   const card = { kind: "direct-host", command: "pwd", cwd: ".", runnerId: "local", target: "instance",
-    account: "user", workspaceRoot: "/project", externalScopeId: "original" };
+    account: "user", workspaceRoot: "/project", externalScopeId: "original", executeAfterApproval: true };
   assert.deepEqual(normalizePermissionDescription(card), card);
 });

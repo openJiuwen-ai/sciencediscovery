@@ -849,12 +849,13 @@ export function createWorkspaceExecutionBindings(
         if (!input.command.trim() || input.command.length > 20000) throw new Error("Provide a nonempty command of at most 20000 characters");
         const scope = await directScope(runnerId, input.cwd, signal);
         const resource = "direct:" + createHash("sha256").update(JSON.stringify({ ...scope,
-          run: options.executionId, agent: options.agentId, session: options.sessionId, command: input.command })).digest("hex");
+          run: options.executionId, agent: options.agentId, session: options.sessionId, command: input.command, executeAfterApproval: input.executeAfterApproval })).digest("hex");
         const authorization = await options.permission.requirePrivilege({ action: "direct_code", executionId: options.executionId,
           toolCallId, resource, signal,
-          summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its declared subcommands, or the exact line for a program with no declared subcommand — for the rest of this Session on this same Runner, target, account, workspace and cwd, until it is revoked; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. There is no fixed TTL. Approval does not execute. Command:\n${input.command}`,
+          summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its declared subcommands, or the exact line for a program with no declared subcommand — for the rest of this Session on this same Runner, target, account, workspace and cwd, until it is revoked; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. There is no fixed TTL. ${input.executeAfterApproval ? "Approval immediately runs this command once." : "Approval does not execute."} Command:\n${input.command}`,
           description: {
             account: scope.account, command: input.command, cwd: scope.cwd, kind: "direct-host",
+            ...(input.executeAfterApproval ? { executeAfterApproval: true } : {}),
             ...(scope.externalScopeId ? { externalScopeId: scope.externalScopeId } : {}),
             runnerId: scope.runnerId, target: scope.target, workspaceRoot: scope.workspaceRoot, ...permissionScope(),
           } });

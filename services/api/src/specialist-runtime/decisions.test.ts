@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
 import type { SpecialistRuntimeEvent, SpecialistRuntimeRequest } from "./adapter.js";
-import { CodexSpecialistAdapter } from "./codex.js";
+import { CodexSpecialistAdapter, SpecialistUnavailableError } from "./codex.js";
 import { runPlatformDecisions } from "./decisions.js";
 import { platformDecisionSchema } from "./decision-contract.js";
 
@@ -60,6 +60,15 @@ for (const transport of ["codex", "shared Claude/ACP"] as const) {
       await assert.rejects(failed.result, /invalid platform decision after one correction attempt/i);
       assert.equal(failed.prompts.length, 2); assert.equal(rejectedExecutions, 0);
     }
+  });
+
+  test(`${transport}: immediate direct consent prevents runtime fallback after submission`, async () => {
+    const name = "request_direct_execution";
+    const output = JSON.stringify({ summary: "Review", tools: [{ tool: name, arguments: JSON.stringify({ execute_after_approval: true }) }] });
+    const { result } = await run([output], { name, label: name, description: name,
+      parameters: Type.Object({ execute_after_approval: Type.Boolean() }),
+      execute: async () => { throw new SpecialistUnavailableError("lost reply"); } });
+    await assert.rejects(result, error => error instanceof Error && !(error instanceof SpecialistUnavailableError));
   });
 
   test(`${transport}: permission/execution failure stops the batch without correction or duplicate dispatch`, async () => {

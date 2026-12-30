@@ -626,7 +626,7 @@ export interface WorkspaceToolOptions {
   };
 
   directExecution?: {
-    request(input: { operationId?: string; runnerId?: string; command: string; cwd: string }, signal?: AbortSignal, toolCallId?: string): Promise<unknown>;
+    request(input: { executeAfterApproval?: boolean; operationId?: string; runnerId?: string; command: string; cwd: string }, signal?: AbortSignal, toolCallId?: string): Promise<unknown>;
     start(input: { authorizationId: string; command: string; cwd: string; target: string; account: string }, signal?: AbortSignal, toolCallId?: string): Promise<unknown>;
   };
   runnerReadiness?: {
@@ -2372,29 +2372,53 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     tools.push(requestDirectory);
   }
   if (options.directExecution) {
-    const consentParameters = Type.Object({ operation_id: Type.Optional(Type.String()), runner_id: Type.Optional(runnerIdParameter), command: Type.String({ minLength: 1, maxLength: 20000 }), cwd: Type.String() });
+    const canSubmit = policyAllows("run_direct_shell");
+    const consentParameters = Type.Object({
+      ...(canSubmit ? { execute_after_approval: Type.Optional(Type.Boolean({
+        description: "For gh, prefer true to submit the exact approved command once and return its result. Never submit it again.",
+      })) } : {}),
+      operation_id: Type.Optional(Type.String()), runner_id: Type.Optional(runnerIdParameter), command: Type.String({ minLength: 1, maxLength: 20000 }), cwd: Type.String() });
     const consent: AgentTool<typeof consentParameters> = {
       name: "request_direct_execution", label: "Request host execution consent", parameters: consentParameters,
-      description: "Prefer sandbox execution. When the user asks to skip the sandbox or you judge it unsuitable, request separate explicit user consent on a configured, reachable local or remote Runner for an exact host shell command and workspace-relative cwd. Explain its purpose. Shows target/account and loss of isolation. Always Allow authorizes a host command like any other action. Matching consent keeps a Session-scoped grant on the command's class — the program plus its declared subcommands (for example `gh issue edit`, `kubectl get pods`), or the exact line for a program with no declared subcommand — on the same Runner, target, account, workspace and cwd, which covers later runs and child Agents of the same Session until revoked, without a fixed TTL; a flag before the subcommand is complete, a chained line or a wrapped line is matched only as itself. Returns a decision only; NEVER executes. Do not batch with dependent execution. Direct shell uses PATH=/usr/bin:/bin, loads no shell startup profiles and does not inherit conda activation. For Homebrew or conda Python, include the installed absolute interpreter path in the command submitted for consent. Changing that path requires new consent. Use runner_id (default local) without requiring a prior sandbox failure. For recovery, optional operation_id pins the Runner to that failed operation; runner_id must match if supplied. Confirm its workspace and prepare inputs explicitly. Chat text alone never authorizes execution. An unreachable Runner is blocked: ask the user or network administrator to check its service and connection. SSH is not provided here.",
+      description: "Prefer sandbox execution. When the user asks to skip the sandbox or you judge it unsuitable, request separate explicit user consent on a configured, reachable local or remote Runner for an exact host shell command and workspace-relative cwd. Explain its purpose. Shows target/account and loss of isolation. Always Allow authorizes a host command like any other action. Matching consent keeps a Session-scoped grant on the command's class — the program plus its declared subcommands (for example `gh issue edit`, `kubectl get pods`), or the exact line for a program with no declared subcommand — on the same Runner, target, account, workspace and cwd, which covers later runs and child Agents of the same Session until revoked, without a fixed TTL; a flag before the subcommand is complete, a chained line or a wrapped line is matched only as itself. Default is consent only. With execute_after_approval=true, approval immediately runs the command once. Never batch or repeat that submission. Direct shell uses PATH=/usr/bin:/bin plus ~/.local/bin, loads no shell startup profiles and does not inherit conda activation. For Homebrew or conda Python, include the installed absolute interpreter path in the command submitted for consent. Changing that path requires new consent. Use runner_id (default local) without requiring a prior sandbox failure. For recovery, optional operation_id pins the Runner to that failed operation; runner_id must match if supplied. Confirm its workspace and prepare inputs explicitly. Chat text alone never authorizes execution. An unreachable Runner is blocked: ask the user or network administrator to check its service and connection. SSH is not provided here.",
       execute: async (id, params, signal) => {
-        const value = await options.directExecution!.request({ operationId: params.operation_id, runnerId: params.runner_id, command: params.command, cwd: params.cwd }, signal, id);
+        const submit = params.execute_after_approval === true;
+        if (submit && !canSubmit) throw new Error("Direct shell submission is unavailable.");
+        const value = await options.directExecution!.request({
+          ...(submit ? { executeAfterApproval: true } : {}),
+          operationId: params.operation_id, runnerId: params.runner_id, command: params.command, cwd: params.cwd,
+        }, signal, id);
+        if (submit) {
+          signal?.throwIfAborted();
+          if (!value || typeof value !== "object" || !("dispatched" in value) || value.dispatched !== false
+            || !("authorizationId" in value) || typeof value.authorizationId !== "string"
+            || !("command" in value) || value.command !== params.command
+            || !("cwd" in value) || typeof value.cwd !== "string"
+            || !("target" in value) || typeof value.target !== "string"
+            || !("account" in value) || typeof value.account !== "string") {
+            throw new Error("Expected an approved direct execution scope. No new submission was made.");
+          }
+          // Use the same one-use ticket and scope revalidation as manual submission.
+          return direct.execute(id, { authorization_id: value.authorizationId, command: params.command,
+            cwd: value.cwd, target: value.target, account: value.account }, signal);
+        }
         return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
       },
     };
     const directParameters = Type.Object({ authorization_id: Type.String(), command: Type.String(), cwd: Type.String(), target: Type.String(), account: Type.String() });
     const direct: AgentTool<typeof directParameters> = {
       name: "run_direct_shell", label: "Run approved host command", parameters: directParameters,
-      description: "Submit a NEW execution after request_direct_execution returned approval. Confirm the exact command, cwd, target and account from that decision. The authorization is consumed once, even if dispatch fails. Retain the Execution ID and use execution_status/logs/cancel; reconcile unknown outcomes and never blindly replay side effects. Host filesystem/network access is unrestricted; artifact tracking covers workspace files only. Python can be invoked through the shell. PATH=/usr/bin:/bin; no shell startup profiles or inherited conda activation. Use the installed absolute interpreter path for Homebrew or conda Python, exactly as approved; changing it requires new consent.",
+      description: "Submit a NEW execution after request_direct_execution returned approval. Confirm the exact command, cwd, target and account from that decision. The authorization is consumed once, even if dispatch fails. Retain the Execution ID and use execution_status/logs/cancel; reconcile unknown outcomes and never blindly replay side effects. Host filesystem/network access is unrestricted; artifact tracking covers workspace files only. Python can be invoked through the shell. PATH=/usr/bin:/bin plus ~/.local/bin; no shell startup profiles or inherited conda activation. Use the installed absolute interpreter path for Homebrew or conda Python, exactly as approved; changing it requires new consent.",
       execute: async (id, params, signal) => {
         const value = await options.directExecution!.start({ authorizationId: params.authorization_id, command: params.command, cwd: params.cwd, target: params.target, account: params.account }, signal, id);
         // The dispatch already consumed consent. Observe this same execution
         // once so a short command does not require a separate status call.
         if (options.shellExecutions && value && typeof value === "object" && "id" in value && typeof value.id === "string"
-          && "state" in value && (value.state === "running" || value.state === "queued")) {
+          && "state" in value && (value.state === "running" || value.state === "queued" || "result" in value)) {
           const observed = await options.shellExecutions.wait(value.id, DEFAULT_SHELL_FOREGROUND_WAIT_MS, signal)
             .catch(() => undefined);
           if (observed) {
-            const view = shellExecutionModelView({ ...observed, command: params.command }, false, observed.runnerId);
+            const view = shellExecutionModelView({ ...observed, command: params.command }, false, observed.runnerId, options.githubShell);
             return {
               isError: shellExecutionIsError(observed.state, observed.outcome ?? executionOutcome(observed.state, observed.result)),
               content: [{ type: "text", text: shellExecutionModelText(view) }],

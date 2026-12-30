@@ -32,7 +32,7 @@ import { VersionStore } from "@sciencediscovery/cas";
 import { ProvenanceRecorder } from "@sciencediscovery/provenance";
 import type { RunnerClient } from "@sciencediscovery/executor";
 import { SessionStore } from "../store.js";
-import { RunnerUnavailableError } from "@sciencediscovery/workspace";
+import { createWorkspaceTools, RunnerUnavailableError } from "@sciencediscovery/workspace";
 import type { AgentPermissionRuntime, PrivilegeRequest } from "@sciencediscovery/governance";
 import { ExecutionBlocks } from "@sciencediscovery/governance";
 import { createWorkspaceExecutionBindings } from "./workspace-bindings.js";
@@ -2127,3 +2127,20 @@ for (const machine of ["local", "remote-1"]) {
   });
   }
 }
+
+test("external workspace gh approval can submit once without returning the ticket", async t => {
+  const f = await directBindingFixture(t, "local", true);
+  const tools = createWorkspaceTools(f.root, { enabledConnectorIds: [], ...f.external(), shellExecutions: undefined });
+  const consent = tools.find(tool => tool.name === "request_direct_execution");
+  assert.ok(consent);
+  const params = { command: "gh pr view 1", cwd: ".", execute_after_approval: true };
+  const result = await consent.execute("approved", params);
+  assert.equal(f.submissions(), 1);
+  assert.match(JSON.stringify(result.details), /execution/);
+  assert.doesNotMatch(JSON.stringify(result), /authorizationId/);
+  assert.match(f.privilegeRequests[0]?.summary ?? "", /immediately runs/);
+  assert.match(JSON.stringify(f.privilegeRequests[0]?.description), /"executeAfterApproval":true/);
+  f.deny();
+  await assert.rejects(consent.execute("denied", params), /Permission denied/);
+  assert.equal(f.submissions(), 1);
+});
