@@ -1901,7 +1901,114 @@ test.describe("packaged-installed M07-02 Evidence (windows-amd64)", { tag: tags 
    * CostSideEffects: temporary userData/dataDir removed in finally.
    */
 
+  /**
+   * E2E-META
+   * Purpose: Verify deleting a cross-session shared Evidence from another Session's report scopes the delete to the owning Session, removes the shared node while retaining unrelated Evidence, and leaves both reports showing the not-found card (G-M07-16).
+   * Steps:
+   *   1. Seed a Project with owner Session S1 and reader Session S2; launch the client, wait for memory-graph and persist shared plus retained Evidence in S1.
+   *   2. Stop the client, add reports in both S1 and S2 citing the shared Evidence without a Session id, then relaunch.
+   *   3. Open S2's report, delete the shared Evidence through the card and verify the delete request names S1 as the scope; query the sidecar to confirm only the shared node was removed.
+   *   4. Reopen the citation in S2 and S1 and verify both show the not-found card with no second delete request.
+   * Environment: Installed NSIS client + HyperBot + bundled local memory-graph sidecar; isolated userData/dataDir.
+   * Type: mocked
+   * LLM: deterministic local OpenAI-compatible stub; no real model endpoint.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: none
+   * OtherExternal: loopback only.
+   * Credentials: generated local API token and default sidecar loopback token only.
+   * CostSideEffects: temporary userData/dataDir removed in finally.
+   */
+  test("[windows-amd64] E2E-M07-GAP-16 deleting shared Evidence from another Session report deletes only the owner-scoped node", async ({}, info) => {
+    requireInstalledWindows(info);
+    test.setTimeout(600_000);
+    const { workRoot, userDataDir, dataDir } = winWorkRoot("m07-gap-16-");
+    const epoch = M07_WIN_EPOCHS[0];
+    const stub = await createStub({ replyText: "M07_GAP_16_OK" });
+    let client: PackagedClientHandle | undefined;
+    try {
+      const base = runStoreScript<{ sessionRead: string; sessionOwner: string }>(dataDir, `
+        const project = await store.createProject("M07 GAP-16 shared evidence delete");
+        const owner = (await store.createSession(project.id, "共享证据归属S1", {}, {}, { allowUnconfiguredModel: true })).id;
+        const read = (await store.createSession(project.id, "共享证据引用S2", {}, {}, { allowUnconfiguredModel: true })).id;
+        await store.appendMessage(owner, "user", "归属证据");
+        await store.appendMessage(owner, "assistant", "归属结果。");
+        await store.appendMessage(read, "user", "引用证据");
+        await store.appendMessage(read, "assistant", "引用结果。");
+        return { sessionRead: read, sessionOwner: owner };
+      `);
+      let launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info });
+      client = launched.client;
+      await waitForMemoryHealthy(client, info);
+      const origin = sidecarOrigin(epoch);
+      await seedPaper(origin, info, base.sessionOwner);
+      const sharedId = await sidecarSeedEvidence(origin, info, {
+        confidence: "HIGH", content: "跨会话共享证据GAP16。", evidence_type: "measurement", locator: "表 1",
+        session_id: base.sessionOwner, source_paper_link: PAPER_LINK, strength: "MODERATE",
+      });
+      const keepId = await sidecarSeedEvidence(origin, info, {
+        confidence: "HIGH", content: "保留证据GAP16。", evidence_type: "observation", locator: "表 2",
+        session_id: base.sessionOwner, source_paper_link: PAPER_LINK, strength: "MODERATE",
+      });
+      await client.close();
+      client = undefined;
+      const references = [{ id: sharedId, kind: "evidence", label: "e1" }];
+      seedReportArtifact(dataDir, base.sessionRead, "reader-report.md", "# 阅读报告\n\n引用见 [e1]。\n", references);
+      seedReportArtifact(dataDir, base.sessionOwner, "owner-report.md", "# 归属报告\n\n证据见 [e1]。\n", references);
 
+      client = await relaunchClient(client, { dataDir, portEpoch: epoch, userDataDir });
+      await waitForMemoryHealthy(client, info);
+      const win = await openLocaleWindow(client);
+      const deleteBodies: Array<Record<string, unknown>> = [];
+      win.on("request", (request) => {
+        if (request.method() !== "POST") return;
+        if (new URL(request.url()).pathname !== "/api/memory/delete/node") return;
+        try { deleteBodies.push(JSON.parse(request.postData() ?? "{}") as Record<string, unknown>); } catch { /* ignore */ }
+      });
+      const card = win.locator(".memory-dialog");
+      const chip = (alias: string) => win.locator(".workspace-panel .graph-chip").filter({ hasText: alias }).first();
+      const closeCard = async () => {
+        await win.keyboard.press("Escape");
+        await expect(card).toHaveCount(0);
+      };
+
+      // S2's report resolves the shared Evidence from S1 via the unscoped read.
+      await selectSessionWin(win, "共享证据引用S2");
+      await openReport(win, "reader-report.md", "引用见");
+      await chip("e1").click();
+      await expect(card.locator(".evidence-title")).toHaveText("跨会话共享证据GAP16。");
+      await expect(card.getByRole("button", { name: "删除这条记忆" })).toBeVisible();
+      await submitDeleteThroughUi(win, card);
+      await expect(card).toHaveCount(0);
+      expect(deleteBodies).toHaveLength(1);
+      expect(deleteBodies[0]).toEqual({ node_id: sharedId, node_type: "Evidence", session_id: base.sessionOwner });
+
+      // Only the shared Evidence is gone; the unrelated node stays in S1.
+      const remaining = await queryMemory(client, ["Evidence"], base.sessionOwner);
+      expect(remaining.hits.map((hit) => hit.id)).not.toContain(sharedId);
+      expect(remaining.hits.map((hit) => hit.id)).toContain(keepId);
+      const readScope = await queryMemory(client, ["Evidence"], base.sessionRead);
+      expect(readScope.hits.map((hit) => hit.id)).not.toContain(sharedId);
+
+      // Both reports now resolve the citation to the not-found card.
+      await chip("e1").click();
+      await expect(card).toContainText("没有找到这条记忆");
+      await closeCard();
+      await selectSessionWin(win, "共享证据归属S1");
+      await openReport(win, "owner-report.md", "证据见");
+      await chip("e1").click();
+      await expect(card).toContainText("没有找到这条记忆");
+      await closeCard();
+      expect(deleteBodies, "deleting once must not send another delete").toHaveLength(1);
+      assertNoSecretText([await win.locator("body").innerText()], [client.apiToken, "sciencediscovery-memory-graph-local"]);
+      const logHits = scanFilesForSecrets(workRoot, [client.apiToken, "sciencediscovery-memory-graph-local"]);
+      expect(logHits, `credential found in log files: ${logHits.join(", ")}`).toEqual([]);
+    } finally {
+      try { await client?.close(); } catch { /* primary failure */ }
+      await stub.stop().catch(() => undefined);
+      removeWorkRoot(workRoot);
+    }
+  });
 
 });
 
