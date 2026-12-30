@@ -37,7 +37,7 @@ async function setup(transport = "http", registration = true) {
     ...(!registration ? { oauth: { clientId: "fixture-client", clientSecret: "fixture-client-secret" } } : {}) });
   const client = new McpNodeClient(() => {
     const config = manager.transportConfig();
-    return { ...config, servers: { [server.id]: config.servers[server.id]! } };
+    return { ...config, servers: Object.fromEntries(Object.entries(config.servers).filter(([id]) => id.startsWith("custom-"))) };
   }, manager.oauth);
   const approve = async (deny = false) => {
     const started = await manager.oauth.begin(server.id, redirectUrl);
@@ -137,6 +137,45 @@ for (const transport of ["http", "sse"]) {
     } finally { await f.close(); }
   });
 }
+
+test("#3015: OAuth renewal preserves a pending call across unrelated reloads while a new login replaces the session", { timeout: 20_000 }, async () => {
+  const f = await setup();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  try {
+    await f.login();
+    assert.equal((await f.client.catalog()).servers[0]?.tools.length, 1);
+    f.fixture.setBeforeToolCall(() => { entered.resolve(); return release.promise; });
+    const pending = f.client.invoke({
+      serverId: f.server.id, toolName: "echo", arguments: { text: "pending" }, requestId: "call",
+      context: { projectId: "p", sessionId: "s", turnId: "turn", toolCallId: "tool" },
+      execution: {
+        timeoutMs: 15_000,
+        retryPolicy: { maxAttempts: 1, initialDelayMs: 10, maxDelayMs: 100, multiplier: 2, jitterRatio: 0, respectRetryAfter: true, retryOn: [] },
+      },
+    });
+    await entered.promise;
+    f.fixture.expire();
+    // A concurrent tools/list receives a 401 and rotates the access and refresh tokens.
+    assert.equal((await f.client.catalog()).servers[0]?.tools.length, 1);
+    assert.equal(f.fixture.counts.refreshes, 1);
+    await f.manager.save({ name: "Unrelated", url: f.fixture.origin + "/other", enabled: false });
+    assert.equal((await f.client.reload()).servers[0]?.tools.length, 1);
+    release.resolve();
+    const result = await pending;
+    assert.equal(result.isError, false, JSON.stringify(result.attempts));
+    assert.deepEqual(result.content, [{ type: "text", text: "OAUTH: pending" }]);
+    assert.equal(f.fixture.counts.tools, 1);
+    assert.equal(f.fixture.counts.initializations, 1);
+
+    await f.login();
+    assert.equal((await f.client.reload()).servers[0]?.tools.length, 1);
+    assert.equal(f.fixture.counts.initializations, 2);
+  } finally {
+    release.resolve();
+    await f.close();
+  }
+});
 
 test("OAuth static client, rotating refresh single-flight, expiry and revoked refresh feedback", async () => {
   const f = await setup("http", false);

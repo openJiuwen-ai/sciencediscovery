@@ -648,8 +648,8 @@ export class McpNodeClient {
     // Display and deadline edits do not change an existing wire connection.
     const fields = Object.entries(server).filter(([field]) =>
       !["name", "description", "timeoutSeconds", "toolCallTimeoutSeconds"].includes(field));
-    const credentials = "authMode" in server && server.authMode === "oauth" ? this.oauth?.credentialScope(serverId) : undefined;
-    const configSignature = JSON.stringify([fields, credentials]);
+    const authorization = "authMode" in server && server.authMode === "oauth" ? this.oauth?.authorizationRevision(serverId) : undefined;
+    const configSignature = JSON.stringify([fields, authorization]);
     const previous = this.bindings.get(serverId);
     if (previous?.proxySignature === proxySignature && previous.configSignature === configSignature) return previous;
     const binding = { proxy, proxySignature, configSignature };
