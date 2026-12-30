@@ -61,28 +61,32 @@ test("concurrent sessions keep planned turns, discovery attempts and model recei
   assert.match(rightDiscovery, /select:declare_artifact/u);
   assert.equal(f.planned.length, 2, "discovery must not consume either session's planned turn");
 
-  const [leftCall, rightCall] = await Promise.all([
-    completion(f.modelUrl, leftPrompt),
-    completion(f.modelUrl, rightPrompt),
-  ]);
+  const leftCall = await completion(f.modelUrl, leftPrompt);
   assert.match(leftCall, /"id":"left-declaration"/u);
   assert.doesNotMatch(leftCall, /right-declaration/u);
-  assert.match(rightCall, /"id":"right-declaration"/u);
-  assert.doesNotMatch(rightCall, /left-declaration/u);
-  assert.deepEqual(f.planned, []);
+  assert.equal(f.planned.length, 1, "session-right's planned turn must still be queued");
 
-  await Promise.all([
-    completion(f.modelUrl, leftPrompt, { id: "left-declaration", content: "left receipt" }),
-    completion(f.modelUrl, rightPrompt, { id: "right-declaration", content: "right receipt" }),
-  ]);
+  // Session-left's final receipt-bearing request arrives while session-right's
+  // planned turn is still pending. It must stay in session-left's log instead
+  // of borrowing session-right's queued plan and session identity.
+  await completion(f.modelUrl, leftPrompt, { id: "left-declaration", content: "left receipt" });
   const leftRequests = f.modelRequestsFor("session-left");
   const rightRequests = f.modelRequestsFor("session-right");
   assert.equal(leftRequests.length, 3);
-  assert.equal(rightRequests.length, 3);
+  assert.equal(rightRequests.length, 1);
   assert.ok(leftRequests.every(request => JSON.stringify(request.messages).includes(leftPrompt)));
-  assert.ok(rightRequests.every(request => JSON.stringify(request.messages).includes(rightPrompt)));
   assert.match(JSON.stringify(leftRequests.at(-1)?.messages), /left receipt/u);
-  assert.doesNotMatch(JSON.stringify(leftRequests.at(-1)?.messages), /right receipt/u);
+  assert.doesNotMatch(JSON.stringify(rightRequests.at(-1)?.messages), /left receipt/u);
+  assert.equal(f.planned.length, 1, "the unmatched receipt must not consume session-right's plan");
+
+  const rightCall = await completion(f.modelUrl, rightPrompt);
+  assert.match(rightCall, /"id":"right-declaration"/u);
+  assert.doesNotMatch(rightCall, /left-declaration/u);
+  assert.deepEqual(f.planned, []);
+  await completion(f.modelUrl, rightPrompt, { id: "right-declaration", content: "right receipt" });
+  assert.equal(leftRequests.length, 3);
+  assert.equal(rightRequests.length, 3);
+  assert.ok(rightRequests.every(request => JSON.stringify(request.messages).includes(rightPrompt)));
   assert.match(JSON.stringify(rightRequests.at(-1)?.messages), /right receipt/u);
   assert.doesNotMatch(JSON.stringify(rightRequests.at(-1)?.messages), /left receipt/u);
   assert.equal(f.modelRequests.length, 6, "the legacy global request log remains chronological");
