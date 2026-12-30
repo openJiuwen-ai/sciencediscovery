@@ -2078,6 +2078,7 @@ async function executeAgentRun(
     ...(modelFacts.contextWindow ? { contextWindow: modelFacts.contextWindow } : {}),
     dataDir: store.dataDir,
     model: selectedModel.model,
+    vision: selectedModel.vision,
     // Conversation-level thinking choices override the profile defaults; the
     // variant mapping in the model client still decides whether any wire
     // field is actually sent.

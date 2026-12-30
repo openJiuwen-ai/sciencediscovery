@@ -21,6 +21,8 @@ export interface AgentConfig {
   proxy?: ResolvedProxy;
   thinkingEffort?: ModelThinkingEffort;
   thinkingMode?: ModelThinkingMode;
+  /** Selected profile capability. Legacy callers may omit it. */
+  vision?: boolean;
 }
 
 export interface ModelUsage {

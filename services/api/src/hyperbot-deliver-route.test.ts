@@ -256,6 +256,7 @@ test("sending a queued message now steers a Hyperbot gateway turn instead of wai
   let apiOrigin = "";
   let externalId = "";
   let hostExecutionCount = 0;
+  let acceptsImages: boolean | undefined;
   let state = "queued";
   let output: string | null = null;
   let error: string | undefined;
@@ -289,7 +290,8 @@ test("sending a queued message now steers a Hyperbot gateway turn instead of wai
       if (url.pathname === "/v1/host-executions" && request.method === "POST") {
         const chunks: Buffer[] = [];
         for await (const chunk of request) chunks.push(Buffer.from(chunk));
-        const submission = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { externalId: string; input: string };
+        const submission = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { externalId: string; input: string; model: { acceptsImages: boolean } };
+        acceptsImages = submission.model.acceptsImages;
         externalId = submission.externalId;
         hostExecutionCount += 1;
         state = "running";
@@ -396,6 +398,7 @@ test("sending a queued message now steers a Hyperbot gateway turn instead of wai
   assert.equal(settledQueued.status, "cancelled");
   assert.equal(settledQueued.consumedByRunId, active.id);
   assert.equal(settledQueued.startedAt, undefined, "the queued row never started a separate run");
+  assert.equal(acceptsImages, false, "the session model profile disables image input");
   assert.equal(hostExecutionCount, 1, "only the active turn reached Hyperbot");
 
   assert.ok(modelRequests.length >= 2, "the running turn made a later model request");

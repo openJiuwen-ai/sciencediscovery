@@ -802,9 +802,11 @@ class HyperbotAgent implements NativeAgentHandle {
     }
     const externalId = `sd-${sha256([this.options.sessionId, identities.trajectoryId, identities.requestExecutionId])}`;
     const revision = sha256([history, protectedInstructions, windowTokens]);
+    // Preserve image support for legacy callers without a profile capability.
+    const acceptsImages = this.options.config.vision !== false;
     const input: HostExecutionRequest = {
       version: 1, externalId, input: submittedInput, modelRoute: this.config.modelRoute,
-      ...(this.config.mode === "gateway" && { model: { id: this.options.config.model, acceptsImages: true } }),
+      ...(this.config.mode === "gateway" && { model: { id: this.options.config.model, acceptsImages } }),
       ...(tools && { toolCatalog: this.config.toolCatalog }),
       context: { revision, history, ...(protectedInstructions && { protectedInstructions }), ...(windowTokens && { windowTokens }) },
       ...(this.enforcedMaxModelTurns !== undefined ? { budget: { maxModelCalls: this.enforcedMaxModelTurns } } : {}),
@@ -835,7 +837,7 @@ class HyperbotAgent implements NativeAgentHandle {
         // and malformed tool-arg turns are retried inside the gateway via recoverTruncatedTurns.
         const promptCacheKey = `sd-${sha256([this.options.sessionId, identities.agentId, endpoint.model]).slice(0, 61)}`;
         unregisterGateway = registerHyperbotModelGateway(externalId, this.config.gatewayToken, endpoint, modelPolicy,
-          signal, { progress: () => this.deadlines.progress(), agentCoreCompaction: true, recoversWithheldCalls: false,
+          signal, acceptsImages, { progress: () => this.deadlines.progress(), agentCoreCompaction: true, recoversWithheldCalls: false,
             promptCacheKey,
             toolPolicy: this.options.toolPolicy,
             keepTaskCatalogWithTask: true,

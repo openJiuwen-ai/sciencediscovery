@@ -27,7 +27,7 @@ import { RefStore, VersionStore } from "@sciencediscovery/cas";
 import { createMainAgentProfile, createSubagentProfile, DEFAULT_SUBAGENT_MAX_TURNS, type AgentEvent, type AgentHistoryMessage } from "@sciencediscovery/orchestration";
 import { effectivePermissionWaitMs, MAX_SHELL_FOREGROUND_WAIT_MS, PermissionWaitExpiredError, setModelCatalogSnapshot } from "@sciencediscovery/schema";
 import type { ExternalPermissionWait, PermissionRequest } from "@sciencediscovery/schema";
-import { workspaceRulesForTool } from "@sciencediscovery/workspace";
+import { registerVisionImage, workspaceRulesForTool } from "@sciencediscovery/workspace";
 
 import { createAnalysisDispatcher, WorkflowDispatchBlocked } from "./analysis-dispatch.js";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
@@ -161,6 +161,96 @@ test("partial native Skill reads block host work until complete without invoking
   if (!executions) await tools.execute({ ...call, callId: "retry", modelToolCallId: "retry" });
   assert.equal(executions, 1);
 });
+
+for (const [vision, expected] of [[false, false], [true, true], [undefined, true]] as const) {
+  test(`Hyperbot advertises and enforces model image support with vision=${vision}`, async context => {
+    const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-vision-"));
+    const workspaceRoot = join(dataDir, "workspace");
+    await mkdir(workspaceRoot);
+    context.after(() => rm(dataDir, { recursive: true, force: true }));
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const path = join(workspaceRoot, "photo.png");
+    await writeFile(path, Buffer.from(png, "base64"));
+    const marker = await registerVisionImage(path);
+    assert.ok(marker);
+    const gatewayToken = randomUUID();
+    let base: URL;
+    let externalId = "";
+    let acceptsImages: boolean | undefined;
+    let state = "queued";
+    const execution = () => ({ externalId, run: { id: "host-run", state, output: state === "succeeded" ? "Done" : null } });
+    const upstream: string[] = [];
+    const rejected: Array<{ status: number; body: string }> = [];
+    let followUpStatus: number | undefined;
+    const gateway = (messages: unknown[]) => fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+      method: "POST", headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "fixture", messages, stream: true }),
+    });
+    const server = createServer(async (request, response) => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      if (url.pathname === "/provider/chat/completions") {
+        upstream.push(Buffer.concat(chunks).toString());
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end('data: {"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+      } else if (url.pathname === "/v1/host-executions") {
+        const submission = JSON.parse(Buffer.concat(chunks).toString());
+        externalId = submission.externalId;
+        acceptsImages = submission.model.acceptsImages;
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        if (!expected) {
+          const url = `data:image/png;base64,${png}`;
+          for (const part of [{ type: "image_url", image_url: { url } }, { type: "image", url }]) {
+            const direct = await gateway([{ role: "user", content: [part] }]);
+            rejected.push({ status: direct.status, body: await direct.text() });
+          }
+        }
+        const result = await gateway([
+          { role: "user", content: "Inspect photo.png" },
+          { role: "assistant", content: "", tool_calls: [
+            { id: "read", type: "function", function: { name: "read_file", arguments: '{"path":"photo.png"}' } },
+          ] },
+          { role: "tool", tool_call_id: "read", content: `Photo text\n${marker}` },
+        ]);
+        followUpStatus = result.status;
+        await result.text();
+        state = "succeeded";
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(`id: 1\ndata: ${JSON.stringify({ id: 1, runId: "host-run", attempt: 0, type: "run.state_changed", state })}\n\n`);
+      } else response.end(JSON.stringify(execution()));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+    context.after(() => new Promise<void>(done => { server.close(() => done()); server.closeAllConnections(); }));
+    const unused = async () => { throw new Error("local tools were invoked"); };
+    const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken })({
+      config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir, vision },
+      enabledConnectorIds: [], sessionId: "vision", workspaceRoot, runTimeoutMs: 8000,
+      versioning: { agentId: "main", trajectoryId: "vision", requestExecutionId: "vision-request" },
+      executePython: unused, executeShell: unused,
+    });
+    await handle.execute("Inspect photo.png");
+    assert.equal(acceptsImages, expected);
+    assert.equal(followUpStatus, 200);
+    assert.equal(rejected.length, expected ? 0 : 2);
+    for (const rejection of rejected) {
+      assert.equal(rejection.status, 400);
+      assert.match(rejection.body, /unsupported_image_input/);
+    }
+    assert.equal(upstream.length, 1);
+    const [body] = upstream;
+    assert.ok(body);
+    assert.match(body, /Photo text/);
+    assert.doesNotMatch(body, /sd-vision-image/);
+    assert.equal(body.includes('"image_url"'), expected);
+    assert.equal(body.includes(png), expected);
+    if (!expected) assert.match(body, /does not support image input/);
+  });
+}
 
 test("gateway keeps native Skill continuations visible and reopens normal tools on the final page", async context => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-skill-gateway-"));
