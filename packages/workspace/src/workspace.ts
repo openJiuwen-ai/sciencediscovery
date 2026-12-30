@@ -2387,6 +2387,24 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       description: "Submit a NEW execution after request_direct_execution returned approval. Confirm the exact command, cwd, target and account from that decision. The authorization is consumed once, even if dispatch fails. Retain the Execution ID and use execution_status/logs/cancel; reconcile unknown outcomes and never blindly replay side effects. Host filesystem/network access is unrestricted; artifact tracking covers workspace files only. Python can be invoked through the shell. PATH=/usr/bin:/bin; no shell startup profiles or inherited conda activation. Use the installed absolute interpreter path for Homebrew or conda Python, exactly as approved; changing it requires new consent.",
       execute: async (id, params, signal) => {
         const value = await options.directExecution!.start({ authorizationId: params.authorization_id, command: params.command, cwd: params.cwd, target: params.target, account: params.account }, signal, id);
+        // The dispatch already consumed consent. Observe this same execution
+        // once so a short command does not require a separate status call.
+        if (options.shellExecutions && value && typeof value === "object" && "id" in value && typeof value.id === "string"
+          && "state" in value && (value.state === "running" || value.state === "queued")) {
+          const observed = await options.shellExecutions.wait(value.id, DEFAULT_SHELL_FOREGROUND_WAIT_MS, signal)
+            .catch(() => undefined);
+          if (observed) {
+            const view = shellExecutionModelView({ ...observed, command: params.command }, false, observed.runnerId);
+            return {
+              isError: shellExecutionIsError(observed.state, observed.outcome ?? executionOutcome(observed.state, observed.result)),
+              content: [{ type: "text", text: shellExecutionModelText(view) }],
+              details: shellExecutionAuditView(observed, view),
+            };
+          }
+          signal?.throwIfAborted();
+          const pending = { executionId: value.id, instruction: "Dispatch accepted. Check execution_status with this ID. Do not resubmit." };
+          return { content: [{ type: "text", text: JSON.stringify(pending) }], details: pending };
+        }
         return { content: [{ type: "text", text: JSON.stringify(value) }], details: value };
       },
     };

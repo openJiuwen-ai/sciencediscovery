@@ -855,7 +855,7 @@ export function createWorkspaceExecutionBindings(
         if (directTickets.size >= 128) throw new Error("Too many unused direct approvals in this run");
         directTickets.set(authorization.id, { ...scope, command: input.command, grantId: authorization.permissionGrantId });
         return { authorizationId: authorization.id, ...scope, command: input.command, dispatched: false,
-          instruction: "No code executed. Confirm these values in a NEW run_direct_shell call. Use a new consent request for any changed scope." };
+          instruction: "No code executed. In a NEW run_direct_shell call, use authorizationId as authorization_id and copy command, cwd, target and account exactly. It waits briefly for completion. Check execution_status only if still pending. Changed scope requires new consent." };
       },
       start: async (input, signal, toolCallId) => {
         signal?.throwIfAborted();

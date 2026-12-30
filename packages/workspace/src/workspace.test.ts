@@ -4391,3 +4391,39 @@ test("gh status reports terminal credential failures without suggesting replays 
   assert.doesNotMatch(await status(), /GITHUB_/);
   assert.match(await status(), /Do not create a replacement/);
 });
+
+test("direct submission waits once for the approved execution and never replays on observation failure", async () => {
+  let submissions = 0;
+  let waits = 0;
+  const execution = {
+    accepted: true, agentId: "agent", id: "approved", provenance: "committed", queuedAt: "2026-10-30T09:20:40.000Z",
+    result: { exitCode: 0, stdout: "PR 42", stderr: "", networkPolicy: "host" },
+    runnerId: "local", sessionId: "session", state: "completed", turnId: "turn", workspaceId: "workspace",
+  } as import("@sciencediscovery/schema").AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unused"); },
+    directExecution: {
+      request: async () => { throw new Error("consent already supplied"); },
+      start: async () => { submissions++; return { id: execution.id, state: "queued" }; },
+    },
+    shellExecutions: {
+      start: async () => { throw new Error("unexpected ordinary shell"); },
+      wait: async (id, ms) => {
+        assert.equal(id, execution.id);
+        assert.ok(ms > 0);
+        if (++waits === 2) throw new Error("offline");
+        return execution;
+      },
+      get: async () => execution, list: () => [], logs: async () => { throw new Error("unused"); }, cancel: async () => execution,
+    },
+  });
+  const tool = tools.find(item => item.name === "run_direct_shell");
+  assert.ok(tool);
+  const scope = { command: "gh pr list", cwd: ".", target: "instance", account: "user" };
+  const done = await tool.execute("first", { ...scope, authorization_id: "one" });
+  assert.match(JSON.stringify(done.content), /PR 42/);
+  const pending = await tool.execute("second", { ...scope, authorization_id: "two" });
+  assert.match(JSON.stringify(pending.details), /approved.*execution_status.*Do not resubmit/);
+  assert.equal(submissions, 2);
+  assert.equal(waits, 2);
+});
