@@ -7263,6 +7263,18 @@
       ]
     },
     {
+      "source": "services/runner/src/system-path.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/system-path.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/runner/src/version.ts",
       "risk": "P1",
       "owner": "runner",
