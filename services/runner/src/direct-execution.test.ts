@@ -352,7 +352,8 @@ test("external direct HTTP execution binds the approved directory and skips work
 
 test("approved host gh inherits its config and proxy without persisting them", async t => {
   const { config, request, workspaceRoot } = await fixture(t);
-  const previous = { GH_CONFIG_DIR: process.env.GH_CONFIG_DIR, HTTPS_PROXY: process.env.HTTPS_PROXY };
+  const previous = { GH_CONFIG_DIR: process.env.GH_CONFIG_DIR, HTTPS_PROXY: process.env.HTTPS_PROXY,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, SSL_CERT_FILE: process.env.SSL_CERT_FILE, SSL_CERT_DIR: process.env.SSL_CERT_DIR };
   t.after(() => {
     for (const [name, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[name];
@@ -360,13 +361,19 @@ test("approved host gh inherits its config and proxy without persisting them", a
     }
   });
   process.env.GH_CONFIG_DIR = resolve(workspaceRoot, "custom-gh");
+  process.env.XDG_CONFIG_HOME = resolve(workspaceRoot, "xdg");
+  process.env.SSL_CERT_FILE = resolve(workspaceRoot, "ca.pem");
+  process.env.SSL_CERT_DIR = "relative";
   process.env.HTTPS_PROXY = `http://user:${randomUUID()}@proxy.test:3128`;
-  request.code = 'test "$GH_CONFIG_DIR" = "$PWD/custom-gh" && test "${HTTPS_PROXY##*@}" = proxy.test:3128 && printf "%s" "$HTTPS_PROXY"';
+  request.code = 'test "$XDG_CONFIG_HOME" = "$PWD/xdg" && test "$SSL_CERT_FILE" = "$PWD/ca.pem" && test -z "${SSL_CERT_DIR-}" && '
+    + '[[ ":$PATH:" == *":$HOME/.local/bin:"* ]] && test "$GH_CONFIG_DIR" = "$PWD/custom-gh" && test "${HTTPS_PROXY##*@}" = proxy.test:3128 && printf "%s" "$HTTPS_PROXY"';
   const chunks: string[] = [];
   const result = await executeDirectShell(config, request, new AbortController().signal, (_, chunk) => chunks.push(chunk.toString()));
   assert.equal(result.exitCode, 0, result.stderr);
   assert.equal(result.stdout, "[REDACTED]");
   assert.equal(chunks.join(""), "[REDACTED]");
   assert.equal(result.environmentVariables.GH_CONFIG_DIR, undefined);
+  assert.equal(result.environmentVariables.SSL_CERT_FILE, undefined);
+  assert.equal(result.environmentVariables.XDG_CONFIG_HOME, undefined);
   assert.equal(result.environmentVariables.HTTPS_PROXY, undefined);
 });

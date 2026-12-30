@@ -1251,11 +1251,24 @@ export class ProcessTerminationUnverifiedError extends Error {
   }
 }
 
+function withUserBin(path: string, home: string): string {
+  const localBin = resolve(home, ".local", "bin");
+  return path.split(delimiter).includes(localBin) ? path : [path, localBin].filter(Boolean).join(delimiter);
+}
+
 function hostEnvironment(home: boolean, network: boolean): Record<string, string> {
   const env: Record<string, string> = {};
-  const ghDir = process.env.GH_CONFIG_DIR;
-  if (home && ghDir && isAbsolute(ghDir)) env.GH_CONFIG_DIR = ghDir;
+  if (home) {
+    for (const key of ["GH_CONFIG_DIR", "XDG_CONFIG_HOME"]) {
+      const value = process.env[key];
+      if (value && isAbsolute(value)) env[key] = value;
+    }
+  }
   if (!network) return env;
+  for (const key of ["SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO"]) {
+    const value = process.env[key];
+    if (value && value.split(delimiter).every(entry => isAbsolute(entry))) env[key] = value;
+  }
   for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) {
     for (const name of [key, key.toLowerCase()]) {
       const value = process.env[name];
@@ -2907,6 +2920,8 @@ export async function executeDirectShell(
   // Do not inject Runner service credentials into the process environment. Host
   // filesystem/network access is still unrestricted and is disclosed at consent.
   const env = { PATH: "/usr/bin:/bin", HOME: userInfo().homedir, LANG: "C.UTF-8", PYTHONUNBUFFERED: "1" };
+  // Preserve system tool precedence without inheriting the Runner service PATH.
+  env.PATH = withUserBin(env.PATH, env.HOME);
   const launch: SandboxLaunch = {
     args: [],
     chdir: cwd,
@@ -3112,6 +3127,7 @@ async function runDirectShell(
     chdir = directory;
   }
   const skillRoots = await resolveSandboxSkillRoots(config.dataDir, workspaceRoot, request.skillPackagesRoot);
+  const pathEnv = source.home ? withUserBin(source.pathEnv, source.home) : source.pathEnv;
   const launch = buildDirectLaunch({
     chdir,
     cpuAffinity: cpuAffinity?.cpuAffinity,
@@ -3123,7 +3139,7 @@ async function runDirectShell(
     hostNetwork: networkPolicy === "host",
     executable: source.executable,
     language: "shell",
-    pathEnv: source.pathEnv,
+    pathEnv,
     ptc,
     skillRoots,
     workspaceRoot,
@@ -3149,7 +3165,7 @@ async function runDirectShell(
     shellSecrets,
   ));
   const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none", {
-    ...directShellFailureContext(request.code, chdir, process.platform, source.pathEnv),
+    ...directShellFailureContext(request.code, chdir, process.platform, pathEnv),
     hostHome: source.home !== undefined,
     externalWorkspace: Boolean(request.workspaceExternalRoot),
     remoteRunner: Boolean(request.runnerWorkspaceKey),
