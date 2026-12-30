@@ -37,6 +37,7 @@ from . import events
 from .candidates import CandidateStore
 from .cancellation import (
     CAUSE_TEXT,
+    BaselineCancelled,
     cancelled_reason,
     cancelled_text,
     is_cancelled,
@@ -347,6 +348,13 @@ class OpenEvolveEngine:
                     staleness_policy=staleness_policy,
                     **common,
                 )
+        except BaselineCancelled as cancelled:
+            # The baseline evaluation was stopped before any expansion. That is
+            # a user stop, not an initial-program failure, so finalize as
+            # stopped with the stop reason and no failed search record.
+            reporter._stop_reason = cancelled.reason or reporter._cancellation_reason()
+            reporter.finish("stopped")
+            return
         except RuntimeError as error:
             raise _Refusal(str(error)) from error
 

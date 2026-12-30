@@ -132,7 +132,7 @@ curl -X POST http://127.0.0.1:4310/api/projects \
 | `GET /api/evolve/runs/:runId/events?after=0` | `after` 为非负游标 | `200`，事件数组或 SSE；用最后看到的游标续传 |
 | `GET /api/evolve/runs/:runId/candidates/:codeHash` | 无 | `200`，候选源码及其分数 |
 | `POST /api/evolve/runs/:runId/stop` | 无 | `200`，停止结果 |
-| `POST /api/evolve/runs/:runId/retry` | 无；仅限可写 Session 中 `failed` 的运行 | `201`，复用已存目标的新运行；运行未失败、Session 只读或已有搜索在运行时返回 `409` |
+| `POST /api/evolve/runs/:runId/retry` | 无；仅限可写 Session 中 `failed` 的运行 | `201`，复用已存目标的新运行；运行未失败、Session 只读或已有搜索在运行时返回 `409`；持久化目标损坏或不完整（例如缺少 `goal.scorecard.criteria`）时返回 `422` 和 `EVOLVE_RUN_RECORD_INVALID` |
 
 ## 全局搜索
 

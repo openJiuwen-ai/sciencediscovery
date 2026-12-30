@@ -29,7 +29,7 @@ import type { EvolveGoal, ModelProfile, ScorecardCriterion } from "@sciencedisco
 
 import { describeEvolveBudget, perCallCeiling } from "./call-budget.js";
 import { endpointCanDisableThinking } from "./model-thinking.js";
-import { preflight } from "./preflight.js";
+import { executesCandidates, persistedGoalIssue, preflight } from "./preflight.js";
 import { sandboxForPlatform } from "./sandbox.js";
 import type { EvolveSandboxCapability } from "./sandbox.js";
 
@@ -106,6 +106,21 @@ function withMeasure(edit: (measure: DatasetMeasure) => DatasetMeasure) {
     criteria: [{ ...card.criteria[0]!, measure: edit(card.criteria[0]!.measure as DatasetMeasure) }],
   };
 }
+
+test("executesCandidates tolerates a persisted goal with no scorecard criteria", () => {
+  const missingCriteria = {
+    ...goal(),
+    scorecard: { ...goal().scorecard, criteria: undefined },
+  } as unknown as EvolveGoal;
+  assert.equal(executesCandidates(missingCriteria), false);
+
+  const missingScorecard = { ...goal(), scorecard: undefined } as unknown as EvolveGoal;
+  assert.equal(executesCandidates(missingScorecard), false);
+  // The retry guard still rejects the same record instead of masking it.
+  assert.match(persistedGoalIssue(missingCriteria) ?? "", /goal\.scorecard\.criteria/);
+  assert.match(persistedGoalIssue(missingScorecard) ?? "", /goal\.scorecard/);
+  assert.equal(persistedGoalIssue(goal()), undefined);
+});
 
 test("a well-formed run passes", async () => {
   assert.deepEqual(await codes(), []);

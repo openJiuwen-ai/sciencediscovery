@@ -720,3 +720,63 @@ test("manual skill edits can repair missing links across revisions without admit
     }), /unclosed code fence/);
   } finally { await dispose(); }
 });
+
+test("file mutation methods reject invalid expectedRevision as validation errors without changing the package", async () => {
+  const { catalog, dataDir, dispose } = await freshCatalog();
+  try {
+    const skill = await catalog.createPackage({
+      name: "revision-guard",
+      description: "Revision validation.",
+      instructions: "Use the reference.",
+      resources: [{ path: "references/a.md", content: "Original" }],
+    });
+    const markdown = catalog.readSkillMarkdown(skill.id).content;
+    const invalidCases: Array<{ label: string; expectedRevision?: unknown }> = [
+      { label: "zero", expectedRevision: 0 },
+      { label: "negative", expectedRevision: -1 },
+      { label: "fraction", expectedRevision: 1.5 },
+      { label: "string", expectedRevision: "1" },
+      { label: "missing" },
+    ];
+    for (const invalid of invalidCases) {
+      const revision = (invalid.label === "missing"
+        ? {}
+        : { expectedRevision: invalid.expectedRevision }) as unknown as { expectedRevision: number };
+      const calls: Array<[string, () => Promise<unknown>]> = [
+        ["updateSkillMarkdown", () => catalog.updateSkillMarkdown(skill.id, {
+          content: markdown.replace("Use the reference.", "Changed."), ...revision,
+        })],
+        ["updateFile", () => catalog.updateFile(skill.id, "references/a.md", { content: "Changed", ...revision })],
+        ["deleteFile", () => catalog.deleteFile(skill.id, "references/a.md", revision)],
+        ["renameFile", () => catalog.renameFile(skill.id, "references/a.md", { to: "references/b.md", ...revision })],
+      ];
+      for (const [method, call] of calls) {
+        const refused = await refusalOfCall(call());
+        assert.equal(refused.code, "SKILL_VALIDATION", `${method} ${invalid.label}`);
+        assert.match(refused.message, /expectedRevision must be a positive integer/u);
+      }
+    }
+
+    const staleCalls: Array<[string, () => Promise<unknown>]> = [
+      ["updateSkillMarkdown", () => catalog.updateSkillMarkdown(skill.id, { content: markdown, expectedRevision: 7 })],
+      ["updateFile", () => catalog.updateFile(skill.id, "references/a.md", { content: "Changed", expectedRevision: 7 })],
+      ["deleteFile", () => catalog.deleteFile(skill.id, "references/a.md", { expectedRevision: 7 })],
+      ["renameFile", () => catalog.renameFile(skill.id, "references/a.md", { to: "references/b.md", expectedRevision: 7 })],
+    ];
+    for (const [method, call] of staleCalls) {
+      const refused = await refusalOfCall(call());
+      assert.equal(refused.code, "SKILL_CONFLICT", `${method} stale`);
+      assert.match(refused.message, /expected 7, current 1/u);
+    }
+
+    assert.equal(catalog.get(skill.id)?.currentRevision, 1);
+    assert.equal(catalog.readSkillMarkdown(skill.id).content, markdown);
+    assert.equal(catalog.readCurrentResource(skill.id, "references/a.md").content, "Original");
+    assert.deepEqual(await revisionNumbers(dataDir, skill.id), ["1"]);
+
+    const updated = await catalog.updateFile(skill.id, "references/a.md", { content: "Updated", expectedRevision: 1 });
+    assert.equal(updated.currentRevision, 2);
+  } finally {
+    await dispose();
+  }
+});

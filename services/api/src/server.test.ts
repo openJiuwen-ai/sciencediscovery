@@ -1709,6 +1709,70 @@ test("authenticated proxy REST returns complete settings URLs and manages MCP po
   assert.match((await referencedDelete.json() as { error: string }).error, /referenced/);
 });
 
+test("proxy server create and custom_url conversion reject a missing URL as client input without partial writes", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `proxy-missing-url-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+  const settings = () => jsonRequest<ProxySettingsDetails>(`${origin}/api/proxy/settings`, { headers: authorization });
+
+  const beforeCreate = await settings();
+  const missingUrl = await jsonRequest<{ error: string }>(`${origin}/api/proxy/servers`, {
+    body: JSON.stringify({ kind: "custom_url", name: "Missing URL" }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(missingUrl.response.status, 400);
+  assert.match(missingUrl.body.error, /custom_url.*proxy URL|proxy URL.*custom_url/i);
+  assert.deepEqual((await settings()).body.servers, beforeCreate.body.servers);
+
+  for (const kind of ["environment", "system"] as const) {
+    const created = await jsonRequest<ProxySettingsDetails["servers"][number]>(`${origin}/api/proxy/servers`, {
+      body: JSON.stringify({ kind, name: `Original ${kind}` }),
+      headers: authorization,
+      method: "POST",
+    });
+    assert.equal(created.response.status, 201);
+    const beforeRefusal = await settings();
+    const refused = await jsonRequest<{ error: string }>(`${origin}/api/proxy/servers/${created.body.id}`, {
+      body: JSON.stringify({ kind: "custom_url", name: "Uncommitted rename" }),
+      headers: authorization,
+      method: "PUT",
+    });
+    assert.equal(refused.response.status, 400);
+    assert.match(refused.body.error, /custom_url.*proxy URL|proxy URL.*custom_url/i);
+    assert.deepEqual((await settings()).body.servers, beforeRefusal.body.servers);
+
+    const converted = await jsonRequest<ProxySettingsDetails["servers"][number]>(
+      `${origin}/api/proxy/servers/${created.body.id}`,
+      {
+        body: JSON.stringify({ kind: "custom_url", url: "http://127.0.0.1:3128" }),
+        headers: authorization,
+        method: "PUT",
+      },
+    );
+    assert.equal(converted.response.status, 200);
+    assert.equal(converted.body.kind, "custom_url");
+    assert.equal(converted.body.hasUrl, true);
+    assert.equal(converted.body.url, "http://127.0.0.1:3128/");
+  }
+
+  const environment = await jsonRequest<ProxySettingsDetails["servers"][number]>(`${origin}/api/proxy/servers`, {
+    body: JSON.stringify({ kind: "environment", name: "Keep kind" }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(environment.response.status, 201);
+  const renamed = await jsonRequest<ProxySettingsDetails["servers"][number]>(
+    `${origin}/api/proxy/servers/${environment.body.id}`,
+    { body: JSON.stringify({ name: "Kept environment" }), headers: authorization, method: "PUT" },
+  );
+  assert.equal(renamed.response.status, 200);
+  assert.equal(renamed.body.kind, "environment");
+  assert.equal(renamed.body.name, "Kept environment");
+  assert.equal(renamed.body.hasUrl, false);
+});
+
 test("the environment route refuses a change while a run is active", async (context) => {
   const root = resolve(process.cwd(), ".tmp", `session-environment-active-${Date.now()}-${process.pid}`);
   await mkdir(resolve(root, "session-runs"), { recursive: true });
@@ -5240,6 +5304,29 @@ test("environment mutations preserve Runner not-found errors, isolate Runner aut
     before.body.map((environment) => [environment.id, environment.currentRevisionId]));
 });
 
+test("environment install routes reject cross-manager arguments with HTTP 400", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `environment-cross-manager-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const installBodies: Array<Record<string, unknown>> = [];
+  const { origin } = await startScientificTestApi(context, tempRoot, (body) => installBodies.push(body));
+  const headers = { ...authorization, "content-type": "application/json" };
+  for (const prefix of ["", "/runners/local"]) {
+    for (const [requestBody, expected] of [
+      [{ manager: "conda", packages: ["numpy"], indexUrl: "https://pypi.org/simple" }, /indexUrl can only be used with manager=pip/u],
+      [{ manager: "pip", packages: ["numpy"], channels: ["conda-forge"] }, /channels can only be used with manager=conda/u],
+    ] as const) {
+      const response = await fetch(`${origin}/api${prefix}/environments/starter-python/install`, {
+        body: JSON.stringify(requestBody), headers, method: "POST",
+      });
+      const text = await response.text();
+      assert.equal(response.status, 400, `${prefix || "built-in"} ${JSON.stringify(requestBody)}: ${text}`);
+      assert.match(text, expected);
+    }
+  }
+  assert.deepEqual(installBodies, [], "invalid cross-manager requests must not reach the Runner");
+});
+
 test("the built-in Runner answers setup queries before its scientific environments exist", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `runner-setup-unconfigured-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
@@ -5837,6 +5924,68 @@ test("a refused upload answers with the count and the package shape, not just th
   assert.equal(shape.status, 400);
   assert.equal(shape.code, "SKILL_PACKAGE_REFUSED");
   assert.deepEqual(shape.details?.refusal, { reason: "missing-root" });
+});
+
+test("POST /api/skills/import answers 400 for empty files and malformed multipart uploads", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `skill-import-malformed-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+
+  const cases: Array<{ contentType?: string; expected: string; payload: string }> = [
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import file is empty",
+      payload: "--skill-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"empty.zip\"\r\nContent-Type: application/zip\r\n\r\n\r\n--skill-boundary--\r\n",
+    },
+    {
+      contentType: "multipart/form-data",
+      expected: "Skill import must be multipart/form-data with a valid boundary",
+      payload: "garbled upload without a boundary",
+    },
+    {
+      contentType: "text/plain",
+      expected: "Skill import must be multipart/form-data with a valid boundary",
+      payload: "not multipart at all",
+    },
+    {
+      contentType: `multipart/form-data; boundary=${"b".repeat(201)}`,
+      expected: "Skill import must be multipart/form-data with a valid boundary",
+      payload: "--abc\r\n",
+    },
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import multipart body is malformed",
+      payload: "--skill-boundaryX",
+    },
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import multipart headers are malformed",
+      payload: "--skill-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skill.zip\"",
+    },
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import multipart body has no closing boundary",
+      payload: "--skill-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skill.zip\"\r\n\r\nzip-bytes",
+    },
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import must contain one file field",
+      payload: "--skill-boundary\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\nmetadata\r\n--skill-boundary--\r\n",
+    },
+  ];
+
+  for (const { contentType, expected, payload } of cases) {
+    const headers: Record<string, string> = { ...authorization };
+    if (contentType !== undefined) headers["content-type"] = contentType;
+    const response = await fetch(`${origin}/api/skills/import`, { body: payload, headers, method: "POST" });
+    const text = await response.text();
+    const body = JSON.parse(text) as { error?: string };
+    assert.equal(response.status, 400, `${contentType ?? "no content-type"}: ${text}`);
+    assert.equal(body.error, expected);
+    assert.deepEqual(Object.keys(body), ["error"]);
+    assert.doesNotMatch(text, /\n\s+at\s/);
+  }
 });
 
 test("a skill ZIP with a truncated central directory answers 400 and creates no skill", async (context) => {

@@ -217,6 +217,15 @@ function validationError(message: string): SkillCatalogError {
   return new SkillCatalogError("SKILL_VALIDATION", message);
 }
 
+/** A file mutation names the positive revision it read before checking the
+ *  current one, so malformed input is a validation error instead of a
+ *  conflict with whatever revision happens to be stored. */
+function assertExpectedRevision(value: unknown): asserts value is number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+    throw validationError("expectedRevision must be a positive integer");
+  }
+}
+
 const SHA256_HEX = /^[a-f0-9]{64}$/;
 
 /** A release as the Skill hub lists it. The catalog stores nothing it did not check here. */
@@ -2754,6 +2763,7 @@ export class SkillCatalog {
       if (this.builtIns.has(id)) throw new SkillCatalogError("SKILL_READ_ONLY", `Built-in skill is read-only: ${id}`);
       const current = this.managed.get(id);
       if (!current) throw new SkillCatalogError("SKILL_NOT_FOUND", `Skill not found: ${id}`);
+      assertExpectedRevision(input.expectedRevision);
       if (input.expectedRevision !== current.detail.currentRevision) {
         throw new SkillCatalogError("SKILL_CONFLICT", `Skill revision conflict: expected ${input.expectedRevision}, current ${current.detail.currentRevision}`);
       }
@@ -2799,6 +2809,7 @@ export class SkillCatalog {
       if (this.builtIns.has(id)) throw new SkillCatalogError("SKILL_READ_ONLY", `Built-in skill is read-only: ${id}`);
       const current = this.managed.get(id);
       if (!current) throw new SkillCatalogError("SKILL_NOT_FOUND", `Skill not found: ${id}`);
+      assertExpectedRevision(input.expectedRevision);
       if (input.expectedRevision !== current.detail.currentRevision) {
         throw new SkillCatalogError("SKILL_CONFLICT", `Skill revision conflict: expected ${input.expectedRevision}, current ${current.detail.currentRevision}`);
       }
@@ -2832,6 +2843,7 @@ export class SkillCatalog {
       if (this.builtIns.has(id)) throw new SkillCatalogError("SKILL_READ_ONLY", `Built-in skill is read-only: ${id}`);
       const current = this.managed.get(id);
       if (!current) throw new SkillCatalogError("SKILL_NOT_FOUND", `Skill not found: ${id}`);
+      assertExpectedRevision(input.expectedRevision);
       if (input.expectedRevision !== current.detail.currentRevision) {
         throw new SkillCatalogError("SKILL_CONFLICT", `Skill revision conflict: expected ${input.expectedRevision}, current ${current.detail.currentRevision}`);
       }
@@ -2867,6 +2879,7 @@ export class SkillCatalog {
       if (this.builtIns.has(id)) throw new SkillCatalogError("SKILL_READ_ONLY", `Built-in skill is read-only: ${id}`);
       const current = this.managed.get(id);
       if (!current) throw new SkillCatalogError("SKILL_NOT_FOUND", `Skill not found: ${id}`);
+      assertExpectedRevision(input.expectedRevision);
       if (input.expectedRevision !== current.detail.currentRevision) {
         throw new SkillCatalogError("SKILL_CONFLICT", `Skill revision conflict: expected ${input.expectedRevision}, current ${current.detail.currentRevision}`);
       }

@@ -3297,7 +3297,9 @@ export const EN: Text = {
        out; the client never confirms on the reader's behalf. */
     stall: {
       title: "The search has not started",
+      limitTitle: "Automatic turn limit reached",
       stopped: "Auto-continue stopped on this step: it was already carried once, so the client will not push it again.",
+      limit: "Auto-continue stopped: this design reached the limit of 8 automatic paid turns, so the client will not continue it automatically. You can still send the sentence below to continue by hand.",
       unstarted: "This turn called create_evolve_run, but no search was created.",
       confirmTitle: "This checkpoint has no card",
       confirmDetail: (step: number, total?: number) =>

@@ -79,6 +79,12 @@ test("MCP 服务器 cards, read-only details and responsive bilingual dialogs", 
       await drawer.getByRole("button", { name: "编辑", exact: true }).click();
       const editor = page.getByRole("dialog", { name: "编辑服务器", exact: true });
       await expect(editor.getByLabel("参数", { exact: true })).toHaveValue("/srv/my MCP/echo.mjs\n\n--quiet");
+      await expect(editor.getByLabel("工作目录", { exact: true })).toHaveValue("/srv/my MCP");
+      await editor.getByLabel("传输方式", { exact: true }).selectOption("http");
+      await editor.getByLabel("鉴权方式", { exact: true }).selectOption("oauth");
+      for (const label of ["Client ID", "Client Secret", "Scope", "客户端元数据地址", "回调地址"]) {
+        await expect(editor.getByLabel(label, { exact: true })).toBeVisible();
+      }
       await editor.getByLabel("名称", { exact: true }).fill("Discarded edit");
       await editor.getByRole("button", { name: "取消", exact: true }).click();
       expect(mock.calls.filter((call) => (call.path.startsWith("/api/mcp/") || call.path === "/api/settings")
@@ -136,6 +142,16 @@ test("MCP 服务器 cards, read-only details and responsive bilingual dialogs", 
       const englishSettings = page.getByRole("dialog", { name: "Settings", exact: true });
       await page.locator(".rail").getByRole("button", { name: "MCP", exact: true }).click();
       await englishSettings.getByRole("button", { name: "View Research tools details", exact: true }).click();
-      await expect(page.getByRole("dialog", { name: "Server details", exact: true })).toContainText("not a continuous heartbeat");
+      const englishDetails = page.getByRole("dialog", { name: "Server details", exact: true });
+      await expect(englishDetails).toContainText("not a continuous heartbeat");
+      await englishDetails.getByRole("button", { name: "Edit", exact: true }).click();
+      const englishEditor = page.getByRole("dialog", { name: "Edit server", exact: true });
+      await expect(englishEditor.getByLabel("Working directory", { exact: true })).toHaveValue("/srv/my MCP");
+      await englishEditor.getByLabel("Transport", { exact: true }).selectOption("http");
+      await englishEditor.getByLabel("Authentication", { exact: true }).selectOption("oauth");
+      for (const label of ["Client ID", "Client Secret", "Scope", "Client metadata URL", "Callback URL"]) {
+        await expect(englishEditor.getByLabel(label, { exact: true })).toBeVisible();
+      }
+      await englishEditor.getByRole("button", { name: "Cancel", exact: true }).click();
     });
 });

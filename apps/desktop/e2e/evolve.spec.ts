@@ -1019,6 +1019,59 @@ test("an automatic checkpoint is shown but asks for nothing, and the flow carrie
   ).toHaveLength(1);
 });
 
+/** E2E-M10-REQ-05: the draft Windows installed case's bound adapted to the
+ *  deterministic mocked desktop journey. Ten distinct increasing auto steps
+ *  are scripted; the client may submit at most eight automatic paid turns and
+ *  must stop with the explicit limit notice before the ninth. */
+test("E2E-M10-REQ-05 non-advancing increasing steps stop after 8 automatic paid turns", {
+  annotation: [{ type: "case", description: "E2E-M10-REQ-05" }],
+}, async ({ page }) => {
+  const scripted = Array.from({ length: 10 }, (_, index) =>
+    checkpointAnswer({ pace: "auto", step: index + 1, title: `递增第${index + 1}步`, total: 20 }));
+  const mock = await installMockApi(page, {
+    assistantAnswers: scripted,
+    sessions: [makeSessionWithTranscript()],
+  });
+  await page.route("**/api/sessions/*/idea-tree/research", (route) => route.fulfill({ json: { items: [] } }));
+  await page.route("**/api/sessions/*/idea-tree/graph*", (route) => route.fulfill({ json: { graph: null, hasIdeaTreeRun: false, treeIds: [] } }));
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await page.locator("#composer-textarea").fill("/evolve-design --no-confirm 递增检查点设计");
+  await page.locator("#composer-textarea").press("Enter");
+  await startDesign(page);
+
+  const autoPosts = () => posts(mock).filter((call) => {
+    if (call.body === undefined) return false;
+    try {
+      const parsed = JSON.parse(call.body) as { clientOrigin?: string };
+      return parsed.clientOrigin === "auto_continue" || parsed.clientOrigin === "auto_resume";
+    } catch {
+      return false;
+    }
+  });
+
+  const limit = page.locator('.evolve-stall[data-reason="limit"]');
+  await expect(limit).toBeVisible({ timeout: 20_000 });
+  // The ninth automatic turn is not submitted and no further paid POST occurs.
+  expect(autoPosts()).toHaveLength(8);
+  expect(posts(mock)).toHaveLength(9);
+  expect(autoPosts().map((call) => JSON.parse(call.body ?? "{}").content)).toEqual(
+    Array.from({ length: 8 }, (_, index) => `继续步骤 ${index + 1}/20。`),
+  );
+  expect(posts(mock).some((call) => call.body?.includes("继续步骤 9/20") === true)).toBe(false);
+
+  // The stop names the automatic paid-turn limit rather than a repeated step.
+  await expect(limit).toContainText("自动续跑已达上限");
+  await expect(limit).toContainText("8 次自动付费回合");
+  await expect(limit).not.toContainText("同一步已经自动推过一次");
+  await expect(page.locator(".evolve-checkpoint")).toHaveCount(9);
+
+  // Nothing wakes the loop after the limit notice settles either.
+  await page.waitForTimeout(800);
+  expect(autoPosts()).toHaveLength(8);
+  expect(posts(mock)).toHaveLength(9);
+});
+
 test("a second no-confirm design is pushed although the first one started a search", async ({ page }) => {
   // The run list is per Session, so the first design's search is still in it,
   // created after that design's own command. It is finished — a live one would

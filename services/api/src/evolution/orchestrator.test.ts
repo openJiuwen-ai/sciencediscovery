@@ -41,9 +41,19 @@ import { isEvolveRunActive, type EvolveEvent, type EvolveEventRecord, type Evolv
 import { EvolveUnavailableError } from "./availability.js";
 import { configureApiLogging } from "../logging.js";
 import { RunTokenRegistry } from "./llm-proxy.js";
-import { EvolveOrchestrator } from "./orchestrator.js";
+import {
+  BUDGET_STOP_TIMEOUT_FLOOR_MS,
+  BUDGET_STOP_TIMEOUT_MARGIN_MS,
+  EVOLVE_DATASET_EVALUATION_GRACE_MS,
+  EVOLVE_FINALIZATION_ATTEMPTS,
+  EVOLVE_SCRIPT_FINALIZATION_EVALUATIONS,
+  EVOLVE_SUITE_EVALUATION_GRACE_MS,
+  EVOLVE_TEST_GATE_FINALIZATION_EVALUATIONS,
+  EvolveOrchestrator,
+  budgetStopDeadlineMs,
+} from "./orchestrator.js";
 import type { EvolveSandboxCapability } from "./sandbox.js";
-import { EvolveSidecarClient } from "./sidecar.js";
+import { EvolveSidecarClient, STOP_TIMEOUT_MS } from "./sidecar.js";
 import { EvolutionStore } from "./store.js";
 
 function temporaryDataDir(name: string): string {
@@ -96,6 +106,24 @@ function goal(expansions = 2, budget: Partial<EvolveGoal["budget"]> = {}): Evolv
   };
 }
 
+/** The default goal's dataset scorecard with a chosen number of test shards. */
+function datasetScorecard(testShards: number): EvolveGoal["scorecard"] {
+  const base = goal().scorecard;
+  const criterion = base.criteria[0]!;
+  const measure = criterion.measure;
+  if (measure.kind !== "dataset_metric") throw new Error("test fixture must be dataset_metric");
+  return {
+    ...base,
+    criteria: [{
+      ...criterion,
+      measure: {
+        ...measure,
+        split: { ...measure.split, testShards },
+      },
+    }],
+  };
+}
+
 const EXPANDED: EvolveEvent = {
   depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.6, type: "expanded", valid: true,
 };
@@ -133,6 +161,17 @@ async function startFakeSidecar(options: {
   status?: number;
   /** A stop the sidecar refuses; the orchestrator has to record the outcome. */
   stopStatus?: number;
+  /** A sidecar that never answers `/stop` at all. */
+  stopHangs?: boolean;
+  /** A stream that stays open after events even once `/stop` was accepted,
+   *  never emitting a terminal event. */
+  holdOpenAfterStop?: boolean;
+  /** Delay before `holdUntilStop` writes its terminal event, simulating a slow
+   *  bounded held-out finalization. */
+  stopTerminalDelayMs?: number;
+  /** Spacing between ordinary event writes, for tests that need a stop to land
+   *  between two records. */
+  eventDelayMs?: number;
   /** The discrimination probe's answer; `/probe` is JSON, not NDJSON. */
   probeResponse?: Record<string, unknown>;
 }): Promise<FakeSidecar> {
@@ -175,6 +214,10 @@ async function startFakeSidecar(options: {
       } else {
         stops.push({});
       }
+      if (options.stopHangs) {
+        // Consumed the request body, then never answer: a stalled sidecar.
+        return;
+      }
       if (options.stopStatus && options.stopStatus >= 400) {
         response.writeHead(options.stopStatus, { "content-type": "application/json" });
         response.end(JSON.stringify({ detail: { code: "stop_refused" } }));
@@ -201,25 +244,40 @@ async function startFakeSidecar(options: {
       return;
     }
     let sequence = 0;
-    for (const event of options.events ?? []) {
+    const events = options.events ?? [];
+    for (let index = 0; index < events.length; index += 1) {
+      if (options.eventDelayMs && index > 0) {
+        await new Promise((done) => setTimeout(done, options.eventDelayMs));
+      }
+      if (response.destroyed || response.writableEnded) return;
       sequence += 1;
-      response.write(`${JSON.stringify({ createdAt: new Date().toISOString(), event, sequence })}\n`);
+      response.write(`${JSON.stringify({ createdAt: new Date().toISOString(), event: events[index], sequence })}\n`);
     }
     if (options.holdUntilStop) {
       // Wait for the stop, then close with a terminal event — exactly what the
       // real sidecar does when its engine sees the flag between expansions.
-      const timer = setInterval(() => {
-        if (!stopped) return;
-        clearInterval(timer);
+      let delayTimer: NodeJS.Timeout | undefined;
+      const finish = () => {
+        if (response.destroyed || response.writableEnded) return;
         sequence += 1;
         response.write(`${JSON.stringify({
           createdAt: new Date().toISOString(), event: FINISHED("stopped", 1), sequence,
         })}\n`);
         response.end();
+      };
+      const timer = setInterval(() => {
+        if (!stopped) return;
+        clearInterval(timer);
+        if (options.stopTerminalDelayMs) delayTimer = setTimeout(finish, options.stopTerminalDelayMs);
+        else finish();
       }, 5);
-      response.on("close", () => clearInterval(timer));
+      response.on("close", () => {
+        clearInterval(timer);
+        if (delayTimer) clearTimeout(delayTimer);
+      });
       return;
     }
+    if (options.holdOpenAfterStop) return;
     response.end();
   });
   await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
@@ -254,13 +312,21 @@ async function harness(sidecarUrl: string, name: string, options: {
   sandbox?: () => Promise<EvolveSandboxCapability>;
   workspacePath?: (sessionId: string) => string;
   workspaceVersions?: VersionStore;
+  /** Bound the sidecar `/stop` request and the terminal fallback, so a hung
+   *  sidecar test converges in milliseconds instead of the production bound. */
+  stopTimeoutMs?: number;
+  budgetStopTimeoutMs?: number;
 } = {}) {
   const dataDir = temporaryDataDir(name);
   const store = new EvolutionStore(dataDir);
   await store.initialize();
   const orchestrator = new EvolveOrchestrator(
     store,
-    new EvolveSidecarClient({ internalToken: "test", url: sidecarUrl }),
+    new EvolveSidecarClient({
+      internalToken: "test",
+      url: sidecarUrl,
+      ...(options.stopTimeoutMs !== undefined ? { stopTimeoutMs: options.stopTimeoutMs } : {}),
+    }),
     null,
     options.sandbox,
     options.runTokens ?? null,
@@ -672,6 +738,26 @@ test("a retry stops the search it replaces before starting the next one", async 
   }, "the new run to settle");
 });
 
+test("a retry refuses a corrupt persisted goal before stopping or starting a search", async () => {
+  const sidecar = await startFakeSidecar({ events: [] });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-retry-corrupt", {
+    sandbox: async () => ({ backend: "bwrap", bwrapPath: "bwrap", disableUserns: false, procMode: "proc" }),
+  });
+  const original = await store.createRun({ goal: goal(), sessionId: "s1" });
+  await store.patchRun(original.id, { status: "failed" });
+  const runFile = resolve(store.runDirectory(original.id), "run.json");
+  const record = JSON.parse(await readFile(runFile, "utf8")) as EvolveRun;
+  delete (record.goal.scorecard as { criteria?: unknown }).criteria;
+  await writeFile(runFile, JSON.stringify(record));
+
+  const result = await orchestrator.retry({ id: original.id, sessionId: "s1" });
+  assert.ok("refusedBecause" in result, "the retry started despite a corrupt persisted goal");
+  assert.match(result.refusedBecause, /goal\.scorecard\.criteria/);
+  assert.equal(sidecar.calls().length, 0, "the sidecar was touched for a corrupt record");
+  assert.equal((await store.listRuns("s1")).length, 1, "no replacement run was created");
+});
+
 test("an adopted run whose stop the sidecar refuses is settled and says so", async () => {
   // `stop` answers false for a refused stop too, so the record settles either
   // way; what must not happen is a retry later starting beside a search nobody
@@ -825,6 +911,363 @@ test("a user stop is still reported as a stop, not as a budget", async () => {
   assert.deepEqual(sidecar.stops(), [{ cause: "user" }]);
 });
 
+
+test("a fast cost event and succeeded terminal event still settle as budget_exhausted and publish no winner", async () => {
+  // The race the Windows E2E hit: a stub emits its first cost over budget and
+  // immediately finishes before the orchestrator's stop request lands. The
+  // terminal event claims `succeeded`; the run must still converge to
+  // `budget_exhausted`, publish nothing, and leave no live spending token.
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { baselineScore: 0.5, codeHash: "sha256:seed", nodeIndex: 0, type: "seeded" },
+      { codeHash: "sha256:winner", depth: 1, nodeIndex: 1, parentIndex: 0,
+        score: 0.7, type: "expanded", valid: true },
+      { cents: 14, tokens: 1_460, type: "cost" },
+      FINISHED("succeeded", 1),
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const tokens = new RunTokenRegistry();
+  const published: string[] = [];
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-fast-budget-stop", {
+    runTokens: tokens,
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+  });
+
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 1_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the budget terminal");
+  await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "budget_exhausted");
+  assert.match(settled?.error ?? "", /token budget reached \(1000\)/);
+  assert.deepEqual(published, [], "a budget-stopped run must not publish a winner");
+  assert.deepEqual(sidecar.stops(), [{ cause: "budget", reason: "token budget reached (1000)" }]);
+  const llm = sidecar.requests()[0]?.llm as { token?: string } | undefined;
+  assert.ok(llm?.token, "the run issued a model token");
+  assert.equal(tokens.resolve(run.id, llm.token), undefined, "the budget stop revoked model access");
+  assert.equal(tokens.size, 0, "no paid token outlived the budget stop");
+});
+
+test("a fast budget-stop race whose stop is refused maps the abort to budget_exhausted, not failed", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { codeHash: "sha256:winner", depth: 1, nodeIndex: 1, parentIndex: 0,
+        score: 0.7, type: "expanded", valid: true },
+      { cents: 14, tokens: 1_460, type: "cost" },
+      FINISHED("succeeded", 1),
+    ],
+    // The sidecar already dropped the search and refuses `/stop`; the
+    // orchestrator aborts the stream rather than waiting on it.
+    stopStatus: 404,
+  });
+  cleanup(() => sidecar.close());
+  const tokens = new RunTokenRegistry();
+  const published: string[] = [];
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-fast-budget-refused", {
+    runTokens: tokens,
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+  });
+
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 1_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the budget terminal");
+  await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "budget_exhausted");
+  assert.match(settled?.error ?? "", /token budget reached \(1000\)/);
+  assert.doesNotMatch(settled?.error ?? "", /aborted/i);
+  assert.deepEqual(published, [], "an aborted budget stop must not publish a winner");
+  assert.deepEqual(sidecar.stops(), [{ cause: "budget", reason: "token budget reached (1000)" }]);
+  assert.equal(tokens.size, 0, "the refused stop still revoked model access");
+});
+
+test("a budget stop converges within a bounded time when the sidecar never answers /stop", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { codeHash: "sha256:winner", depth: 1, nodeIndex: 1, parentIndex: 0,
+        score: 0.7, type: "expanded", valid: true },
+      { cents: 14, tokens: 1_460, type: "cost" },
+    ],
+    holdUntilStop: true,
+    stopHangs: true,
+  });
+  cleanup(() => sidecar.close());
+  const tokens = new RunTokenRegistry();
+  const published: string[] = [];
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-budget-stop-hangs", {
+    runTokens: tokens,
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+    stopTimeoutMs: 60,
+    budgetStopTimeoutMs: 1_000,
+  });
+
+  const started = Date.now();
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 1_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the budget terminal");
+  const elapsed = Date.now() - started;
+  await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "budget_exhausted");
+  assert.match(settled?.error ?? "", /token budget reached \(1000\)/);
+  assert.ok(elapsed < 1_500, `the budget stop waited ${elapsed}ms for a stalled /stop`);
+  assert.deepEqual(sidecar.stops(), [{ cause: "budget", reason: "token budget reached (1000)" }]);
+  assert.deepEqual(published, [], "a hung budget stop must not publish a winner");
+  const llm = sidecar.requests()[0]?.llm as { token?: string } | undefined;
+  assert.ok(llm?.token, "the run issued a model token");
+  assert.equal(tokens.resolve(run.id, llm.token), undefined, "the stalled stop path revoked model access");
+  assert.equal(tokens.size, 0, "no paid token outlived the stalled budget stop");
+});
+
+test("a budget stop with no terminal event falls back to budget_exhausted and aborts the stream", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { codeHash: "sha256:winner", depth: 1, nodeIndex: 1, parentIndex: 0,
+        score: 0.7, type: "expanded", valid: true },
+      { cents: 14, tokens: 1_460, type: "cost" },
+    ],
+    // `/stop` is accepted, but the stream stays open and never emits a
+    // terminal event.
+    holdOpenAfterStop: true,
+  });
+  cleanup(() => sidecar.close());
+  const tokens = new RunTokenRegistry();
+  const published: string[] = [];
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-budget-stop-fallback", {
+    runTokens: tokens,
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+    stopTimeoutMs: 500,
+    budgetStopTimeoutMs: 80,
+  });
+
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 1_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the budget fallback");
+  await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+  await waitFor(() => sidecar.disconnected(), "the stream to be aborted");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "budget_exhausted");
+  assert.match(settled?.error ?? "", /token budget reached \(1000\)/);
+  assert.deepEqual(sidecar.stops(), [{ cause: "budget", reason: "token budget reached (1000)" }]);
+  assert.deepEqual(published, [], "the terminal fallback must not publish a winner");
+  const llm = sidecar.requests()[0]?.llm as { token?: string } | undefined;
+  assert.ok(llm?.token, "the run issued a model token");
+  assert.equal(tokens.resolve(run.id, llm.token), undefined, "the terminal fallback revoked model access");
+  assert.equal(tokens.size, 0, "no paid token outlived the budget-stop fallback");
+});
+
+test("the budget-stop fallback covers dataset shard groups and suite worst-case finalization", () => {
+  const suiteWorstCaseMs = (candidateTimeoutSeconds: number) =>
+    STOP_TIMEOUT_MS
+    + EVOLVE_TEST_GATE_FINALIZATION_EVALUATIONS
+      * (candidateTimeoutSeconds * 1000 + EVOLVE_SUITE_EVALUATION_GRACE_MS)
+    + BUDGET_STOP_TIMEOUT_MARGIN_MS;
+
+  // No shape (or test-gate shape) keeps the conservative three-evaluation bound.
+  for (const candidateTimeoutSeconds of [60, 180, 300]) {
+    assert.equal(
+      budgetStopDeadlineMs(candidateTimeoutSeconds),
+      suiteWorstCaseMs(candidateTimeoutSeconds),
+      `candidateTimeoutSeconds=${candidateTimeoutSeconds} must cover the conservative suite hold`,
+    );
+  }
+  assert.ok(budgetStopDeadlineMs(60) >= 295_000, "60s conservative bound must be at least 295s");
+  assert.ok(budgetStopDeadlineMs(60) > 135_000, "the previous under-covering 135s formula must fail");
+  assert.ok(budgetStopDeadlineMs(180) >= 655_000, "180s conservative bound must be at least 655s");
+  assert.ok(budgetStopDeadlineMs(180) > 375_000, "the previous under-covering 375s formula must fail");
+
+  // Dataset scorecards execute one candidate per test-shard group, up to two
+  // attempts, each bounded by candidateTimeoutSeconds + 10s dataset grace.
+  for (const testShards of [2, 4]) {
+    const shape = datasetScorecard(testShards);
+    const expected = (candidateTimeoutSeconds: number) =>
+      STOP_TIMEOUT_MS
+      + EVOLVE_FINALIZATION_ATTEMPTS * testShards
+        * (candidateTimeoutSeconds * 1000 + EVOLVE_DATASET_EVALUATION_GRACE_MS)
+      + BUDGET_STOP_TIMEOUT_MARGIN_MS;
+    for (const candidateTimeoutSeconds of [60, 180]) {
+      assert.equal(
+        budgetStopDeadlineMs(candidateTimeoutSeconds, shape),
+        expected(candidateTimeoutSeconds),
+        `${testShards}-shard dataset at ${candidateTimeoutSeconds}s must cover its shard multiplier`,
+      );
+    }
+  }
+  assert.ok(
+    budgetStopDeadlineMs(180, datasetScorecard(2)) >= 760_000 + STOP_TIMEOUT_MS + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "2-shard dataset at 180s must cover 2 attempts * 2 shards * 190s + stop + margin",
+  );
+  assert.ok(
+    budgetStopDeadlineMs(180, datasetScorecard(4)) >= 1_520_000 + STOP_TIMEOUT_MS + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "4-shard dataset at 180s must cover 2 attempts * 4 shards * 190s + stop + margin",
+  );
+  assert.ok(
+    budgetStopDeadlineMs(180, datasetScorecard(4)) > 655_000,
+    "the fixed three-evaluation suite bound must fail a 4-shard dataset shape",
+  );
+  assert.ok(
+    budgetStopDeadlineMs(60, datasetScorecard(2)) >= 280_000 + STOP_TIMEOUT_MS + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "2-shard dataset at 60s must cover 2 attempts * 2 shards * 70s + stop + margin",
+  );
+  assert.ok(
+    budgetStopDeadlineMs(60, datasetScorecard(4)) >= 560_000 + STOP_TIMEOUT_MS + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "4-shard dataset at 60s must cover 2 attempts * 4 shards * 70s + stop + margin",
+  );
+
+  // Multiple dataset criteria sum their test-shard groups.
+  const base = datasetScorecard(2);
+  const twoCriteria = {
+    ...base,
+    criteria: [base.criteria[0]!, { ...base.criteria[0]!, id: "f2", name: "f2" }],
+  };
+  assert.equal(
+    budgetStopDeadlineMs(180, twoCriteria),
+    STOP_TIMEOUT_MS
+      + EVOLVE_FINALIZATION_ATTEMPTS * 4 * (180_000 + EVOLVE_DATASET_EVALUATION_GRACE_MS)
+      + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "dataset criteria groups add up across the scorecard",
+  );
+
+  // Test-gate keeps candidate + paired baseline + retry; script keeps two runs.
+  const baseScorecard = goal().scorecard;
+  const testGateShape = {
+    ...baseScorecard,
+    criteria: [{
+      ...baseScorecard.criteria[0]!,
+      measure: {
+        caseSplit: { gateGroups: 1, rolloutGroups: 1, testGroups: 1 },
+        entrypoint: ["main.py"],
+        frozen: ["test.py"],
+        kind: "test_gate" as const,
+        testCmd: ["pytest"],
+      },
+    }],
+  };
+  assert.equal(budgetStopDeadlineMs(60, testGateShape), suiteWorstCaseMs(60));
+  const baseMeasure = datasetScorecard(1).criteria[0]!.measure;
+  if (baseMeasure.kind !== "dataset_metric") throw new Error("test fixture must be dataset_metric");
+  const scriptShape = {
+    ...baseScorecard,
+    criteria: [{
+      ...baseScorecard.criteria[0]!,
+      measure: {
+        kind: "custom_script" as const,
+        scriptCas: "sha256:script",
+        split: baseMeasure.split,
+        timeoutSeconds: 60,
+      },
+    }],
+  };
+  assert.equal(
+    budgetStopDeadlineMs(60, scriptShape),
+    STOP_TIMEOUT_MS
+      + EVOLVE_SCRIPT_FINALIZATION_EVALUATIONS * (60_000 + EVOLVE_SUITE_EVALUATION_GRACE_MS)
+      + BUDGET_STOP_TIMEOUT_MARGIN_MS,
+    "custom-script cards cover two full evaluator runs",
+  );
+
+  assert.ok(
+    budgetStopDeadlineMs(1) >= BUDGET_STOP_TIMEOUT_FLOOR_MS,
+    "very small candidate timeouts still include the per-evaluation grace and safe floor",
+  );
+  assert.equal(
+    budgetStopDeadlineMs(Number.NaN),
+    budgetStopDeadlineMs(60),
+    "an invalid timeout falls back to the sidecar's 60s default",
+  );
+});
+
+test("a budget stop arms the derived deadline and accepts a slow legitimate finalization", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { baselineScore: 0.5, codeHash: "sha256:seed", nodeIndex: 0, type: "seeded" },
+      { codeHash: "sha256:winner", depth: 1, nodeIndex: 1, parentIndex: 0,
+        score: 0.7, type: "expanded", valid: true },
+      { cents: 14, tokens: 1_460, type: "cost" },
+    ],
+    holdUntilStop: true,
+    // A healthy finalization that takes long enough to be visible in a test,
+    // well inside the derived deadline for candidateTimeoutSeconds=60.
+    stopTerminalDelayMs: 250,
+  });
+  cleanup(() => sidecar.close());
+  const tokens = new RunTokenRegistry();
+  const published: string[] = [];
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-budget-slow-finalization", {
+    runTokens: tokens,
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+  });
+
+  // Observe the actual timer the orchestrator arms without waiting minutes for
+  // it. The fake sidecar's small timers stay untouched.
+  const originalSetTimeout = globalThis.setTimeout;
+  const armedDelays: number[] = [];
+  globalThis.setTimeout = ((...args: Parameters<typeof setTimeout>) => {
+    const timeout = args[1];
+    if (typeof timeout === "number" && timeout >= 60_000) armedDelays.push(timeout);
+    return originalSetTimeout(...args);
+  }) as typeof setTimeout;
+  try {
+    // maxSeconds=0 disables the wall-clock timer, isolating the budget-stop
+    // deadline as the only long timer this run arms.
+    const run = await orchestrator.start({
+      goal: goal(6, { maxSeconds: 0, maxTokens: 1_000 }),
+      sessionId: "s1",
+    });
+    await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the delayed terminal");
+    await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+
+    const settled = await store.readRun(run.id);
+    assert.equal(settled?.status, "budget_exhausted");
+    assert.equal(settled?.lastSeq, 5, "the delayed search_finished record was still applied");
+    assert.equal(settled?.bestNodeIndex, 1);
+    assert.equal(sidecar.disconnected(), false, "the healthy finalization was not aborted");
+    assert.deepEqual(published, [], "a budget-stopped run still publishes no winner");
+    assert.equal(tokens.size, 0, "the budget stop revoked model access");
+    const expectedDeadline = budgetStopDeadlineMs(60, goal().scorecard);
+    assert.ok(
+      expectedDeadline >= 585_000,
+      "the default 4-shard dataset scorecard at 60s must derive at least 585s",
+    );
+    assert.ok(
+      armedDelays.includes(expectedDeadline),
+      `the orchestrator armed ${JSON.stringify(armedDelays)}, not the derived ${expectedDeadline}ms deadline`,
+    );
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+  }
+});
+
+test("a user stop accepted before a cost event stays stopped, not budget_exhausted", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { cents: 14, tokens: 1_460, type: "cost" },
+      FINISHED("stopped", 1),
+    ],
+    eventDelayMs: 120,
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "evolve-user-stop-wins");
+
+  const run = await orchestrator.start({ goal: goal(6, { maxTokens: 1_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.lastSeq === 1, "the first event");
+  assert.equal(await orchestrator.stop(run.id), true);
+  await waitFor(async () => (await store.readRun(run.id))?.status === "stopped", "the user stop");
+  await waitFor(async () => !orchestrator.isRunning(run.id), "the run to wind down");
+
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "stopped");
+  assert.equal(settled?.error, undefined, "a user stop must not carry a budget error");
+  assert.deepEqual(sidecar.stops(), [{ cause: "user" }],
+    "the cost event after the accepted user stop must not send a second budget stop");
+});
 
 test("the sidecar is told what to grade with, not only what the scorecard is called", async () => {
   const sidecar = await startFakeSidecar({ events: [EXPANDED, FINISHED("succeeded", 1)] });

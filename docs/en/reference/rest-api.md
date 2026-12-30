@@ -130,7 +130,7 @@ tool, not by this API. See [Program evolution](../core/evolve.md).
 | `GET /api/evolve/runs/:runId/events?after=0` | `after` is a non-negative cursor | `200`, event array or SSE; resume with the last cursor seen |
 | `GET /api/evolve/runs/:runId/candidates/:codeHash` | none | `200`, candidate source and its scores |
 | `POST /api/evolve/runs/:runId/stop` | none | `200`, stop result |
-| `POST /api/evolve/runs/:runId/retry` | none; only a `failed` run in a writable Session | `201`, new run reusing the stored goal; `409` when the run did not fail, the Session is read-only, or a search is already live |
+| `POST /api/evolve/runs/:runId/retry` | none; only a `failed` run in a writable Session | `201`, new run reusing the stored goal; `409` when the run did not fail, the Session is read-only, or a search is already live; `422` with `EVOLVE_RUN_RECORD_INVALID` when the persisted goal is corrupt or incomplete (for example, missing `goal.scorecard.criteria`) |
 
 ## Custom MCP servers and Inspector
 
