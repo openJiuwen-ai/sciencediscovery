@@ -2146,7 +2146,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         const historyAfterSleep = await readHistory(baseClient, fixture.sessionId, sleepTask.body.id);
         expect(historyAfterSleep.length).toBeLessThanOrEqual(1);
         const cronHistoryAfterSleep = await readHistory(baseClient, fixture.sessionId, cronTask.body.id);
-        expect(cronHistoryAfterSleep.length).toBeLessThanOrEqual(1, "Cron catch-up must not replay missed minute slots in a burst");
+        expect(cronHistoryAfterSleep.length, "Cron catch-up must not replay missed minute slots in a burst").toBeLessThanOrEqual(1);
         if (sleptMs >= 120_000) {
           expect(historyAfterSleep.length, "crossing more than one 60s slot should produce exactly one catch-up delivery").toBe(1);
           expect(cronHistoryAfterSleep.length, "crossing more than one minute boundary should produce exactly one Cron catch-up").toBe(1);
@@ -2161,7 +2161,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         const cronAfterSleep = await readSchedule(baseClient, fixture.sessionId, cronTask.body.id);
         expect(cronAfterSleep.state).toBe("active");
         expect(Date.parse(cronAfterSleep.nextAt)).toBeGreaterThan(Date.now());
-        expect(Date.parse(cronAfterSleep.nextAt) % 60_000).toBe(0, "Cron nextAt advances to a future minute boundary");
+        expect(Date.parse(cronAfterSleep.nextAt) % 60_000, "Cron nextAt advances to a future minute boundary").toBe(0);
         const cronRuns = (await readRuns(baseClient, fixture.sessionId)).filter((entry) => entry.scheduleDelivery?.scheduleId === cronTask.body.id);
         expect(cronRuns).toHaveLength(cronHistoryAfterSleep.length);
         await delay(3_000);
@@ -4853,7 +4853,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(notices).toHaveLength(1);
       expect(notices[0]!.read_at).not.toBeNull();
       const messages = (await readSessionDetail(client, sessionId)).messages ?? [];
-      expect(messages.filter((message) => message.role === "assistant" && String(message.content ?? "").includes(wakeText))).toHaveLength(1);
+      expect(messages.filter((message: any) => message.role === "assistant" && String(message.content ?? "").includes(wakeText))).toHaveLength(1);
 
       const wakeIds = wakeRuns.map((run) => run.id);
       restarted = await relaunchM14Client(setup, client);
@@ -4867,7 +4867,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(afterNotices).toHaveLength(1);
       expect(afterNotices[0]!.read_at).not.toBeNull();
       const afterMessages = (await readSessionDetail(restarted, sessionId)).messages ?? [];
-      expect(afterMessages.filter((message) => message.role === "assistant" && String(message.content ?? "").includes(wakeText))).toHaveLength(1);
+      expect(afterMessages.filter((message: any) => message.role === "assistant" && String(message.content ?? "").includes(wakeText))).toHaveLength(1);
       await openM14Session(restarted, fixture);
       await expect(restarted.window.locator(".background-tasks-entry")).toContainText("1 个后台任务", { timeout: 30_000 });
       expect(stub.pendingToolCalls()).toBe(0);
@@ -5037,7 +5037,7 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       const dueAts = cronHistory.map((row) => Date.parse(row.dueAt));
       expect(dueAts[0]).toBe(Date.parse(cronNext));
       expect(dueAts[1] - dueAts[0]).toBe(60_000);
-      expect(new Set(dueAts).size).toBe(dueAts.length, "each due slot is delivered once");
+      expect(new Set(dueAts).size, "each due slot is delivered once").toBe(dueAts.length);
       expect(cronHistory.every((row) => row.state === "delivered")).toBe(true);
       for (const row of cronHistory) {
         expect(row.runId).toBeTruthy();
