@@ -402,19 +402,24 @@ test("gh commands that write or carry unsafe options ask", () => {
 });
 
 test("gh routing reuses proven reads without inferring writes from approval failures", () => {
-  for (const command of ["gh api -X GET repos/o/r -f page=1", "gh pr list | cat", "gh -R org/repo pr view 9 --json title", "gh issue list", "gh api repos/org/repo"]) {
+  for (const command of ["gh auth status", "gh auth status --hostname github.com", "gh api -X GET repos/o/r -f page=1", "gh pr list | cat", "gh -R org/repo pr view 9 --json title", "gh issue list", "gh api repos/org/repo"]) {
     assert.equal(githubCliOperation(command), "read", command);
   }
   for (const command of ["gh --repo=org/repo pr comment 9 -b 'looks good'", "gh issue create --title title",
     "gh pr comment 1 -b 'see https://example.org | details' | cat", "gh pr update-branch 1",
+    "gh pr -R org/repo comment 9 -b 'first\nsecond'", "gh api graphql -f 'query=mutation { addComment }'",
+    "gh api repos/o/r/issues/1/comments -H 'Accept: application/vnd.github+json' -f body=hi",
     "gh api repos/o/r/issues/1/comments -f body=ok", "gh api repos/o/r/issues --input data.json",
     "gh pr list | gh issue comment 1 --body-file -", "gh api -X PATCH repos/org/repo/issues/1", "gh api --method=POST repos/org/repo/issues", "gh api -XDELETE repos/org/repo"]) {
     assert.equal(githubCliOperation(command), "write", command);
   }
   assert.equal(githubCliOperation("gh --version"), "local");
-  for (const command of ["gh auth status", "gh pr view --help", "gh pr list --unknown",
+  assert.equal(githubCliOperation("echo gh pr view"), undefined);
+  assert.equal(tokenizeShell("gh pr comment 1 -b 'first\nsecond'"), undefined);
+  for (const command of ["gh pr list && gh pr view 1", "gh pr view 1 | tee summary", "gh pr list | gh api graphql -f query=abc",
+    "gh auth status --show-token", "gh auth status --show-token=true", "env gh pr comment 1 -b hi", "gh pr view --help", "gh pr list --unknown",
     "gh api https://example.com/user", "gh api graphql -f query=foo", "gh api --hostname enterprise.test user",
-    "gh -R enterprise.test/org/repo pr view 1", "gh api -H 'Authorization: other' user", "echo gh pr view"]) {
-    assert.equal(githubCliOperation(command), undefined, command);
+    "gh -R enterprise.test/org/repo pr view 1", "gh api -H 'Authorization: other' user"]) {
+    assert.equal(githubCliOperation(command), "unknown", command);
   }
 });

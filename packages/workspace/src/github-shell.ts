@@ -7,8 +7,9 @@ import { hasGithubCliEvidence, type AgentShellExecutionResult, type LocalShellMo
 export interface GithubShell {
   execution?: LocalShellMode;
   externalSubagent?: boolean;
-  status(): { tokenConfigured: boolean; apiAllowed: boolean } | undefined;
-  operation(command: string): "local" | "read" | "write" | undefined;
+  status(): { tokenConfigured: boolean; tokenUnreadable?: boolean; apiAllowed: boolean } | undefined;
+  operation(command: string): "local" | "read" | "write" | "unknown" | undefined;
+  purpose?(command: string): "auth-status" | "checks" | undefined;
   capability(signal?: AbortSignal): Promise<RunnerExecutionCapability | undefined>;
 }
 
@@ -47,13 +48,14 @@ export function githubGuidance(github: GithubShell, tools: GithubTools): string 
   const summary = mode ? " " + localShellGuidance(mode) : "";
   const status = github.status();
   if (!status) return summary;
+  const unavailable = "Settings token is unreadable. Replace or remove it in GitHub access settings.";
   if (shellUsesHostLogin(mode)) {
     const api = mode?.hostNetwork ? "" : status.apiAllowed
       ? " Sandbox policy allows api.github.com." : " Sandbox policy restricts api.github.com.";
     return summary + " Use run_shell for gh commands. Host login availability is not verified." + api
-      + (status.tokenConfigured ? ' For a Settings read, pass github_credentials="settings".' : " No Settings read token.");
+      + (status.tokenUnreadable ? " " + unavailable : status.tokenConfigured ? ' For a Settings read, pass github_credentials="settings".' : " No Settings read token.");
   }
-  const read = status.tokenConfigured
+  const read = status.tokenUnreadable ? unavailable : status.tokenConfigured
     ? status.apiAllowed ? "Settings read token configured, API network allowed by sandbox policy." : "Settings read token configured, API network restricted by sandbox policy unless host networking is active."
     : "No Settings read token.";
   if (github.externalSubagent) return summary + ` Local gh: ${read} ${HANDOFF}`;
@@ -79,12 +81,24 @@ export async function planGithubShell(github: GithubShell, tools: GithubTools, c
   const blocked = (reason: string, instruction: string) => ({
     blocked: { code: reason, dispatched: false, operation, instruction },
   });
-  if (!host && github.externalSubagent && (operation === "write" || !status.tokenConfigured)) {
+  if (!host && settings && shellUsesHostLogin(capability) && (operation !== "read" || !status.tokenConfigured || status.tokenUnreadable)) {
+    return blocked(operation === "write" ? "GITHUB_WRITE_ACCESS_REQUIRED" : "GITHUB_SETTINGS_UNAVAILABLE",
+      "No command ran. If the host account is appropriate, omit github_credentials and use run_shell. Confirm the intended account before writing.");
+  }
+  if (!host && github.externalSubagent && (operation !== "read" || !status.tokenConfigured || status.tokenUnreadable)) {
     return blocked(operation === "write" ? "GITHUB_WRITE_ACCESS_REQUIRED" : "GITHUB_AUTH_REQUIRED", HANDOFF);
+  }
+  if (!host && operation === "unknown") {
+    return blocked("GITHUB_OPERATION_UNVERIFIED", "Cannot verify a Settings read. Split the command into simple gh calls."
+      + (direct ? " " + HOST : " Ask the user to run it on the host if necessary."));
   }
   if (!host && operation === "write") {
     return blocked("GITHUB_WRITE_ACCESS_REQUIRED", "The Settings token is intended for reads only. "
       + (direct ? HOST : "Host execution is unavailable here. Ask the user to perform this write on the host."));
+  }
+  if (!host && status.tokenUnreadable) {
+    return blocked("GITHUB_SETTINGS_UNAVAILABLE", "The Settings token is unreadable. Replace or remove it in GitHub access settings."
+      + (direct && !settings ? " " + HOST : ""));
   }
   if (!host && !status.tokenConfigured) {
     return blocked("GITHUB_AUTH_REQUIRED", direct && !settings ? HOST
@@ -110,6 +124,11 @@ export function githubFailure(
   if (!cliEvidence && !result.githubCredentialSource && !/^\s*gh\s/u.test(command ?? "")) return;
   if (result.diagnostic && !result.diagnostic.code.startsWith("GITHUB_")) return;
   const stderr = result.stderr;
+  const purpose = command && github?.purpose?.(command);
+  if (purpose === "checks" && result.exitCode === 8) {
+    return { code: "GITHUB_CHECKS_PENDING", command: "gh",
+      instruction: "GitHub checks are still pending. Report the pending checks. If asked to wait, check again later." };
+  }
   const diagnostic = (code: string, reason: string) => ({
     code, command: "gh", instruction: reason + " Verify any write's outcome before trying again." + (externalSubagent ? " " + HANDOFF : ""),
   });
@@ -134,9 +153,13 @@ export function githubFailure(
   const hostCredential = result.githubCredentialSource === "host" || result.directAuthorization
     || (!result.githubCredentialSource && result.networkPolicy === "host") || (runnerId && runnerId !== "local");
   const local = !runnerId || runnerId === "local";
-  const settingsRead = local && hostCredential && command && github?.operation(command) === "read" && github.status()?.tokenConfigured;
+  const status = local && hostCredential && command && github?.operation(command) === "read" ? github.status() : undefined;
+  const settingsRead = purpose !== "auth-status" && status?.tokenConfigured && !status.tokenUnreadable;
+  const hostAdvice = purpose === "auth-status"
+    ? "The host authentication check failed. Ask the user to run gh auth login in their terminal on this Runner or verify repository access. Never paste credentials in chat."
+    : "Check gh auth status and repository access on the same Runner account.";
   const recovery = externalSubagent ? HANDOFF : hostCredential
-    ? "Check gh auth status and repository access on the same Runner account."
+    ? hostAdvice
       + (settingsRead ? ' For this read, use run_shell with github_credentials="settings" if the Settings account is appropriate.' : "")
     : "Check GitHub access in Settings." + (result.networkPolicy === "host" || shellUsesHostLogin(github?.execution)
       ? " Omit github_credentials to use the Runner account's gh login." : direct ? " " + HOST : "");
