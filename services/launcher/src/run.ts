@@ -142,6 +142,20 @@ function splitList(value: string | undefined): string[] | undefined {
   return items.length ? items : undefined;
 }
 
+/** Per-run inference endpoint override (Issue #3167). CLI flags win over the
+ *  `SCIENCE_DISCOVERY_INFERENCE_*` environment variables; an empty/absent set
+ *  returns undefined so the run keeps the session model's endpoint. */
+export function buildInferenceOverride(
+  runSettings: Pick<RunSettings, "inferenceUrl" | "inferenceModel" | "inferenceToken">,
+  env: NodeJS.ProcessEnv,
+): { baseUrl: string; model?: string; apiToken?: string } | undefined {
+  const baseUrl = (runSettings.inferenceUrl ?? env.SCIENCE_DISCOVERY_INFERENCE_URL ?? "").trim();
+  if (!baseUrl) return undefined;
+  const model = (runSettings.inferenceModel ?? env.SCIENCE_DISCOVERY_INFERENCE_MODEL ?? "").trim() || undefined;
+  const apiToken = (runSettings.inferenceToken ?? env.SCIENCE_DISCOVERY_INFERENCE_TOKEN ?? "").trim() || undefined;
+  return { baseUrl, ...(model ? { model } : {}), ...(apiToken ? { apiToken } : {}) };
+}
+
 function buildSessionBody(input: ResolvedInput, approvalMode: string, runSettings: RunSettings): Record<string, unknown> {
   const body: Record<string, unknown> = {};
   const modelId = runSettings.modelId ?? input.modelId;
@@ -441,6 +455,11 @@ export async function runCommand(context: RunContext, log: (message: string) => 
   const modelCallPolicy: Record<string, unknown> = { ...(input.modelCallPolicy ?? {}) };
   if (runSettings.noAuxiliaryCalls) modelCallPolicy.disableAuxiliaryCalls = true;
   if (runSettings.modelRetries !== undefined) modelCallPolicy.modelRequestRetries = runSettings.modelRetries;
+  // Issue #3167: --inference-* (or SCIENCE_DISCOVERY_INFERENCE_*) builds a
+  // per-run override. It travels in the run request only, so concurrent
+  // samples can each target their own gateway path without touching Session
+  // settings or the model catalog.
+  const inferenceOverride = buildInferenceOverride(runSettings, baseEnv);
   // `createRun` is still part of setup: a signal while `POST /runs` is in
   // flight must abort the request (and the child API) instead of being
   // forgotten once the run handlers are swapped in below.
@@ -450,6 +469,7 @@ export async function runCommand(context: RunContext, log: (message: string) => 
       content: input.content,
       references: input.references ?? [],
       ...(Object.keys(modelCallPolicy).length ? { modelCallPolicy } : {}),
+      ...(inferenceOverride ? { inferenceOverride } : {}),
     }, setupAbort.signal);
   } catch (err) {
     if (interrupted) {
