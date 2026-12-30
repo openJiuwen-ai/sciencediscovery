@@ -214,6 +214,7 @@ def bridge_caller(
     bridge: Bridge, client: httpx.AsyncClient, skill_directories: dict[str, str] | None = None,
     *, timeout_s: float | None = None, configuration_wait_timeout_s: float | None = None,
     trace_context: dict[str, Any] | None = None,
+    on_transport_error: Callable[[Exception], None] | None = None,
 ):
     """Bind domain deadlines to this run's HTTP bridge, not the generic MCP protocol."""
     async def call(name: str, arguments: dict[str, Any]) -> tuple[str, bool]:
@@ -242,6 +243,8 @@ def bridge_caller(
                             trace_boundary("tool.bridge.error", **(trace_context or {}), tool=name,
                                            attempt=attempt + 1, http_status=status,
                                            error_type=type(error).__name__)
+                            if isinstance(error, httpx.TransportError) and on_transport_error is not None:
+                                on_transport_error(error)
                             raise
                         trace_boundary("tool.bridge.retry", **(trace_context or {}), tool=name,
                                        attempt=attempt + 1, http_status=status,
@@ -497,9 +500,11 @@ class AgentRunner:
         # name still registered, and the approval level each tool was first given (a new name needs them all again).
         self._generation = 0
         self._server = SERVER_NAME
-        self._refresh_after_interrupt = False
         self._server_runs: dict[str, int] = {}
         self._server_tools: dict[str, set[str]] = {}
+        # Generations invalidated by cancellation, a terminal bridge transport error or an observed
+        # [182301] invoke failure. Bounded to live generations and cleared when they retire.
+        self._tainted_servers: set[str] = set()
         self._approval_levels: dict[str, str] = {}
         self._permissions_on = False
         self._tool_approvals: dict[tuple[str, str], str] = {}
@@ -596,8 +601,23 @@ class AgentRunner:
     def mark_interrupted_server(self, server: str) -> None:
         """Keep existing users attached, but do not give new runs a possibly interrupted transport."""
         if server == self._server:
-            self._refresh_after_interrupt = True
             trace_boundary("mcp.generation.interrupted", generation=server)
+            self.taint_shared_tools(server, "run interrupted")
+
+    def taint_shared_tools(self, server: str, reason: str) -> None:
+        """Invalidate the active shared MCP generation so the next run rotates to a fresh one.
+
+        JiuwenSwarm's shared MCP client can become unusable after a run holding it is cancelled,
+        a tool bridge transport fails, or Swarm reports `[182301] execute invoke failed`. Rotate
+        only future runs: sibling runs on this generation stay connected until their last release,
+        then `release_shared_tools` retires and disconnects it. Only the active generation can be
+        invalidated, so late callbacks from an older generation cannot grow state or rotate a new one.
+        """
+        if not server or server != self._server or server in self._tainted_servers:
+            return
+        self._tainted_servers.add(server)
+        trace_boundary("mcp.server.tainted", server=server, reason=reason)
+        logger.warning("Marking shared MCP server %s for rotation (%s)", server, reason)
 
     async def ensure_shared_tools(self, tools: list[dict[str, Any]], timeout_s: int) -> str:
         """Give JiuwenSwarm the one MCP server for every run's tools (see mcp_server), and its list again when a run
@@ -611,7 +631,8 @@ class AgentRunner:
         flight, and a run waiting on one (a `task` whose sub-agent is the very run that brought the new tools)
         never gets its result and hangs. So a new list goes to a new name, the next generation (`sci` + ten
         digits, see llm_proxy._ANY_RUN_PREFIX); the runs already on the old name keep it, and it is disconnected
-        once the last of them has ended.
+        once the last of them has ended. An invalidated generation (`taint_shared_tools`) is rotated on the
+        next run even when the tool catalog is unchanged.
         """
         if timeout_s <= 0:
             raise ValueError("Tool timeout must be positive")
@@ -635,7 +656,8 @@ class AgentRunner:
             preview = ToolsetRegistry()
             preview.shared = {name: tool for name, tool in old_shared.items() if name in retained}
             changed = preview.merge(tools) or set(old_shared) != set(preview.shared)
-            if self._shared_registered and not changed and not self._refresh_after_interrupt:
+            tainted = self._server in self._tainted_servers
+            if self._shared_registered and not changed and not tainted:
                 await self._apply_approvals([{"name": name, "approval": level} for name, level in policies.items()], self._server)
                 self._approval_levels = policies
                 self.registry.shared = preview.shared
@@ -681,9 +703,9 @@ class AgentRunner:
                     raise
                 self._server = candidate
                 self._shared_registered = True
-                # Only a successful registration clears the interruption. Never
-                # retry a tool call whose remote side effects are unknown.
-                self._refresh_after_interrupt = False
+                # Only a successful registration clears the interruption (run release
+                # retires the old tainted generation). Never retry a tool call whose
+                # remote side effects are unknown.
                 self._server_tools[candidate] = set(self.registry.shared)
                 if previous is not None and not self._server_runs.get(previous):
                     await self._retire(previous)
@@ -699,6 +721,7 @@ class AgentRunner:
 
     async def _retire(self, server: str) -> None:
         self._server_runs.pop(server, None)
+        self._tainted_servers.discard(server)
         retired_approvals = [key for key in self._tool_approvals if key[0] == server]
         self._server_tools.pop(server, None)
         for method in ("mcp.disconnect", "mcp.delete_custom"):
@@ -824,6 +847,8 @@ class AgentRunner:
                         timeout_s=request.toolTimeoutSeconds or self.settings.tool_timeout_s,
                         configuration_wait_timeout_s=request.configurationWaitTimeoutSeconds,
                         trace_context=trace_context,
+                        on_transport_error=lambda error: self.taint_shared_tools(
+                            live.server, f"bridge {type(error).__name__}") if live.server_held else None,
                     ),
                     # Generic transport ceiling; the bridge enforces each domain deadline.
                     timeout_s=max(request.toolTimeoutSeconds or self.settings.tool_timeout_s,
@@ -872,10 +897,17 @@ class AgentRunner:
                         trace = event.get("trace") or {}
                         trace_boundary("swarm.event", **trace_context, event_type=event["type"],
                                        tool=trace.get("name"), tool_call_id=trace.get("id"), status=trace.get("status"))
+                    if live.server_held and event["type"] in {"tool.output", "tool.completed"}:
+                        output = (event.get("chunk") if event["type"] == "tool.output"
+                                  else (event.get("trace") or {}).get("output"))
+                        if "[182301]" in str(output or ""):
+                            self.taint_shared_tools(live.server, "mcp invoke error 182301")
                     if event["type"] == "run.failed":
                         live.terminal_status = "failed"
                     elif event["type"] == "run.cancelled":
                         live.terminal_status = "cancelled"
+                        if live.server_held:
+                            self.taint_shared_tools(live.server, "run cancelled")
                     if event["type"] == "permission.required":
                         self.register_approval(event, live.run, mapper)
                         route = self.routes.get(live.llm_token) if live.llm_token else None

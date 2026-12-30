@@ -1539,3 +1539,179 @@ async def test_registered_run_bridge_keeps_ordinary_and_query_deadlines(harness)
         assert "timed out after 1s" in results[key][0]
     assert not runner.registry._sets
 
+
+
+async def test_cancelled_run_rotates_shared_mcp_generation(harness):
+    from sciencediscovery_adapter.agent_runs import AgentRunRequest
+
+    app, runner, rpcs = harness
+    tools = [{"name": "configuration", "inputSchema": {"type": "object", "properties": {}}}]
+    bridge = {"url": "http://legacy.test/bridge"}
+    start, terminal = recorded("jw_chat_plain.raw")[2], recorded("jw_chat_plain.raw")[-1]
+
+    class HangingRun(FakeRun):
+        def __aiter__(self):
+            async def frames():
+                yield start
+                await self.interrupted.wait()
+                yield terminal
+            return frames()
+
+    runner.chat_run = HangingRun
+    runner.client = lambda: None
+    stream = runner.stream(AgentRunRequest(sessionId="s1", prompt="go", tools=tools, bridge=bridge))
+    assert json.loads(await anext(stream))["event"]["type"] == "agent.phase"
+    assert FakeRun.instances[-1].params["mcp"] == ["sci"]
+    await asyncio.wait_for(stream.aclose(), 2)
+    assert FakeRun.instances[-1].cancelled is True
+    assert "sci" in runner._tainted_servers and runner._server_runs["sci"] == 0
+
+    runner.chat_run = FakeRun
+    FakeRun.instances.clear()
+    rpcs.clear()
+    await post(app, {"sessionId": "s2", "prompt": "go", "tools": tools, "bridge": bridge})
+    assert FakeRun.instances[-1].params["mcp"] == ["sci0000000001"]
+    mcp_calls = [(method, params["name"]) for _, method, params in rpcs if method.startswith("mcp.")]
+    assert ("mcp.disconnect", "sci") in mcp_calls and ("mcp.delete_custom", "sci") in mcp_calls
+    assert "sci" not in runner._tainted_servers
+    assert runner._server == "sci0000000001"
+
+
+async def test_tainted_generation_rotation_preserves_live_siblings(harness):
+    _, runner, rpcs = harness
+    tools = [{"name": "configuration", "inputSchema": {"type": "object", "properties": {}}}]
+    first = await runner.ensure_shared_tools(tools, 60)
+    assert first == "sci"
+    assert await runner.ensure_shared_tools(tools, 60) == first
+    assert runner._server_runs[first] == 2
+
+    runner.taint_shared_tools("sci0000000099", "late callback")
+    assert "sci0000000099" not in runner._tainted_servers
+    runner.taint_shared_tools(first, "run cancelled")
+    rpcs.clear()
+    fresh = await runner.ensure_shared_tools(tools, 60)
+    assert fresh == "sci0000000001"
+    mcp_calls = [(method, params["name"]) for _, method, params in rpcs if method.startswith("mcp.")]
+    assert ("mcp.register_custom", fresh) in mcp_calls
+    assert ("mcp.disconnect", first) not in mcp_calls
+    assert ("mcp.delete_custom", first) not in mcp_calls
+    assert runner._server_runs[first] == 2 and first in runner._tainted_servers
+
+    await runner.release_shared_tools(first)
+    assert not any(method == "mcp.disconnect" and params["name"] == first for _, method, params in rpcs)
+    await runner.release_shared_tools(first)
+    mcp_calls = [(method, params["name"]) for _, method, params in rpcs if method.startswith("mcp.")]
+    assert ("mcp.disconnect", first) in mcp_calls and ("mcp.delete_custom", first) in mcp_calls
+    assert first not in runner._tainted_servers
+    assert runner._server_runs[fresh] == 1
+    await runner.release_shared_tools(fresh)
+
+
+async def test_bridge_transport_failure_rotates_shared_mcp_generation(harness):
+    app, runner, _ = harness
+    tools = [{"name": "configuration", "inputSchema": {"type": "object", "properties": {}}}]
+    bridge = {"url": "http://legacy.test/bridge"}
+
+    async def fail_transport(request):
+        raise httpx.RemoteProtocolError("Server disconnected without sending a response.")
+
+    class FailingBridgeRun(FakeRun):
+        def __aiter__(self):
+            async def frames():
+                toolset, = runner.registry._sets.values()
+                with pytest.raises(httpx.RemoteProtocolError):
+                    await toolset.call("configuration", {"action": "propose"})
+                for frame in self.frames:
+                    yield frame
+            return frames()
+
+    runner.chat_run = FailingBridgeRun
+    async with httpx.AsyncClient(transport=httpx.MockTransport(fail_transport)) as client:
+        runner.client = lambda: client
+        await post(app, {"sessionId": "s1", "prompt": "configure", "tools": tools, "bridge": bridge})
+    assert "sci" in runner._tainted_servers
+
+    runner.chat_run = FakeRun
+    FakeRun.instances.clear()
+    await post(app, {"sessionId": "s2", "prompt": "configure", "tools": tools, "bridge": bridge})
+    assert FakeRun.instances[-1].params["mcp"] == ["sci0000000001"]
+
+
+async def test_mcp_182301_tool_result_rotates_shared_mcp_generation(harness):
+    app, runner, _ = harness
+    tools = [{"name": "configuration", "inputSchema": {"type": "object", "properties": {}}}]
+    bridge = {"url": "http://legacy.test/bridge"}
+
+    class InvokeErrorRun(FakeRun):
+        def __aiter__(self):
+            async def frames():
+                yield {
+                    "type": "event", "event": "chat.tool_result",
+                    "payload": {
+                        "tool_call_id": "call-1", "tool_name": "mcp_sci_configuration",
+                        "result": "Tool execution error: [182301] execute invoke failed, error=''",
+                    },
+                }
+                for frame in self.frames:
+                    yield frame
+            return frames()
+
+    runner.chat_run = InvokeErrorRun
+    await post(app, {"sessionId": "s1", "prompt": "configure", "tools": tools, "bridge": bridge})
+    assert "sci" in runner._tainted_servers
+
+    runner.chat_run = FakeRun
+    FakeRun.instances.clear()
+    await post(app, {"sessionId": "s2", "prompt": "configure", "tools": tools, "bridge": bridge})
+    assert FakeRun.instances[-1].params["mcp"] == ["sci0000000001"]
+
+
+async def test_tainted_generation_failed_rotation_retries_with_fresh_generation(harness):
+    from sciencediscovery_adapter.gateway import GatewayError
+
+    _, runner, _ = harness
+    tools = [{"name": "configuration", "inputSchema": {"type": "object", "properties": {}}}]
+    first = await runner.ensure_shared_tools(tools, 60)
+    await runner.release_shared_tools(first)
+    runner.taint_shared_tools(first, "run cancelled")
+    original_rpc = runner.rpc
+    failed = False
+
+    async def fail_once(url, method, params=None, **kwargs):
+        nonlocal failed
+        if method == "mcp.connect" and params["name"] != first and not failed:
+            failed = True
+            raise GatewayError("one-time connect failure")
+        return await original_rpc(url, method, params, **kwargs)
+
+    runner.rpc = fail_once
+    with pytest.raises(GatewayError, match="one-time connect failure"):
+        await runner.ensure_shared_tools(tools, 60)
+    assert runner._server == first and first in runner._tainted_servers
+    recovered = await runner.ensure_shared_tools(tools, 60)
+    assert recovered == "sci0000000002"
+    assert runner._server == recovered and first not in runner._tainted_servers
+    await runner.release_shared_tools(recovered)
+
+
+async def test_gateway_cancelled_event_rotates_shared_mcp_generation(harness):
+    app, runner, _ = harness
+    tools = [{"name": "configuration", "inputSchema": {"type": "object", "properties": {}}}]
+    bridge = {"url": "http://legacy.test/bridge"}
+    start = recorded("jw_chat_plain.raw")[2]
+
+    class GatewayCancelledRun(FakeRun):
+        def __aiter__(self):
+            async def frames():
+                yield start
+                yield {"type": "event", "event": "chat.interrupt_result", "payload": {"message": "cancelled"}}
+            return frames()
+
+    runner.chat_run = GatewayCancelledRun
+    await post(app, {"sessionId": "s1", "prompt": "configure", "tools": tools, "bridge": bridge})
+    assert "sci" in runner._tainted_servers
+
+    runner.chat_run = FakeRun
+    FakeRun.instances.clear()
+    await post(app, {"sessionId": "s2", "prompt": "configure", "tools": tools, "bridge": bridge})
+    assert FakeRun.instances[-1].params["mcp"] == ["sci0000000001"]
