@@ -5139,6 +5139,75 @@ test("environment setup and mutation routes reject unauthenticated callers", asy
   assert.deepEqual(responses.map((response) => response.status), [401, 401, 401, 401, 401, 401]);
 });
 
+test("invalid settings input is refused as 400 with the product sentence, not 500", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `invalid-settings-input-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+  const headers = { ...authorization, "content-type": "application/json" };
+
+  // #3067 case 1: a self-deployed Runner may not claim the built-in id.
+  const reserved = await jsonRequest<ApiError>(`${origin}/api/remote-hosts`, {
+    body: JSON.stringify({
+      id: "local", alias: "owned-local", connectionKind: "direct",
+      endpoint: { host: "127.0.0.1", port: 8080, protocol: "http" }, token: "t",
+    }),
+    headers,
+    method: "POST",
+  });
+  assert.equal(reserved.response.status, 400);
+  assert.equal(reserved.body.error, "Runner ID local is reserved for the built-in Runner");
+
+  // #3067 case 2: an unknown key in the environment source settings.
+  const unknownKey = await jsonRequest<ApiError>(`${origin}/api/environment-source-settings`, {
+    body: JSON.stringify({ condaSource: "tsinghua", extra: 1 }),
+    headers,
+    method: "PUT",
+  });
+  assert.equal(unknownKey.response.status, 400);
+  assert.equal(unknownKey.body.error, "Unknown environment source setting: extra");
+
+  // #3067 sibling refusals on remote-host registration keep their own status
+  // and code: an update for an unknown Runner id is 404 REMOTE_HOST_NOT_FOUND.
+  const missing = await jsonRequest<ApiError>(`${origin}/api/remote-hosts`, {
+    body: JSON.stringify({
+      id: "missing-runner", alias: "missing-runner", connectionKind: "direct",
+      endpoint: { host: "127.0.0.1", port: 9, protocol: "http" }, token: "t",
+    }),
+    headers,
+    method: "POST",
+  });
+  assert.equal(missing.response.status, 404);
+  assert.equal(missing.body.code, "REMOTE_HOST_NOT_FOUND");
+  assert.equal(missing.body.error, "Runner not found");
+
+  // Re-registering an existing direct machine under the SSH kind is a kind
+  // conflict: 409 REMOTE_HOST_CONFLICT, not a generic 500.
+  const direct = await jsonRequest<RemoteHostTarget>(`${origin}/api/remote-hosts`, {
+    body: JSON.stringify({
+      alias: "kind-conflict", connectionKind: "direct",
+      endpoint: { host: "127.0.0.1", port: 9, protocol: "http" }, token: "t",
+    }),
+    headers,
+    method: "POST",
+  });
+  assert.equal(direct.response.status, 201);
+  const conflict = await jsonRequest<ApiError>(`${origin}/api/remote-hosts`, {
+    body: JSON.stringify({ alias: "kind-conflict", connectionKind: "ssh" }),
+    headers,
+    method: "POST",
+  });
+  assert.equal(conflict.response.status, 409);
+  assert.equal(conflict.body.code, "REMOTE_HOST_CONFLICT");
+  assert.match(conflict.body.error, /already exists/);
+
+  // A malformed JSON body is still a client error.
+  const malformed = await fetch(`${origin}/api/environment-source-settings`, {
+    body: "{not json", headers, method: "PUT",
+  });
+  assert.equal(malformed.status, 400);
+});
+
 test("authenticated environment catalog routes proxy create, install, uninstall, and delete", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `environment-routes-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });

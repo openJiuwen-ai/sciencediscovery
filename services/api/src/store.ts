@@ -8209,7 +8209,7 @@ export class SessionStore {
     trustHostKey?: { algorithm: string; fingerprint: string };
   }): Promise<RemoteHostTarget> {
     await this.ensureSecretKey(); // [W34-①] token/password/privateKey fields below write ciphertext
-    if (input.id === "local") throw new Error("Runner ID local is reserved for the built-in Runner");
+    if (input.id === "local") throw new SessionStoreHttpError("Runner ID local is reserved for the built-in Runner", 400, "REMOTE_HOST_INVALID");
     const alias = input.alias.trim();
     if (!/^[A-Za-z0-9._-]{1,255}$/.test(alias)) {
       throw new Error("A machine name must be an alias, hostname, or IP address using only letters, numbers, dots, underscores, and hyphens");
@@ -8225,12 +8225,12 @@ export class SessionStore {
     const existing = input.id
       ? this.catalog.remoteHosts.find((host) => host.id === input.id)
       : input.runnerName === undefined ? this.catalog.remoteHosts.find((host) => host.alias === alias) : undefined;
-    if (input.id && !existing) throw new Error("Runner not found");
+    if (input.id && !existing) throw new SessionStoreHttpError("Runner not found", 404, "REMOTE_HOST_NOT_FOUND");
     const runnerName = input.runnerName?.trim();
     if (runnerName !== undefined && (!runnerName || runnerName.length > 120)) throw new Error("Runner name must contain 1-120 characters");
     if (input.description !== undefined && (typeof input.description !== "string" || input.description.length > 2000)) throw new Error("Runner description must contain at most 2000 characters");
     if (existing && existing.connectionKind !== connectionKind) {
-      throw new Error(`A ${existing.connectionKind === "ssh" ? "SSH" : "self-deployed"} runner named ${alias} already exists`);
+      throw new SessionStoreHttpError(`A ${existing.connectionKind === "ssh" ? "SSH" : "self-deployed"} runner named ${alias} already exists`, 409, "REMOTE_HOST_CONFLICT");
     }
     const host: RemoteHostTarget = existing ?? {
       alias,
