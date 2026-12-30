@@ -591,7 +591,7 @@ export class ShellSessionManager {
         : SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
       environmentVariables: response.env,
       executionId: request.executionId,
-      ...githubCredentialSource(request, false),
+      ...githubCredentialSource(request, false, response.stderr),
       exitCode: response.exitCode,
       finishedAt: new Date().toISOString(),
       kernelId: shellSession.session.id,

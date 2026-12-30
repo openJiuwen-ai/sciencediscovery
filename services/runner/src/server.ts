@@ -663,6 +663,14 @@ export function createRunnerServer(
   // Status entries can disappear as soon as a queued request is cancelled.
   // Keep ownership through the handler's final error logging as well.
   const requestWork = new Set<Promise<unknown>>();
+  const executionCapability = async (refresh = false): Promise<import("@sciencediscovery/schema").RunnerExecutionCapability> => {
+    const capability = await readiness.get(refresh);
+    return {
+      ...capability,
+      hostNetwork: usesHostNetwork(config),
+      shellHome: capability.sandbox === "none" && process.platform !== "win32" && config.hostHome ? "host" : "isolated",
+    };
+  };
   const handleRequest = async (request: IncomingMessage, response: ServerResponse) => {
     try {
       const url = new URL(request.url ?? "/", "http://runner.local");
@@ -673,7 +681,7 @@ export function createRunnerServer(
         }
         const cpuCapacity = await currentCpuCapacity();
         sendJson(response, 200, {
-          execution: await readiness.get(),
+          execution: await executionCapability(),
           cgroupDelegated: false,
           cgroupMode: RESOURCE_LIMIT_MODE,
           cgroupRoot: "",
@@ -725,12 +733,7 @@ export function createRunnerServer(
         return;
       }
       if (url.pathname === "/execution-capability" && ["GET", "POST"].includes(request.method ?? "")) {
-        const capability = await readiness.get(request.method === "POST");
-        sendJson(response, 200, {
-          ...capability,
-          hostNetwork: usesHostNetwork(config),
-          shellHome: capability.sandbox === "none" && process.platform !== "win32" && config.hostHome ? "host" : "isolated",
-        } satisfies import("@sciencediscovery/schema").RunnerExecutionCapability);
+        sendJson(response, 200, await executionCapability(request.method === "POST"));
         return;
       }
       // Before accepting an execution, not before management/read/cancel calls.
@@ -1631,8 +1634,9 @@ export async function startRunnerServer(config = loadRunnerConfig()): Promise<Se
       : "unlimited";
   const sandboxNetwork = await sandboxNetworkCapability(sandbox, egressGateways);
   console.log(
-    `Sandbox: ${sandbox} (${RUNNER_VERSION}); sandbox network access: default none`
-    + sandboxNetworkBanner(sandboxNetwork)
+    `Sandbox: ${sandbox} (${RUNNER_VERSION}); `
+    + (usesHostNetwork(config) ? "local ephemeral Shell/Python network: host"
+      : "sandbox network access: default none" + sandboxNetworkBanner(sandboxNetwork))
     + `; CPU affinity: ${cpuLabel}; no cgroup CPU/memory quotas; `
     + `workspace quota: ${workspaceLabel}; output budget: ${outputLabel}; `
     + `runner execution timeout bound: ${config.execTimeoutMs === 0 ? "none" : `${config.execTimeoutMs / 1000}s`}`

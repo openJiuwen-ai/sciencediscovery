@@ -2272,11 +2272,13 @@ export const EN: Text = {
      *  page's point of view: the server only answers whether one is stored
      *  and when it last changed, never the value. */
     githubAccess: {
+      hostLogin: "Local Shell commands default to the host gh login. The Settings token is used for GitHub reads only when explicitly selected.",
+      hostNetwork: "Local Shell commands currently use host networking without sandbox domain restrictions.",
       heading: "GitHub read-only token",
       eyebrow: "GitHub access",
       description:
         "Sandboxed commands (run_shell) use this token to access GitHub with read-only permissions. The token is stored encrypted and never shown on the page or in logs; write operations still require authorization and run on the host.",
-      rowTitle: "Read-only GitHub access in the sandbox",
+      rowTitle: "GitHub read-only token",
       statusConfigured: "Configured",
       statusUnconfigured: "Not configured",
       updatedPrefix: "Updated: ",

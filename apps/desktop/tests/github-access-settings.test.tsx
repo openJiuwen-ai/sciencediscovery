@@ -318,6 +318,20 @@ test("移除 asks for confirmation, explains the restart, and writes null only o
   } finally { await close(view); }
 });
 
+test("GitHub access shows live host login and honors the independent network preference", async () => {
+  for (const hostNetwork of [true, false]) {
+    const api = client({ tokenConfigured: true, execution: { sandbox: "none", shellHome: "host", hostNetwork } },
+      { network: { ...OPEN_NETWORK, mode: "none" } });
+    const { view } = await mount(api);
+    try {
+      const text = markup(view);
+      assert.ok(text.includes(t().hostLogin));
+      assert.equal(text.includes(t().networkHint), !hostNetwork);
+      assert.equal(text.includes(t().hostNetwork), hostNetwork);
+    } finally { await close(view); }
+  }
+});
+
 test("a network policy that blocks api.github.com shows the prerequisite hint", async () => {
   // `none` never reaches GitHub.
   const none = client({ tokenConfigured: false }, { network: { ...OPEN_NETWORK, mode: "none" } });

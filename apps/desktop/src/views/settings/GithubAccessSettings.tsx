@@ -73,7 +73,10 @@ export function GithubAccessSettings({ client, onConfirm, onOpenSandboxNetwork, 
   const current = loaded.value;
   // An unreadable policy is not evidence of a block: the hint only appears when
   // the policy was actually read and would stop `gh` from reaching GitHub.
-  const blocked = network.value !== undefined && !sandboxReachesGithubApi(network.value);
+  const mode = current?.execution;
+  const hostLogin = mode?.sandbox === "none" && mode.shellHome === "host";
+  const hostNetwork = mode?.sandbox === "none" && mode.hostNetwork;
+  const blocked = !hostNetwork && network.value !== undefined && !sandboxReachesGithubApi(network.value);
 
   async function save(next: string | null): Promise<boolean> {
     if (busy) return false;
@@ -128,7 +131,8 @@ export function GithubAccessSettings({ client, onConfirm, onOpenSandboxNetwork, 
 
   return <>
     <LoadGate loaded={loaded}>{settings => <Group className="is-row-panel" heading={t.heading}>
-      <p className="settings-note">{t.description}</p>
+      <p className="settings-note">{hostLogin ? t.hostLogin : t.description}</p>
+      {hostNetwork && <p className="settings-note">{t.hostNetwork}</p>}
       <Row title={t.rowTitle}>
         <div className="row-inline-control">
           <Tag tone={settings.tokenConfigured ? "ok" : "warn"}>

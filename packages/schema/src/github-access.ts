@@ -26,8 +26,17 @@
  * carries only whether one is configured and when it last changed.
  */
 
-/** What the Settings page may know about the stored GitHub token. */
+/** Only the execution fields needed to describe local shell behavior. */
+export type LocalShellMode = Pick<import("./environment.js").RunnerExecutionCapability, "sandbox" | "shellHome" | "hostNetwork">;
+
+/** Recognize CLI-specific messages even when gh ran inside a wrapper. */
+export function hasGithubCliEvidence(stderr: string): boolean {
+  return /To get started with GitHub CLI, please run:|not logged into any GitHub hosts|^gh: [^\n]*\(HTTP (?:401|403)\)|The token in GH_TOKEN is invalid/imu.test(stderr);
+}
+
 export interface GithubAccessSettings {
+  /** Active local Runner mode, independent of pending desktop preferences. */
+  execution?: LocalShellMode;
   updatedAt?: string;
   /** True when an encrypted token is stored; the token itself is never returned. */
   tokenConfigured: boolean;

@@ -3,7 +3,7 @@
 
 import assert from "node:assert/strict";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { planGithubShell, type GithubShell } from "./github-shell.js";
+import { githubFailure, planGithubShell, type GithubShell } from "./github-shell.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"] });
 
@@ -34,4 +34,29 @@ test("gh planning respects Runner capability, actual tool visibility and sandbox
   assert.equal(await plan(), undefined);
   github.capability = async () => undefined;
   assert.equal(await plan(), undefined);
+});
+
+test("external project children hand blocked GitHub operations back to the parent", async () => {
+  const github: GithubShell = {
+    externalSubagent: true,
+    operation: () => "write",
+    status: () => ({ tokenConfigured: true, apiAllowed: true }),
+    capability: async () => ({
+      checkedAt: new Date().toISOString(), instanceId: "runner", dependencyAvailable: true,
+      ready: true, reason: "ready", sandboxUsable: true, platform: "macos", sandbox: "seatbelt", shellHome: "isolated",
+    }),
+  };
+  const plan = await planGithubShell(github, { direct: false, network: true }, "gh pr comment 1 -b hi", false, false);
+  assert.match(plan?.blocked.instruction ?? "", /parent agent.*original Project folder/);
+  assert.doesNotMatch(plan?.blocked.instruction ?? "", /run_direct_shell/);
+});
+
+test("wrapped gh failures use CLI evidence and avoid false positives and accidental replay", () => {
+  const failure = (stderr: string, child = false) => githubFailure({ exitCode: 1, networkPolicy: "none", stderr },
+    "bash review.sh", "local", !child, child);
+  assert.equal(failure("HTTP 401: Bad credentials"), undefined);
+  assert.equal(failure("gh: Bad credentials (HTTP 401)")?.code, "GITHUB_CREDENTIAL_INVALID");
+  const message = "To get started with GitHub CLI, please run: gh auth login";
+  assert.match(failure(message)?.instruction ?? "", /Verify any write.*request_direct_execution/);
+  assert.match(failure(message, true)?.instruction ?? "", /parent agent/);
 });

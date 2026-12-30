@@ -172,7 +172,9 @@ export const JIUWENSWARM_NATIVE_WEB_TOOLS: Record<string, readonly string[]> = {
 export const JIUWENSWARM_HOST_TOOLS = ["bash", "read_file", "write_file", "edit_file", "glob", "list_files", "grep", "read_pdf"] as const;
 
 /** What the model is told instead: JiuwenSwarm's own prompt still names those tools. */
-export const HOST_TOOLS_SECTION = "Commands, scripts and file writes run in the sandbox through run_shell; read workspace files with read_file and list_files. Use workspace-relative paths in run_shell (for example, report.md): the host working directory shown by JiuwenSwarm is not accessible at the same absolute path inside the sandbox. JiuwenSwarm's bash, write_file, edit_file, glob, grep and read_pdf are not available here. Skill host paths are not workspace paths: never pass them to read_file or run_shell. Load an allowed Skill with skill_tool(skill_name=<name>, relative_file_path=\"SKILL.md\"), and use skill_tool for its referenced package files. If skill_tool fails and its catalog entry has an id, load that Skill with read_skill(skillId=<id>) instead; use read_skill_resource for its referenced package files. Without an id, report the loading failure. Do not try to recover a failed skill_tool call by reading its host path with run_shell.";
+const HOST_TOOL_LIMITS = "JiuwenSwarm's bash, write_file, edit_file, glob, grep and read_pdf are not available here. Skill host paths are not workspace paths: never pass them to read_file or run_shell. Load an allowed Skill with skill_tool(skill_name=<name>, relative_file_path=\"SKILL.md\"), and use skill_tool for its referenced package files. If skill_tool fails and its catalog entry has an id, load that Skill with read_skill(skillId=<id>) instead; use read_skill_resource for its referenced package files. Without an id, report the loading failure. Do not try to recover a failed skill_tool call by reading its host path with run_shell.";
+export const HOST_TOOLS_SECTION = "Commands, scripts and file writes run in the sandbox through run_shell; read workspace files with read_file and list_files. Use workspace-relative paths in run_shell (for example, report.md): the host working directory shown by JiuwenSwarm is not accessible at the same absolute path inside the sandbox. " + HOST_TOOL_LIMITS;
+const DIRECT_TOOLS_SECTION = "Use run_shell for commands and scripts, read_file and list_files for workspace files. Use workspace-relative paths. " + HOST_TOOL_LIMITS;
 
 /**
  * What the model is told when ScienceDiscovery owns the Web tools while JiuwenSwarm's other tools are in use:
@@ -1053,7 +1055,9 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
     const jiuwenSwarmWebTools = allJiuwenSwarmTools && (this.config.webTools ?? "jiuwenswarm") === "jiuwenswarm";
     // workspacePrompt already names the Web tools this run actually gets.
     const ours = composed;
-    const withHostRule = allJiuwenSwarmTools ? `${ours}\n\n${HOST_TOOLS_SECTION}` : ours;
+    const hostRule = this.options.unsandboxedExecution || this.options.githubShell?.execution?.sandbox === "none"
+      ? DIRECT_TOOLS_SECTION : HOST_TOOLS_SECTION;
+    const withHostRule = allJiuwenSwarmTools ? `${ours}\n\n${hostRule}` : ours;
     const replacementSections = keepJiuwenSwarmPrompt ? [] : [
       ...(jiuwenSwarmPlans ? [TODO_PLANNING_SECTION] : []),
       ...(jiuwenSwarmSubagents ? [SUBAGENT_DELEGATION_SECTION] : []),

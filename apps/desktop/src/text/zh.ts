@@ -2305,11 +2305,13 @@ export const ZH = {
      *  page's point of view: the server only answers whether one is stored
      *  and when it last changed, never the value. */
     githubAccess: {
+      hostLogin: "本地 Shell 默认使用宿主机的 gh 登录。只有明确选择设置中的令牌时，才会用它读取 GitHub 数据。",
+      hostNetwork: "当前本地 Shell 使用宿主机网络，不受沙箱域名列表限制。",
       heading: "GitHub 只读令牌",
       eyebrow: "GitHub 访问",
       description:
         "沙箱内命令（run_shell）用这个令牌以只读身份访问 GitHub。令牌加密保存，不显示在页面与日志中；写操作仍需授权并在宿主执行。",
-      rowTitle: "沙箱内 GitHub 只读访问",
+      rowTitle: "GitHub 只读令牌",
       statusConfigured: "已配置",
       statusUnconfigured: "未配置",
       updatedPrefix: "更新时间：",

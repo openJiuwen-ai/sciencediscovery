@@ -463,6 +463,8 @@ export function composeSystemPrompt(
     ...(visibleToolNames ? { visibleToolNames } : {}),
     ...(options.disclosedToolNames ? { disclosedToolNames: options.disclosedToolNames } : {}),
     ...(options.compactFixedPrompt ? { compactFixedPrompt: true } : {}),
+    localExecution: options.githubShell?.execution,
+    unsandboxedExecution: options.unsandboxedExecution,
     localRunnerAllowed: options.localRunnerAllowed,
     ...(options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
     ...(options.managedEnvironmentsAvailable !== undefined

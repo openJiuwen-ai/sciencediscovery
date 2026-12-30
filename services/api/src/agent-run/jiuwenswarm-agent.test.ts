@@ -1932,7 +1932,16 @@ test(`unsandboxed execution hides Swarm-native subagent tools with ${prompt} pro
   const adapter = await fakeAdapter(async ({ body }, response) => { sent = body; response.writeHead(200); response.end(line({ done: { finalText: "ok" } })); });
   try {
     await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, prompt, subagents: "jiuwenswarm" })(
-      withRunSubagent({ unsandboxedExecution: true })).execute("go");
+      withRunSubagent({ unsandboxedExecution: true, githubShell: {
+        execution: { sandbox: "none", shellHome: "host", hostNetwork: true },
+        status: () => ({ tokenConfigured: true, apiAllowed: false }),
+        operation: () => undefined, capability: async () => undefined,
+      } })).execute("go");
+    assert.doesNotMatch(sent.systemPrompt, /run in the sandbox through run_shell|Runner local: sandbox|system Shell sandbox/);
+    for (const text of [sent.systemPrompt, sent.tools.find((tool: { name: string }) => tool.name === "run_shell").description]) {
+      assert.match(text, /Local execution: host.*Shell HOME: host account.*Network: host.*GitHub credentials: host account/);
+      assert.match(text, /Use run_shell for gh commands/);
+    }
     // Native subagent delegation is withheld: the model must use the governed platform task tool.
     assert.equal("nativeTools" in sent, false);
     for (const name of ["subagent_spawn", "subagent_wait", "task_tool", "subagent_list", "subagent_send_input", "subagent_close", "subagent_resume"]) {

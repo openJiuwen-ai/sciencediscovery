@@ -144,6 +144,7 @@ export interface WorkspaceExecutionBindingOptions {
    *  Project's direct-host-execution and local-Runner limits without sending
    *  the external folder to the Runner as this workspace's root. */
   externalWorkspaceProject?: boolean;
+  localExecution?: import("@sciencediscovery/schema").LocalShellMode;
   /** Optional governed PTC bridge dependencies for `run_shell(ptc_sources=...)`. */
   ptc?: {
     broker: Pick<McpGovernanceBroker, "invoke">;
@@ -1172,6 +1173,8 @@ export function createWorkspaceExecutionBindings(
     },
     sandboxKindFor,
     githubShell: {
+      execution: options.localExecution,
+      externalSubagent: options.externalWorkspaceProject,
       operation: githubCliOperation,
       status: () => {
         // Tool construction must still work when local settings storage is unavailable.

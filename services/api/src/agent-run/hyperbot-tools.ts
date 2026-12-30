@@ -253,7 +253,7 @@ export async function prepareHyperbotTools(
     // A placeholder already ends with its own guidance; rules would only bloat it.
     const submitted: HostToolSpec[] = [...mounted.map((spec) => {
       const withRules = spec.discover
-        ? { ...spec, description: describeWithRules(spec.description, workspaceRulesForTool(spec.name, eagerNames)
+        ? { ...spec, description: describeWithRules(spec.description, workspaceRulesForTool(spec.name, eagerNames, options.githubShell?.execution?.sandbox === "none" || options.unsandboxedExecution)
           .map(rule => rule.replace(/\bread_artifact\b/g, projectArtifactReadTool))) }
         : spec;
       if ((withRules.name === "run_shell" || withRules.name === "read_file") && typeof withRules.description === "string") {

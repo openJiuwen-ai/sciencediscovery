@@ -30,6 +30,7 @@ import {
   type SandboxProcMode,
 } from "@sciencediscovery/sandbox-capability";
 import {
+  hasGithubCliEvidence,
   DENIED_DIRECTORY_MOUNT_ROOTS as SCHEMA_DENIED_DIRECTORY_MOUNT_ROOTS,
   DENIED_DIRECTORY_MOUNT_ROOT_ALIASES as SCHEMA_DENIED_DIRECTORY_MOUNT_ROOT_ALIASES,
   isDeniedDirectoryMountRoot,
@@ -2799,7 +2800,7 @@ export async function executeShell(
       .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
       .map(([path]) => path), relatedPaths);
   return {
-    ...githubCredentialSource(request, false),
+    ...githubCredentialSource(request, false, processResult.stderr),
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),
     cgroupMode: RESOURCE_LIMIT_MODE,
@@ -2943,7 +2944,7 @@ export async function executeDirectShell(
     environmentRevisionId: "system-shell-direct-v1", environmentVariables: env, executionId: request.executionId,
     finishedAt: new Date().toISOString(), kernelId: `ephemeral:${request.executionId}`, kernelMode: "ephemeral",
     language: "shell", networkPolicy: "host", runnerVersion: RUNNER_VERSION, sandbox: "none",
-    ...githubCredentialSource(request, true),
+    ...githubCredentialSource(request, true, result.stderr),
     directAuthorization: authorization, startedAt, workingDirectory: cwd };
 }
 
@@ -3166,7 +3167,7 @@ async function runDirectShell(
       .map(([path]) => path)
       .toSorted(), relatedPaths);
   return {
-    ...githubCredentialSource(request, Boolean(source.home)),
+    ...githubCredentialSource(request, Boolean(source.home), processResult.stderr),
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),
     // The direct host shell hits the same shims; it was the third path left
@@ -3196,9 +3197,9 @@ async function runDirectShell(
 
 /** Keep recovery accurate even when execution_status has no original command. */
 export function githubCredentialSource(
-  request: Pick<ShellExecutionRequest, "code" | "githubReadToken" | "directAuthorization">, hostHome: boolean,
+  request: Pick<ShellExecutionRequest, "code" | "githubReadToken" | "directAuthorization">, hostHome: boolean, stderr = "",
 ): Pick<ShellExecutionResult, "githubCredentialSource"> {
-  if (!/^\s*gh\s/u.test(request.code)) return {};
+  if (!/^\s*gh\s/u.test(request.code) && !hasGithubCliEvidence(stderr)) return {};
   if (request.directAuthorization) return { githubCredentialSource: "host" };
   return { githubCredentialSource: request.githubReadToken ? "settings" : hostHome ? "host" : "isolated" };
 }

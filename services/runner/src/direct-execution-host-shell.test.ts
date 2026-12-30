@@ -372,6 +372,11 @@ test("a none-provider Runner advertises the host Shell it will run", async (cont
   assert.equal(capability.sandbox, "none");
   assert.equal(capability.shellHome, "isolated");
   assert.equal(capability.hostNetwork, false);
+  const health = await fetch(`${origin}/health`, {
+    headers: { authorization: "Bearer test-token" },
+  }).then(response => response.json()) as { execution: RunnerExecutionCapability };
+  assert.equal(health.execution.shellHome, capability.shellHome);
+  assert.equal(health.execution.hostNetwork, capability.hostNetwork);
   // Before this probe the none provider reported no Shell field at all on
   // POSIX, so `check_runner` could not tell whether Shell routes worked.
   assert.equal(capability.shell?.name, "bash");
