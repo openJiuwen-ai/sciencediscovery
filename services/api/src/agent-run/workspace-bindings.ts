@@ -26,12 +26,12 @@ import type {
   RunStreamEvent,
 } from "@sciencediscovery/schema";
 import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
-import { RunnerUnavailableError } from "@sciencediscovery/workspace";
+import { GithubSettingsUnavailableError, RunnerUnavailableError, shellUsesHostLogin } from "@sciencediscovery/workspace";
 import { allowedDomainMatches, epochDirectoryMounts, epochSandboxNetworkAccess, normalizePermissionDescription, redactPermissionCommand } from "@sciencediscovery/schema";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
-import { createOperationalLogger, shortErrorMessage } from "@sciencediscovery/operational-logging";
+import { createOperationalLogger } from "@sciencediscovery/operational-logging";
 
 import { prepareShellExecutionContext, type ProvenanceRecorder } from "@sciencediscovery/provenance";
 import type { McpGovernanceBroker } from "@sciencediscovery/data-source";
@@ -211,26 +211,26 @@ export function createWorkspaceExecutionBindings(
     const resolved = options.store.resolveSandboxEgressProxy(epoch);
     return resolved ? { sandboxEgressProxy: resolved } : {};
   };
-  /**
-   * The read-only GitHub token the local Runner exports as GH_TOKEN to a
-   * sandboxed shell. Read per execution so a settings change lands on the next
-   * run without an epoch rotation; a remote Runner never receives it (the token
-   * belongs to this host and is not shipped to another machine). Spread into
-   * the recorder options, which strips it from the persisted execution context
-   * and removes it from the restart-safe digest. A token that cannot be read
-   * degrades to no injection instead of failing the shell.
-   */
-  const githubReadToken = async (runnerId: string): Promise<{ githubReadToken?: string }> => {
-    if (runnerId !== "local") return {};
-    const read = options.store.getGithubSandboxToken;
-    if (typeof read !== "function") return {};
-    try {
-      const token = await read.call(options.store);
-      return token ? { githubReadToken: token } : {};
-    } catch (error) {
-      executionLogger().warn("github_read_token_unavailable", { errorMessage: shortErrorMessage(error) });
+  // Resolve once, after approval and readiness. Only the dispatch request
+  // carries the token. The recorder strips it from restart-safe context.
+  const githubReadToken = async (
+    target: { runnerId: string; hostLogin?: boolean }, requested?: "settings",
+  ): Promise<{ githubReadToken?: string }> => {
+    if (target.runnerId !== "local") {
+      if (requested) throw new GithubSettingsUnavailableError();
       return {};
     }
+    if (target.hostLogin && !requested) return {};
+    try {
+      const token = await options.store.getGithubSandboxToken?.();
+      if (token?.trim()) return { githubReadToken: token };
+    } catch {
+      executionLogger().warn("github_read_token_unavailable", {});
+    }
+    // A missing default must not break unrelated sandbox commands. An
+    // explicit choice must never silently fall through to a different account.
+    if (requested) throw new GithubSettingsUnavailableError();
+    return {};
   };
   /**
    * The NPU cards the operator ticked for whichever Runner this execution
@@ -254,6 +254,7 @@ export function createWorkspaceExecutionBindings(
     runnerClient: RunnerClient;
     runnerWorkspaceKey?: string;
     hostNetwork?: boolean;
+    hostLogin?: boolean;
     skillPackagesRoot?: string;
   } => {
     const requested = machine?.trim();
@@ -508,6 +509,7 @@ export function createWorkspaceExecutionBindings(
     }
     options.store.assertSessionWritable(options.sessionId);
     signal?.throwIfAborted();
+    target.hostLogin = shellUsesHostLogin(runner.capability);
     target.hostNetwork = target.runnerId === "local" && runner.capability?.sandbox === "none"
       && runner.capability.hostNetwork === true;
     return target;
@@ -591,7 +593,7 @@ export function createWorkspaceExecutionBindings(
       signal?: AbortSignal,
       toolCallId?: string,
       machine?: string,
-      environment?: { skipGithubReadToken?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] } & import("@sciencediscovery/schema").ShellRecoveryOptions,
+      environment?: { githubCredentials?: "settings"; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] } & import("@sciencediscovery/schema").ShellRecoveryOptions,
     ) => {
       options.store.assertSessionWritable(options.sessionId);
       let target = resolveExecutionTarget(machine);
@@ -687,6 +689,7 @@ export function createWorkspaceExecutionBindings(
           turnId: options.executionId,
         };
       }
+      const credentials = await githubReadToken(target, environment?.githubCredentials);
       // D1: consume the directory ticket after the shell approval so a
       // blocked/denied shell card never burns a one-use mount authorization.
       // The mounts ride the epoch, not the request: the derived epoch is the
@@ -723,7 +726,7 @@ export function createWorkspaceExecutionBindings(
         ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}),
         ...(!target.runnerWorkspaceKey && options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
         ...sandboxEgressProxy(target.hostNetwork, permissionEpoch),
-        ...(environment?.skipGithubReadToken ? {} : await githubReadToken(target.runnerId)),
+        ...credentials,
         sessionId: options.sessionId,
         signal,
         ...(toolCallId ? { toolCallId } : {}),

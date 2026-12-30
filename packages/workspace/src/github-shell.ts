@@ -15,6 +15,18 @@ export interface GithubTools {
   network: boolean;
 }
 
+/** Credential selection depends on the execution environment, including for
+ * scripts and pipelines the command preflight cannot classify. */
+export function shellUsesHostLogin(capability?: RunnerExecutionCapability): boolean {
+  return capability?.sandbox === "none" && capability.shellHome === "host";
+}
+
+export class GithubSettingsUnavailableError extends Error {
+  constructor() {
+    super("The requested GitHub Settings token is missing or unreadable. Check GitHub access in Settings. No command ran.");
+  }
+}
+
 const HOST = "To use the local Runner account's gh login, request_direct_execution for the exact command and cwd, then call run_direct_shell only after approval. Respect sandbox-only requests.";
 const NETWORK = "Request api.github.com with request_sandbox_network, then pass network_authorization_id to run_shell.";
 
@@ -24,22 +36,21 @@ export function githubGuidance(github: GithubShell, tools: GithubTools): string 
   const read = status.tokenConfigured
     ? status.apiAllowed ? "Settings read token configured, API network allowed by sandbox policy." : "Settings read token configured, API network restricted by sandbox policy unless host networking is active."
     : "No Settings read token.";
-  return ` Local gh: ${read} Use run_shell for available reads. Settings credentials are for reads only.`
+  return ` Local gh: ${read} Local shells with host HOME default to the Runner account for all commands. Use github_credentials="settings" for a Settings read token. Settings credentials are for reads only.`
     + (tools.direct ? " For writes or missing credentials, prefer request_direct_execution then run_direct_shell after approval unless run_shell already uses host credentials." : "");
 }
 
 export async function planGithubShell(github: GithubShell, tools: GithubTools, code: string,
   networkTicket: boolean, settings: boolean, signal?: AbortSignal) {
   const operation = github.operation(code);
-  if (!operation) return;
-  if (operation === "local") return { skipGithubReadToken: true };
+  if (!operation || operation === "local") return;
   const capability = await github.capability(signal);
   signal?.throwIfAborted();
   if (!capability || !(capability.readyFor?.shell ?? capability.ready) || capability.shell?.available === false) return;
   const status = github.status();
   if (!status) return;
   const direct = tools.direct && capability.platform !== "windows";
-  const host = capability.sandbox === "none" && capability.shellHome === "host" && !settings;
+  const host = shellUsesHostLogin(capability) && !settings;
   // Windows gh can also use the inherited user profile independently of HOME.
   if (capability.platform === "windows" && !settings && !status.tokenConfigured) return;
   // Older unsandboxed Runners do not distinguish inherited from isolated HOME.
@@ -60,7 +71,6 @@ export async function planGithubShell(github: GithubShell, tools: GithubTools, c
     const recovery = tools.network ? NETWORK : "Allow api.github.com in the sandbox network settings.";
     return blocked("GITHUB_NETWORK_REQUIRED", recovery + (direct && !settings ? " " + HOST : ""));
   }
-  return { skipGithubReadToken: host };
 }
 
 /** Interpret terminal evidence only. Never turn an uncertain write into an automatic retry. */

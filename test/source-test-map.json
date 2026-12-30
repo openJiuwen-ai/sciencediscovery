@@ -4990,6 +4990,18 @@
       ]
     },
     {
+      "source": "packages/workspace/src/index.ts",
+      "risk": "P2",
+      "owner": "workspace",
+      "tests": [
+        {
+          "source": "services/api/src/agent-run/github-read-token.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "packages/workspace/src/mcp-result-view.ts",
       "risk": "P2",
       "owner": "workspace",
