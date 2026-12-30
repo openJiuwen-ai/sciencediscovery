@@ -25,7 +25,7 @@ import {
   epochFromEnv, firstFreeEpoch, healthUrlForPorts, MAX_PORT_EPOCH,
   portsForEpoch, probeHealthyEpoch, stackEnvForPorts, uiUrlForPorts, type StackPorts,
 } from "./ports.ts";
-import { parseRegDword, parseRegQueryValue, parseScutilProxy, proxyEnvFromSystem, type SystemProxySettings as SystemProxySettingsT } from "./proxy.ts";
+import { parseRegDword, parseRegQueryValue, parseScutilProxy, proxyEnvFromSystem, stackProxyEnvironment, type SystemProxySettings as SystemProxySettingsT } from "./proxy.ts";
 import { uninstallFootprints, type DataFootprint } from "./uninstall-data.ts";
 import { COLD_BACKEND_TIMEOUT_MS, killStackTree, spawnStack, startupBudgetMs, stopExternalStack, summarizeStackFailure, waitHealthy, waitHealthyOrExited, type StackHandle } from "./stack.ts";
 import { shouldRetryUiLoad, UI_LOAD_RETRY_LIMIT, uiLoadRetryDelayMs, waitForUiOrigin } from "./ui-retry.ts";
@@ -1074,10 +1074,7 @@ async function ensureBackend(
     // traffic (plugin downloads, model connectivity); NO_PROXY keeps loopback
     // direct. If the shell itself inherited proxy vars but no system proxy is
     // configured, still pin the loopback bypass.
-    const loopbackGuard: NodeJS.ProcessEnv = proxyEnv ? {} : {
-      NO_PROXY: "localhost,127.0.0.1",
-      no_proxy: "localhost,127.0.0.1",
-    };
+    const loopbackGuard = stackProxyEnvironment(proxyEnv);
     // Default to in-place venvs and lazy JiuwenSwarm so first/cold start
     // reaches the main UI in ~10-20s instead of minutes. Set on the current
     // process too: bootstrapPackaged reads process.env to decide the unpack
@@ -1099,7 +1096,6 @@ async function ensureBackend(
       ...(dataDir ? { SCIENCE_DISCOVERY_DATA_DIR: dataDir } : {}),
       ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
       ...loopbackGuard,
-      ...(proxyEnv ?? {}),
       ...inplaceEnv,
       ...accountsEnv(),
       ...skillHubEnv(),
@@ -1500,10 +1496,7 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
     const free = await firstFreeEpoch(isPortBindFree, MAX_PORT_EPOCH, useJiuwenAdapter);
     const epoch = free ?? 0;
     const ports = portsForEpoch(epoch);
-    const loopbackGuard: NodeJS.ProcessEnv = proxyEnv ? {} : {
-      NO_PROXY: "localhost,127.0.0.1",
-      no_proxy: "localhost,127.0.0.1",
-    };
+    const loopbackGuard = stackProxyEnvironment(proxyEnv);
     // Default to in-place venvs and lazy JiuwenSwarm so first/cold start
     // reaches the main UI in ~10-20s instead of minutes. Set on the current
     // process too: bootstrapPackaged reads process.env to decide the unpack
@@ -1522,7 +1515,6 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
       SCIENCE_DISCOVERY_DATA_DIR: dataDir,
       ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
       ...loopbackGuard,
-      ...(proxyEnv ?? {}),
       ...inplaceEnv,
       ...accountsEnv(),
       ...skillHubEnv(),

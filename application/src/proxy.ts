@@ -154,3 +154,11 @@ export function proxyEnvFromSystem(settings: SystemProxySettings | null): NodeJS
   env.no_proxy = noProxy;
   return env;
 }
+
+/** Keep inherited bypass entries alongside the OS exceptions on both stack launch paths. */
+export function stackProxyEnvironment(proxy: NodeJS.ProcessEnv | null, inherited = process.env): NodeJS.ProcessEnv {
+  const bypass = [proxy?.NO_PROXY, proxy?.no_proxy, inherited.NO_PROXY, inherited.no_proxy, "localhost", "127.0.0.1", "::1"]
+    .flatMap(value => value?.split(",") ?? []).map(value => value.trim()).filter(Boolean);
+  const joined = [...new Set(bypass)].join(",");
+  return { ...proxy, NO_PROXY: joined, no_proxy: joined };
+}

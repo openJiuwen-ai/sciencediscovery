@@ -1250,6 +1250,38 @@ export class ProcessTerminationUnverifiedError extends Error {
   }
 }
 
+function hostEnvironment(home: boolean, network: boolean): Record<string, string> {
+  const env: Record<string, string> = {};
+  const ghDir = process.env.GH_CONFIG_DIR;
+  if (home && ghDir && isAbsolute(ghDir)) env.GH_CONFIG_DIR = ghDir;
+  if (!network) return env;
+  for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]) {
+    for (const name of [key, key.toLowerCase()]) {
+      const value = process.env[name];
+      if (value) env[name] = value;
+    }
+  }
+  const bypass = [process.env.NO_PROXY, process.env.no_proxy, "localhost", "127.0.0.1", "::1"]
+    .flatMap(value => value?.split(",") ?? []).map(value => value.trim()).filter(Boolean);
+  env.NO_PROXY = env.no_proxy = [...new Set(bypass)].join(",");
+  return env;
+}
+
+function proxySecrets(env: Record<string, string> | undefined): string[] {
+  const secrets: string[] = [];
+  for (const [key, value] of Object.entries(env ?? {})) {
+    if (!/^(https?|all)_proxy$/i.test(key)) continue;
+    secrets.push(value);
+    try {
+      const url = new URL(value);
+      if (url.password) secrets.push(url.password, decodeURIComponent(url.password));
+    } catch {
+      // Non-URL proxy spellings still get whole-value redaction.
+    }
+  }
+  return secrets;
+}
+
 async function runSandboxed(
   config: ExecutorConfig,
   launch: SandboxLaunch,
@@ -1267,6 +1299,7 @@ async function runSandboxed(
   secrets: readonly string[] = [],
 ): Promise<{ exitCode: number; stderr: string; stdout: string }> {
   try {
+    const protectedValues = launch.hostEnv ? [...secrets, ...proxySecrets(launch.hostEnv)] : secrets;
     return await new Promise<{ exitCode: number; stderr: string; stdout: string }>((resolveRun, reject) => {
       let child: ChildProcessWithoutNullStreams | undefined;
       let stdout = "";
@@ -1277,8 +1310,8 @@ async function runSandboxed(
       const stderrDecoder = new StringDecoder("utf8");
       // One value-level redactor per stream: a secret split across pipe chunks
       // must still be replaced before it reaches the result or the live log.
-      const stdoutRedactor = createSecretValueRedactor(secrets);
-      const stderrRedactor = createSecretValueRedactor(secrets);
+      const stdoutRedactor = createSecretValueRedactor(protectedValues);
+      const stderrRedactor = createSecretValueRedactor(protectedValues);
       const emit = (stream: "stdout" | "stderr", text: string) => {
         if (!text) return;
         try { onOutput?.(stream, Buffer.from(text)); } catch (error) { stop(error instanceof Error ? error : new Error(String(error))); }
@@ -1478,6 +1511,8 @@ export interface SandboxLaunch {
    */
   commandPrefix: string[];
   env: Record<string, string>;
+  /** Only merged at spawn. Never serialize host routing or configuration into provenance. */
+  hostEnv?: Record<string, string>;
   sandbox?: SandboxKind;
   /** Paths inside this launch that are writable, as the command sees them. */
   writableRoots?: string[];
@@ -1949,6 +1984,7 @@ export function buildDirectLaunch(options: {
   envProfile?: SessionEnvProfile;
   /** Read-only GitHub token exported as GH_TOKEN for this execution only. */
   githubReadToken?: string;
+  hostNetwork?: boolean;
   /** Override `HOME` for explicit host-mode runs; defaults to `workspaceRoot`. */
   home?: string;
   executable: string;
@@ -1992,6 +2028,8 @@ export function buildDirectLaunch(options: {
     chdir: options.chdir,
     commandPrefix: [],
     env,
+    ...(options.home || options.hostNetwork
+      ? { hostEnv: hostEnvironment(Boolean(options.home), Boolean(options.hostNetwork)) } : {}),
     executable: options.executable,
     hostCwd: options.chdir,
     sandbox: "none",
@@ -2288,7 +2326,7 @@ export async function spawnSandboxProcess(
         : [...launch.commandPrefix, ...commandArguments];
       const child = spawn(executable, args, {
         cwd: launch.hostCwd,
-        env: launch.env,
+        env: launch.hostEnv ? { ...launch.env, ...launch.hostEnv } : launch.env,
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         ...(ownGroup ? { detached: true } : {}),
@@ -2425,6 +2463,7 @@ export async function executePython(
         cpuAffinity: cpuAffinity?.cpuAffinity,
         assignedCpuCores: cpuAffinity?.assignedCpuCores,
         egress,
+        hostNetwork,
         envProfile,
         executable: runtime ? runtime.interpreterPath : hostPython!,
         language,
@@ -2872,6 +2911,7 @@ export async function executeDirectShell(
     chdir: cwd,
     commandPrefix: [],
     env,
+    hostEnv: hostEnvironment(true, true),
     executable: "/bin/bash",
     hostCwd: cwd,
     sandbox: "none",
@@ -3079,6 +3119,7 @@ async function runDirectShell(
     envProfile,
     githubReadToken: request.githubReadToken,
     ...(source.home ? { home: source.home } : {}),
+    hostNetwork: networkPolicy === "host",
     executable: source.executable,
     language: "shell",
     pathEnv: source.pathEnv,

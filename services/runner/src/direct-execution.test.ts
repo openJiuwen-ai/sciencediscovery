@@ -16,6 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, rm, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -336,7 +337,7 @@ test("external direct HTTP execution binds the approved directory and skips work
     /matching local authorization/);
   await f.client.startShellExecution(request);
   const execution = await f.wait(request.executionId);
-  assert.equal(execution.state, "completed", execution.error);
+  assert.equal(execution.state, "completed", execution.error ?? "Expected the approved execution to complete");
   assert.equal(execution.result?.exitCode, 0);
   assert.equal(execution.result?.workspaceSnapshot, undefined);
   assert.equal(execution.result?.networkPolicy, "host");
@@ -347,4 +348,25 @@ test("external direct HTTP execution binds the approved directory and skips work
   await mkdir(resolve(root, cwd));
   await assert.rejects(executeDirectShell(f.config, request, new AbortController().signal), /scope changed/);
   await assert.rejects(readFile(resolve(root, cwd, "result.txt")), { code: "ENOENT" });
+});
+
+test("approved host gh inherits its config and proxy without persisting them", async t => {
+  const { config, request, workspaceRoot } = await fixture(t);
+  const previous = { GH_CONFIG_DIR: process.env.GH_CONFIG_DIR, HTTPS_PROXY: process.env.HTTPS_PROXY };
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  process.env.GH_CONFIG_DIR = resolve(workspaceRoot, "custom-gh");
+  process.env.HTTPS_PROXY = `http://user:${randomUUID()}@proxy.test:3128`;
+  request.code = 'test "$GH_CONFIG_DIR" = "$PWD/custom-gh" && test "${HTTPS_PROXY##*@}" = proxy.test:3128 && printf "%s" "$HTTPS_PROXY"';
+  const chunks: string[] = [];
+  const result = await executeDirectShell(config, request, new AbortController().signal, (_, chunk) => chunks.push(chunk.toString()));
+  assert.equal(result.exitCode, 0, result.stderr);
+  assert.equal(result.stdout, "[REDACTED]");
+  assert.equal(chunks.join(""), "[REDACTED]");
+  assert.equal(result.environmentVariables.GH_CONFIG_DIR, undefined);
+  assert.equal(result.environmentVariables.HTTPS_PROXY, undefined);
 });

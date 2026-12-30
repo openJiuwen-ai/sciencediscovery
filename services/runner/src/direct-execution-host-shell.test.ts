@@ -402,18 +402,26 @@ test("executeHostShell isolates HOME by default and uses the OS HOME when hostHo
     workspaceRoot,
   });
 
-  const isolated = await executeShell(noneConfig(dataDir), request("home-isolated"), undefined, undefined, gateways);
+  const previous = process.env.GH_CONFIG_DIR;
+  process.env.GH_CONFIG_DIR = resolve(dataDir, "custom-gh");
+  context.after(() => {
+    if (previous === undefined) delete process.env.GH_CONFIG_DIR;
+    else process.env.GH_CONFIG_DIR = previous;
+  });
+  const isolated = await executeShell(noneConfig(dataDir), { ...request("home-isolated"),
+    code: 'test -z "${GH_CONFIG_DIR-}" && ' + request("home-isolated").code }, undefined, undefined, gateways);
   assert.equal(isolated.exitCode, 0, isolated.stderr);
   assert.equal(isolated.environmentVariables.HOME, workspaceRoot);
   assert.match(isolated.stdout, new RegExp(`^HOME=${workspaceRoot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"));
 
   const withHostHome = await executeShell(
     { ...noneConfig(dataDir), hostHome: true },
-    request("home-host"),
+    { ...request("home-host"), code: 'test -n "${GH_CONFIG_DIR-}" && ' + request("home-host").code },
     undefined, undefined, gateways,
   );
   assert.equal(withHostHome.exitCode, 0, withHostHome.stderr);
   assert.equal(withHostHome.environmentVariables.HOME, userInfo().homedir);
+  assert.equal(withHostHome.environmentVariables.GH_CONFIG_DIR, undefined);
   assert.equal(withHostHome.stdout.trim(), `HOME=${userInfo().homedir}`);
 
   assert.equal(loadRunnerConfig({ SCIENCE_AGENT_HOST_HOME: "1" }).hostHome, true);
@@ -440,6 +448,12 @@ test("host networking skips the gateway for local ephemeral Shell and Python onl
   const { dataDir, workspaceRoot } = await workspace(context);
   const config = { ...noneConfig(dataDir), hostHome: true, hostNetwork: true, pythonPath: "python3" };
   const common = { agentId: "main", permissionEpoch: epoch(), workspaceRoot };
+  const prior = process.env.HTTPS_PROXY;
+  process.env.HTTPS_PROXY = "http://proxy.invalid:3128";
+  context.after(() => {
+    if (prior === undefined) delete process.env.HTTPS_PROXY;
+    else process.env.HTTPS_PROXY = prior;
+  });
   const shell = { ...common, code: 'printf "%s" "${HTTPS_PROXY-unset}"', executionId: "host-shell" };
   assert.equal(usesHostNetwork(config, "remote"), false);
   assert.equal(usesHostNetwork({ ...config, sandboxProvider: "seatbelt" }), false);
@@ -450,12 +464,14 @@ test("host networking skips the gateway for local ephemeral Shell and Python onl
     undefined, undefined, gatewaysFor(context, dataDir));
   assert.equal(restricted.networkPolicy, "none");
   assert.match(restricted.stdout, /^http:\/\/127\.0\.0\.1:/);
-  const result = await executeShell(config, shell);
+  const result = await executeShell(config, { ...shell,
+    code: 'test "$HTTPS_PROXY" = "http://proxy.invalid:3128" && printf "%s" "$HTTPS_PROXY"' });
   const python = await executePython(config, { ...common, executionId: "host-python",
-    code: 'import os; print(os.getenv("HTTPS_PROXY", "unset"))' });
+    code: 'import os; assert os.environ["HTTPS_PROXY"] == "http://proxy.invalid:3128"; print(os.environ["HTTPS_PROXY"])'  });
   for (const run of [result, python]) {
     assert.equal(run.exitCode, 0, run.stderr);
-    assert.equal(run.stdout.trim(), "unset");
+    assert.equal(run.stdout.trim(), "[REDACTED]");
+    assert.equal(run.environmentVariables.HTTPS_PROXY, undefined);
     assert.equal(run.networkPolicy, "host");
     assert.equal(run.networkAccessRevision, undefined);
     assert.equal(run.networkDeniedHosts, undefined);
