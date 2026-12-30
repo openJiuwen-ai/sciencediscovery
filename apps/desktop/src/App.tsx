@@ -123,6 +123,7 @@ import { defersIdeaSend } from "./idea/send-gate.js";
 import { EvolveDetail } from "./views/evolve/EvolveDetail.js";
 import { EvolveStallNotice } from "./views/EvolveStallNotice.js";
 import { EvolveRuns } from "./views/evolve/EvolveRuns.js";
+import { hasOpenSurface } from "./views/dialog-escape.js";
 import { Guide } from "./views/Guide.js";
 import { Landing } from "./views/Landing.js";
 import { MemoryCardDialog } from "./views/MemoryCardDialog.js";
@@ -723,6 +724,8 @@ export function App({ initialToken }: Props) {
   }, [workspaceOpen]);
 
   const openGuide = useCallback(() => {
+    // Manual replay also consumes any pending automatic opening.
+    guideHandled.current = true;
     panelBeforeGuide.current = workspaceOpenRef.current;
     // The welcome page is where a conversation starts, so that is the page the
     // first card describes. Switched here, before the cards are drawn, so the
@@ -740,15 +743,21 @@ export function App({ initialToken }: Props) {
   // cards describe a page that is not there yet. The pause is for the paint —
   // a card that lands before the page has drawn measures nothing.
   useEffect(() => {
-    if (boot !== "ready" || guideHandled.current) return;
-    if (readStoredFlag(localStorage, GUIDE_STORAGE_KEY)) {
-      guideHandled.current = true;
-      return;
+    function alreadyHandled() {
+      guideHandled.current ||= readStoredFlag(localStorage, GUIDE_STORAGE_KEY);
+      return guideHandled.current;
     }
-    const timer = window.setTimeout(() => {
-      guideHandled.current = true;
+    if (boot !== "ready" || alreadyHandled()) return;
+    function tryOpenGuide() {
+      // Replay or a persisted dismissal can supersede a pending retry.
+      if (alreadyHandled()) return;
+      if (hasOpenSurface()) {
+        timer = window.setTimeout(tryOpenGuide, 400);
+        return;
+      }
       openGuide();
-    }, 400);
+    }
+    let timer = window.setTimeout(tryOpenGuide, 400);
     return () => window.clearTimeout(timer);
   }, [boot, openGuide]);
 
