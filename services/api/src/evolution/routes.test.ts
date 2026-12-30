@@ -593,3 +593,27 @@ test("stop answers 202 while the search runs and 200 once it has settled", async
   assert.equal(again.status, 200, "a second stop reports the finished run instead of an error");
   assert.equal((await again.json() as EvolveRun).status, after.status);
 });
+
+test("a corrupt run.json reads as a clean 404 on its own routes while the server stays up", async () => {
+  // G-边-01: a damaged record must not 500 individual run routes or crash the
+  // handler. (The list route is the failing half tracked separately.)
+  const { origin, store } = await startApi();
+  const broken = await store.createRun({ goal: goal(), sessionId: "s-corrupt" });
+  const runFile = resolve(store.runDirectory(broken.id), "run.json");
+  await writeFile(runFile, "{ broken", "utf8");
+  try {
+    const routes = [
+      ["GET", `/api/evolve/runs/${broken.id}/events`],
+      ["POST", `/api/evolve/runs/${broken.id}/stop`],
+      ["POST", `/api/evolve/runs/${broken.id}/retry`],
+      ["GET", `/api/evolve/runs/${broken.id}/candidates/${"a".repeat(64)}`],
+    ] as const;
+    for (const [method, path] of routes) {
+      const response = await fetch(`${origin}${path}`, { headers: auth, method });
+      assert.equal(response.status, 404, `${method} ${path} should read as not found`);
+    }
+  } finally {
+    // Leave the run index readable for the harness's cleanup wait.
+    await rm(store.runDirectory(broken.id), { force: true, recursive: true });
+  }
+});

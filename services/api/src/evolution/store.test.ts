@@ -354,3 +354,23 @@ async function writeLedgerMarker(directory: string): Promise<void> {
   await writeFile(resolve(directory, "HEAD"), "dev\n", "utf8");
   await readFile(resolve(directory, "HEAD"), "utf8");
 }
+
+test("the session sidebar listing skips a corrupt run record and keeps the healthy ones", async () => {
+  // G-边-01 (working half): a damaged run.json must not take down the active
+  // search listing used for Session cards; other runs still appear.
+  const dataDir = temporaryDataDir("evolution-active-corrupt");
+  const store = new EvolutionStore(dataDir);
+  try {
+    await store.initialize();
+    const good = await store.createRun({ goal: goal(), id: "run-good", sessionId: "s1" });
+    await store.patchRun(good.id, { status: "running" });
+    const bad = await store.createRun({ goal: goal(), id: "run-bad", sessionId: "s1" });
+    await store.patchRun(bad.id, { status: "running" });
+    await writeFile(resolve(store.runDirectory(bad.id), "run.json"), "{ broken", "utf8");
+
+    const active = await store.listActiveRunsForSessions(["s1"]);
+    assert.deepEqual(active.map((run) => run.id), ["run-good"]);
+  } finally {
+    await rm(dataDir, { force: true, recursive: true });
+  }
+});
