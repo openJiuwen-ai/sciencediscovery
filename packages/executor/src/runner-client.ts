@@ -220,7 +220,7 @@ export class RunnerClient {
     });
   }
 
-  async directExecutionCapability(signal?: AbortSignal, workspace?: { workspaceRoot?: string; runnerWorkspaceKey?: string; cwd: string }): Promise<import("@sciencediscovery/schema").DirectExecutionCapability> {
+  async directExecutionCapability(signal?: AbortSignal, workspace?: { workspaceRoot?: string; workspaceExternalRoot?: string; runnerWorkspaceKey?: string; cwd: string }): Promise<import("@sciencediscovery/schema").DirectExecutionCapability> {
     const query = workspace ? `?${new URLSearchParams(workspace)}` : "";
     return this.request(`/direct-execution-capability${query}`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(5_000)]) : AbortSignal.timeout(5_000) });
   }

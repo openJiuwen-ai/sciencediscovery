@@ -152,7 +152,7 @@ test("JiuwenSwarm non-compact prompt avoids unoffered deferred tools without dis
   }
 });
 
-test("JiuwenSwarm external workspace receives no direct-execution tools and the matching prompt rule", async () => {
+test("JiuwenSwarm external workspace exposes local direct tools", async () => {
   const adapter = await fakeAdapter((_request, response) => {
     response.writeHead(200);
     response.end(line({ done: { finalText: "Checked." } }));
@@ -167,12 +167,12 @@ test("JiuwenSwarm external workspace receives no direct-execution tools and the 
     })).execute("List the folder.");
     const body = adapter.requests[0]?.body;
     const names = (body.tools ?? []).map((tool: { name: string }) => tool.name);
-    assert.equal(names.includes("request_direct_execution"), false);
-    assert.equal(names.includes("run_direct_shell"), false);
+    assert.equal(names.includes("request_direct_execution"), true);
+    assert.equal(names.includes("run_direct_shell"), true);
     assert.ok(names.includes("run_shell"));
     assert.match(body.systemPrompt, /external host workspace folder/);
-    assert.match(body.systemPrompt, /not available for an external workspace Project/);
-    assert.doesNotMatch(body.systemPrompt, /Sandbox and direct tools are peers/);
+    assert.match(body.systemPrompt, /Only the local Runner/);
+    assert.match(body.systemPrompt, /Sandbox and direct tools are peers/);
   } finally {
     await adapter.close();
   }

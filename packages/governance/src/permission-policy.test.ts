@@ -133,6 +133,9 @@ test("a host command's class is the program and its declared subcommands (#2136)
 test("a host command's class carries the host it runs on (#2136)", () => {
   const scope = { account: "user:1000:1000", cwd: "", runnerId: "local", target: "machine:instance", workspaceRoot: "/workspace" };
   const granted = directCommandClass("gh issue edit 1", scope);
+  const external = directCommandClass("gh issue edit 1", { ...scope, externalScopeId: "original" });
+  assert.notEqual(external, granted);
+  assert.notEqual(external, directCommandClass("gh issue edit 1", { ...scope, externalScopeId: "replacement" }));
   assert.equal(directCommandClass("gh issue edit 2", scope), granted, "the same subcommand on the same host: one grant");
   assert.notEqual(directCommandClass("gh issue close 2", scope), granted, "a sibling subcommand is a different class");
   assert.match(granted, /^direct-class:gh issue edit@[0-9a-f]{16}$/);

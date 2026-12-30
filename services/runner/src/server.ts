@@ -711,9 +711,13 @@ export function createRunnerServer(
       if (url.pathname === "/direct-execution-capability" && request.method === "GET") {
         const key = url.searchParams.get("runnerWorkspaceKey");
         const root = url.searchParams.get("workspaceRoot");
+        const external = url.searchParams.get("workspaceExternalRoot");
+        if (external !== null && (!external || external !== root || key !== null)) {
+          throw new Error("Direct external workspace must match the local workspace root");
+        }
         if (key !== null && root !== null) throw new Error("Choose one direct workspace identity");
         const workspace = key !== null ? await remoteWorkspaceRoot(config.dataDir, key) : root;
-        const scope = workspace !== null ? await directExecutionWorkspace(config, workspace, url.searchParams.get("cwd") ?? "") : {};
+        const scope = workspace !== null ? await directExecutionWorkspace(config, workspace, url.searchParams.get("cwd") ?? "", external ?? undefined) : {};
         sendJson(response, 200, { ...await directExecutionCapability(), ...scope });
         return;
       }
@@ -1204,9 +1208,17 @@ export function createRunnerServer(
         }
         const execution = JSON.parse(body) as ShellExecutionRequest;
         requireEphemeralExecution(execution);
-        await resolveExecutionWorkspace(config, execution);
         const direct = url.pathname === "/direct-shell-executions";
         if (direct !== Boolean(execution.directAuthorization)) throw new Error("Execution mode does not match endpoint");
+        // Reject mismatched grants before resolveExecutionWorkspace marks a folder as external.
+        if (direct && execution.workspaceExternalRoot !== undefined
+          && (!execution.workspaceExternalRoot || execution.runnerWorkspaceKey !== undefined
+            || execution.workspaceRoot !== execution.workspaceExternalRoot
+            || execution.directAuthorization?.workspaceRoot !== execution.workspaceExternalRoot
+            || !execution.directAuthorization.externalScopeId)) {
+          throw new Error("Direct external workspace requires a matching local authorization");
+        }
+        await resolveExecutionWorkspace(config, execution);
         // The request's limit is the deployment's Execution timeout setting and
         // the Runner's own SCIENCE_AGENT_EXEC_TIMEOUT_MS is a second bound; both
         // apply to a managed execution, and 0 means unlimited on either side.

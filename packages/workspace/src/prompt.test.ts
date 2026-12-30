@@ -465,7 +465,7 @@ test("report language policy is protected and prefers explicit requests over the
   assert.match(subagent, /Simplified Chinese \(zh-CN\)/);
 });
 
-test("an external workspace Project prompt says direct host execution is unavailable", () => {
+test("external Projects disclose local-only execution and respect direct tool visibility", () => {
   const prompts = [
     buildWorkspaceSystemPrompt([], true, { workspaceExternalRoot: "/Users/example/project" }),
     buildWorkspaceSystemPrompt([], true, { workspaceExternalRoot: "/Users/example/project",
@@ -475,11 +475,8 @@ test("an external workspace Project prompt says direct host execution is unavail
   ];
   for (const prompt of prompts) {
     assert.match(prompt, /external host workspace folder/);
-    assert.match(prompt, /Direct host execution \(request_direct_execution \/ run_direct_shell\) is not available for an external workspace Project/);
-    assert.match(prompt, /run commands in the sandboxed workspace with run_shell instead/);
+    assert.match(prompt, /Only the local Runner/);
     assert.match(prompt, /Prefer run_shell in a sandbox/);
-    // Only the direct-only rule is dropped; mixed rules keep their sandbox,
-    // execution-management and timer guidance for external workspaces.
     assert.match(prompt, /Foreground wait_ms only limits how long you wait; it never kills the command/);
     assert.match(prompt, /Same-workspace shell calls share one write lock/);
     assert.match(prompt, /A completed execution or one-time timer can notify you in a later turn; inspect recorded outcomes and never replay a command merely because a notification arrived/);
@@ -487,7 +484,10 @@ test("an external workspace Project prompt says direct host execution is unavail
     assert.match(prompt, /call execution_cancel\(execution_id=\.\.\.\) to explicitly settle it as cancelled/);
     assert.match(prompt, /When execution readiness fails before dispatch with Session runnerRecovery=ask/);
     assert.match(prompt, /RUNNER_UNAVAILABLE with dispatched=false includes recovery and fresh diagnostics/);
-    assert.doesNotMatch(prompt, /Sandbox and direct tools are peers|use request_direct_execution with runner_id|Only a NEW run_direct_shell call/);
+  }
+  assert.match(prompts[0] ?? "", /Only a NEW run_direct_shell call/);
+  for (const restricted of prompts.slice(1)) {
+    assert.doesNotMatch(restricted, /Sandbox and direct tools are peers|use request_direct_execution with runner_id|Only a NEW run_direct_shell call/);
   }
   // A managed workspace still receives the direct-execution rule.
   assert.match(buildWorkspaceSystemPrompt([], true), /Sandbox and direct tools are peers/);

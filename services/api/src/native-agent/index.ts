@@ -1438,7 +1438,9 @@ export function buildTools(options: NativeAgentOptions, deferTool?: (name: strin
     ...(options.mcpReadiness ? { mcpReadiness: options.mcpReadiness } : {}),
     ...(options.sandboxNetwork ? { sandboxNetwork: options.sandboxNetwork } : {}),
     ...(options.directoryAccess ? { directoryAccess: options.directoryAccess } : {}),
-    ...(options.directExecution ? { directExecution: options.directExecution } : {}),
+    // External Project children operate in separate managed workspaces.
+    ...(options.directExecution && !(options.workspaceExternalRoot && options.subagent)
+      ? { directExecution: options.directExecution } : {}),
     specialists: options.specialists ?? [],
     toolPolicy: options.toolPolicy,
   });

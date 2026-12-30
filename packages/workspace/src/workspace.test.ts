@@ -79,7 +79,7 @@ test("direct recovery tools describe reachable remote scope and forward consent 
   assert.deepEqual(calls[1], [{ authorizationId: approved.authorizationId, command: approved.command, cwd: approved.cwd, target: approved.target, account: approved.account }, controller.signal, "new-call"]);
 });
 
-test("external workspace Projects omit direct host execution tools while keeping sandbox and execution management", async () => {
+test("external workspace Projects expose direct host execution tools while keeping sandbox and execution management", async () => {
   let directCalls = 0;
   const terminal = { id: "job", state: "completed", provenance: "committed" } as import("@sciencediscovery/schema").AgentShellExecution;
   const tools = createWorkspaceTools(process.cwd(), {
@@ -95,8 +95,8 @@ test("external workspace Projects omit direct host execution tools while keeping
       logs: async () => ({ chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }), cancel: async () => terminal,
     },
   });
-  assert.equal(tools.some((tool) => tool.name === "request_direct_execution"), false);
-  assert.equal(tools.some((tool) => tool.name === "run_direct_shell"), false);
+  assert.equal(tools.some((tool) => tool.name === "request_direct_execution"), true);
+  assert.equal(tools.some((tool) => tool.name === "run_direct_shell"), true);
   assert.ok(tools.some((tool) => tool.name === "run_shell"));
   assert.ok(tools.some((tool) => tool.name === "execution_status"));
   assert.ok(tools.some((tool) => tool.name === "execution_cancel"));

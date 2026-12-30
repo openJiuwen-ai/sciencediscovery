@@ -1443,25 +1443,59 @@ test("NPU broker bindings omit observeNpuJob when the broker is disabled", () =>
   assert.equal(bindings.npuBroker, undefined);
 });
 
-test("an external workspace Project refuses direct host execution before consent", async () => {
-  let privileges = 0;
-  const bindings = createWorkspaceExecutionBindings({
-    rootRunId: "run", agentId: "main", executionId: "run", sessionId: "session",
-    workspaceRoot: "/Users/example/project", workspaceExternalRoot: "/Users/example/project",
-    permissionScopeLabel: "test",
-    permission: { requirePrivilege: async () => { privileges++; throw new Error("must not ask for consent"); } } as unknown as AgentPermissionRuntime,
-    provenanceRecorder: {} as ProvenanceRecorder,
-    runnerClient: {} as RunnerClient,
-    store: { assertSessionWritable() {}, assertSessionAllowsRunner() {}, getSessionRun: async () => ({ status: "running" }) } as unknown as SessionStore,
-  });
-  await assert.rejects(bindings.directExecution!.request({ command: "ls -1", cwd: "" }),
-    /Direct host execution is not available for an external workspace Project; run the command in the sandboxed workspace instead/);
-  assert.equal(privileges, 0, "no permission card is shown for the unavailable tool");
+function approvedDirectInput(value: unknown) {
+  assert.ok(value && typeof value === "object" && "authorizationId" in value && typeof value.authorizationId === "string"
+    && "command" in value && typeof value.command === "string" && "cwd" in value && typeof value.cwd === "string"
+    && "target" in value && typeof value.target === "string" && "account" in value && typeof value.account === "string");
+  const { authorizationId, command, cwd, target, account } = value;
+  return { authorizationId, command, cwd, target, account };
+}
+
+test("external workspace direct consent binds the local Project folder and dispatches once", async t => {
+  const f = await directBindingFixture(t, "local", true);
+  const direct = f.external().directExecution!;
+  const input = { command: "pwd", cwd: "." };
+  await assert.rejects(direct.request({ ...input, runnerId: "remote" }), /only run on the local/);
+  assert.equal(f.privilegeRequests.length, 0);
+  const consent = approvedDirectInput(await direct.request(input));
+  assert.equal(f.submissions(), 0);
+  assert.equal(f.privilegeRequests[0]?.action, "direct_code");
+  assert.deepEqual(f.privilegeRequests[0]?.description, { kind: "direct-host", ...input, runnerId: "local",
+    account: "user:1000:1000", target: "machine:instance", workspaceRoot: f.root, externalScopeId: "folder" });
+  await direct.start(consent);
+  assert.equal(f.dispatches.at(-1)?.workspaceExternalRoot, f.root);
+  assert.equal(f.dispatches.at(-1)?.workspaceRoot, f.root);
+  assert.equal(f.dispatches.at(-1)?.runnerWorkspaceKey, undefined);
+  await assert.rejects(direct.start(consent), /consumed/);
+  assert.equal(f.submissions(), 1);
+});
+
+test("external direct consent fails closed on missing grants, replaced folders and revoked permissions", async t => {
+  const f = await directBindingFixture(t, "local", true);
+  const direct = f.external().directExecution!;
+  const input = { command: "pwd", cwd: "." };
+  f.capability({ externalScopeId: undefined });
+  await assert.rejects(direct.request(input), /did not confirm/);
+  assert.equal(f.privilegeRequests.length, 0);
+  f.capability({});
+  f.duringConsent(() => f.capability({ externalScopeId: "replacement" }));
+  await assert.rejects(direct.request(input), /changed during consent/);
+  const approved = approvedDirectInput(await direct.request(input));
+  f.capability({ externalScopeId: "changed again" });
+  await assert.rejects(direct.start(approved), /workspace changed/);
+  f.duringConsent(() => {});
+  const revoked = approvedDirectInput(await direct.request(input));
+  f.revoke();
+  await assert.rejects(direct.start(revoked), /revoked/);
+  f.unbindFolder();
+  await assert.rejects(direct.request(input), /External workspace changed/);
+  assert.equal(f.submissions(), 0);
 });
 
 async function directBindingFixture(t: TestContext, machine = "local", initiallyReady = false, pinnedExternal = false, defaultExternal = false, managedExternal = false) {
   const root = await mkdtemp(resolve(tmpdir(), "direct-binding-"));
   t.after(() => rm(root, { recursive: true, force: true }));
+  let currentRoot: string | undefined = root;
   let allowed = true, connected = true, active = true, unknown = false, revoked = false, selected = true, ready = initiallyReady;
   let target = "machine:instance", account = "user:1000:1000", submissions = 0, grants = 0;
   const resources: string[] = [];
@@ -1472,14 +1506,18 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
   let onConsent = () => {};
   const runnerClient = {
     executionCapability: async () => { if (!connected) throw new Error("Disconnected"); return { ready }; },
-    directExecutionCapability: async (_signal: unknown, scope: { runnerWorkspaceKey?: string; cwd: string }) => {
+    directExecutionCapability: async (_signal: unknown, scope: { runnerWorkspaceKey?: string; workspaceExternalRoot?: string; cwd: string }) => {
       onProbe();
       return { available: true, target, account,
+        ...(scope.workspaceExternalRoot === root ? { externalScopeId: "folder" } : {}),
         workspaceRoot: scope.runnerWorkspaceKey ? `/remote/${scope.runnerWorkspaceKey}` : root, cwd: scope.cwd, ...capabilityOverride };
     },
   } as unknown as RunnerClient;
   const store = {
     assertSessionWritable() {}, assertSessionAllowsRunner() { if (!selected) throw new Error("Runner removed"); },
+    getSession: () => ({ projectId: "project" }),
+    projectWorkspaceStatus: async () => ({ workspaceKind: "external", exists: true, writable: true }),
+    externalRootForSession: () => currentRoot,
     getSessionRun: async () => ({ status: active ? "running" : "completed" }),
     getPermissionGrant: () => ({ state: revoked ? "revoked" : "active" }),
     workspaceIdentity: () => ({ id: "workspace" }),
@@ -1512,8 +1550,9 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
     }
     return { id: `authorization-${++grants}-${randomUUID()}`, action: request.action, outcome: "allowed", resource: request.resource, permissionGrantId: "grant" };
   } } as unknown as AgentPermissionRuntime;
-  const make = (agentId = "main", executionId = "run") => createWorkspaceExecutionBindings({
+  const make = (agentId = "main", executionId = "run", external = false) => createWorkspaceExecutionBindings({
     rootRunId: "run", agentId, executionId, sessionId: "session", workspaceRoot: root,
+    ...(external ? { workspaceExternalRoot: root } : {}),
     scientificEnvironments: [],
     store, runnerClient: machine === "local" ? runnerClient : {} as RunnerClient,
     remoteTargets: machine === "local" ? [] : [{ runnerId: machine, hostAlias: "remote alias", runnerClient: () => runnerClient, get workspaceKey() { return workspaceKey; } }],
@@ -1530,7 +1569,8 @@ async function directBindingFixture(t: TestContext, machine = "local", initially
   const consent = async () => binding.directExecution!.request({ ...(initiallyReady ? { runnerId: machine } : { operationId }), command: "printf hello", cwd: "" }) as Promise<{
     authorizationId: string; command: string; cwd: string; target: string; account: string; dispatched: boolean;
   }>;
-  return { binding, make, consent, operationId, privilegeRequests, resources, dispatches, submissions: () => submissions,
+  return { root, external: () => make("main", "run", true), unbindFolder: () => { currentRoot = undefined; },
+    binding, make, consent, operationId, privilegeRequests, resources, dispatches, submissions: () => submissions,
     capability: (value: Record<string, unknown>) => { capabilityOverride = value; },
     duringProbe: (callback: () => void) => { onProbe = callback; },
     duringConsent: (callback: () => void) => { onConsent = callback; },
