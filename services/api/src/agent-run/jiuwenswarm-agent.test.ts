@@ -4216,3 +4216,25 @@ test("a small context window clamps the actual request output budget and keeps t
     }
   }
 });
+
+test("JiuwenSwarm run_shell advertises local GitHub state without unavailable escalation", async () => {
+  const adapter = await fakeAdapter((_request, response) => {
+    response.writeHead(200);
+    response.end(line({ done: { finalText: "Checked." } }));
+  });
+  try {
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({
+      githubShell: {
+        status: () => ({ tokenConfigured: false, apiAllowed: false }),
+        capability: async () => undefined, operation: () => undefined,
+      },
+      directExecution: undefined,
+    })).execute("List pull requests.");
+    const shell = adapter.requests[0]?.body.tools.find((tool: { name: string }) => tool.name === "run_shell");
+    assert.match(shell.description, /No Settings read token/);
+    assert.doesNotMatch(shell.description, /run_direct_shell/);
+    assert.match(JSON.stringify(shell), /github_credentials/);
+  } finally {
+    await adapter.close();
+  }
+});

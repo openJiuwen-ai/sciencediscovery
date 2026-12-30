@@ -158,6 +158,14 @@ export interface ExecutorConfig extends SandboxRuntimeConfig {
   npuDeviceProbe?: (requested: readonly number[]) => Promise<NpuInventory>;
   /** Packaged Python interpreter used when no managed environment is selected. */
   pythonPath?: string;
+  /**
+   * Use the OS account's real `HOME` (`userInfo().homedir`) for POSIX
+   * `executeHostShell` runs instead of isolating `HOME` to `workspaceRoot`.
+   * Enabled only when the operator explicitly opted into unsandboxed host
+   * execution (`SCIENCE_AGENT_HOST_HOME=1`), never on automatic probe-failure
+   * fallbacks (#3160).
+   */
+  hostHome?: boolean;
   /** Wall-clock limit for a single execution. */
   execTimeoutMs: number;
   /** Workspace total quota in bytes; 0 disables. */
@@ -1934,6 +1942,8 @@ export function buildDirectLaunch(options: {
   envProfile?: SessionEnvProfile;
   /** Read-only GitHub token exported as GH_TOKEN for this execution only. */
   githubReadToken?: string;
+  /** Override `HOME` for explicit host-mode runs; defaults to `workspaceRoot`. */
+  home?: string;
   executable: string;
   language: "python" | "r" | "shell";
   pathEnv: string;
@@ -1951,7 +1961,7 @@ export function buildDirectLaunch(options: {
     }
   }
   env.PATH = options.pathEnv;
-  env.HOME = options.workspaceRoot;
+  env.HOME = options.home ?? options.workspaceRoot;
   if (options.language === "python") env.PYTHONNOUSERSITE = "1";
   if (options.skillRoots) {
     env[SKILL_PACKAGES_ENVIRONMENT_VARIABLE] = options.skillRoots.packagesRoot;
@@ -2736,6 +2746,7 @@ export async function executeShell(
       .filter(([path, fingerprint]) => before.has(path) && before.get(path) !== fingerprint)
       .map(([path]) => path), relatedPaths);
   return {
+    ...githubCredentialSource(request, false),
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),
     cgroupMode: RESOURCE_LIMIT_MODE,
@@ -2857,6 +2868,7 @@ export async function executeDirectShell(
     environmentRevisionId: "system-shell-direct-v1", environmentVariables: env, executionId: request.executionId,
     finishedAt: new Date().toISOString(), kernelId: `ephemeral:${request.executionId}`, kernelMode: "ephemeral",
     language: "shell", networkPolicy: "host", runnerVersion: RUNNER_VERSION, sandbox: "none",
+    ...githubCredentialSource(request, true),
     directAuthorization: authorization, startedAt, workingDirectory: cwd };
 }
 
@@ -2971,6 +2983,7 @@ async function executeHostShell(
   return await runDirectShell(config, request, signal, envProfile, egress, ptc, onOutput, {
     environmentRevisionId: runtime?.revision.id ?? SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
     executable,
+    ...(config.hostHome ? { home: userInfo().homedir } : {}),
     pathEnv: [
       ...(runtime ? condaActivationPaths(runtime.prefixPath) : []),
       process.env.PATH ?? "",
@@ -2982,6 +2995,7 @@ async function executeHostShell(
 interface DirectShellSource {
   environmentRevisionId: string;
   executable: string;
+  home?: string;
   pathEnv: string;
 }
 
@@ -3028,6 +3042,7 @@ async function runDirectShell(
     egress,
     envProfile,
     githubReadToken: request.githubReadToken,
+    ...(source.home ? { home: source.home } : {}),
     executable: source.executable,
     language: "shell",
     pathEnv: source.pathEnv,
@@ -3071,6 +3086,7 @@ async function runDirectShell(
       .map(([path]) => path)
       .toSorted(), relatedPaths);
   return {
+    ...githubCredentialSource(request, Boolean(source.home)),
     ...processResult,
     ...(diagnostic ? { diagnostic } : {}),
     // The direct host shell hits the same shims; it was the third path left
@@ -3096,4 +3112,13 @@ async function runDirectShell(
     startedAt,
     workingDirectory: launch.hostCwd ?? launch.chdir,
   };
+}
+
+/** Keep recovery accurate even when execution_status has no original command. */
+export function githubCredentialSource(
+  request: Pick<ShellExecutionRequest, "code" | "githubReadToken" | "directAuthorization">, hostHome: boolean,
+): Pick<ShellExecutionResult, "githubCredentialSource"> {
+  if (!/^\s*gh\s/u.test(request.code)) return {};
+  if (request.directAuthorization) return { githubCredentialSource: "host" };
+  return { githubCredentialSource: request.githubReadToken ? "settings" : hostHome ? "host" : "isolated" };
 }

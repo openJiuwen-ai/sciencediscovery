@@ -17,6 +17,7 @@ const { test } = createTest(import.meta.url, {
   tags: ["category:ut", "os:linux", "os:macos", "os:windows", "arch:amd64", "arch:arm64"],
 });
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -27,13 +28,17 @@ import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
 import { ExecutionBlocks } from "@sciencediscovery/governance";
 import type { ProvenanceRecorder } from "@sciencediscovery/provenance";
 import type { SessionStore } from "../store.js";
+import { createWorkspaceTools } from "@sciencediscovery/workspace";
 import { createWorkspaceExecutionBindings } from "./workspace-bindings.js";
 
-const TOKEN = "github_pat_11AAAAAA0exampleReadOnlyToken0123456789";
+const TOKEN = `github_pat_${randomUUID()}`;
 
 async function githubTokenBindings(t: TestContext, options: {
   token?: () => Promise<string | undefined>;
   remote?: boolean;
+  hostHome?: boolean;
+  domains?: string[];
+  configured?: boolean;
 } = {}) {
   const root = await mkdtemp(resolve(tmpdir(), "github-read-token-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -42,18 +47,21 @@ async function githubTokenBindings(t: TestContext, options: {
   const pythonDispatches: Array<Record<string, unknown>> = [];
   const contexts: Array<Record<string, unknown>> = [];
   const runnerClient = {
-    executionCapability: async () => ({ ready: true, reason: "ready" }),
+    executionCapability: async () => ({ ready: true, reason: "ready", platform: "macos",
+      sandbox: options.hostHome ? "none" : "seatbelt", shellHome: options.hostHome ? "host" : "isolated" }),
   } as unknown as RunnerClient;
   const store = {
     dataDir: root,
     executionBlocks: queue,
     assertSessionWritable() {},
+    getSessionRun: async () => ({ status: "running" }),
     assertSessionAllowsRunner() {},
     effectiveRunnerIds: () => ["local"],
     npuDeviceSelection: () => [],
     resolveSandboxEgressProxy: () => undefined,
     workspaceIdentity: () => ({ id: "workspace" }),
     notifications: { markRead() {} },
+    getGithubAccessSettings: () => ({ tokenConfigured: options.configured ?? Boolean(options.token) }),
     ...(options.token ? { getGithubSandboxToken: options.token } : {}),
     shellExecutions: {
       start: async (_owner: unknown, _identity: unknown, _runner: unknown,
@@ -65,14 +73,20 @@ async function githubTokenBindings(t: TestContext, options: {
       },
     },
   } as unknown as SessionStore;
+  let approvals = 0;
   const bindings = createWorkspaceExecutionBindings({
-    agentId: "main", executionId: "run", sessionId: "session", workspaceRoot: root, permissionScopeLabel: "test",
+    rootRunId: "run", agentId: "main", executionId: "run", sessionId: "session", workspaceRoot: root, permissionScopeLabel: "test",
     runnerClient,
     remoteTargets: options.remote
       ? [{ runnerId: "runner-1", hostAlias: "Runner 1", workspaceKey: "session/main",
         runnerClient: () => ({ executionCapability: async () => ({ ready: true, reason: "ready" }) }) as unknown as RunnerClient }]
       : [],
-    permission: { getEpoch: () => ({ id: "epoch" }), requirePrivilege: async () => undefined } as unknown as AgentPermissionRuntime,
+    permission: { getEpoch: () => ({ id: "epoch", networkPolicy: "domain-allowlist",
+      networkAccess: { mode: "domain-allowlist", allowedDomains: options.domains ?? [] } }),
+      requirePrivilege: async (input: { action: string; resource: string }) => {
+        approvals++;
+        return { ...input, id: randomUUID(), outcome: "allowed" };
+      } } as unknown as AgentPermissionRuntime,
     provenanceRecorder: {
       executeShell: async (input: Record<string, unknown>) => {
         shellDispatches.push(input); return { exitCode: 0, stdout: "ok", stderr: "" };
@@ -83,7 +97,14 @@ async function githubTokenBindings(t: TestContext, options: {
     } as unknown as ProvenanceRecorder,
     store,
   });
-  return { bindings, shellDispatches, pythonDispatches, contexts };
+  const shell = (disallowed: string[] = [], managed = false) => {
+    const tool = createWorkspaceTools(root, { enabledConnectorIds: [], ...bindings, toolPolicy: { disallowed },
+      shellExecutions: managed ? bindings.shellExecutions : undefined, executePython: async () => { throw new Error("not called"); } })
+      .find(item => item.name === "run_shell");
+    assert.ok(tool);
+    return tool;
+  };
+  return { bindings, shellDispatches, pythonDispatches, contexts, shell, approvals: () => approvals };
 }
 
 test("the local Runner shell request carries the stored GitHub read token", async (t) => {
@@ -138,4 +159,66 @@ test("the managed shell path forwards the token to the Runner but keeps it out o
   assert.equal(f.contexts.length, 1);
   assert.equal(Object.hasOwn(f.contexts[0]!, "githubReadToken"), false, "the restart-safe context never carries the token");
   assert.ok(!JSON.stringify(f.contexts[0]).includes(TOKEN), "the persisted context never contains the token value");
+});
+
+test("gh preflight uses live credential and network status without creating failed executions", async t => {
+  const options = { token: async () => TOKEN, domains: ["api.github.com:80"], configured: false };
+  const f = await githubTokenBindings(t, options);
+  const shell = f.shell();
+  assert.match(shell.description, /No Settings read token/);
+  const read = { command: "gh pr view 42 -R org/repo" };
+  const missing = await shell.execute("missing", read);
+  assert.match(JSON.stringify(missing.details), /GITHUB_AUTH_REQUIRED.*"dispatched":false/);
+  if (process.platform !== "win32") assert.match(JSON.stringify(missing.details), /request_direct_execution.*run_direct_shell/);
+  options.configured = true;
+  const restricted = await shell.execute("blocked", read);
+  assert.match(JSON.stringify(restricted.details), /GITHUB_NETWORK_REQUIRED.*request_sandbox_network/);
+  options.domains = ["*.github.com:443"];
+  const write = await shell.execute("comment", { command: "gh pr comment 42 -b hello" });
+  assert.match(JSON.stringify(write.details), /GITHUB_WRITE_ACCESS_REQUIRED/);
+  assert.equal(f.approvals(), 0);
+  assert.equal(f.shellDispatches.length, 0);
+  const result = await shell.execute("allowed", read);
+  assert.equal(f.shellDispatches.length, 1);
+  assert.equal(f.shellDispatches[0]?.githubReadToken, TOKEN);
+  assert.ok(!JSON.stringify([shell.description, missing, restricted, write, result]).includes(TOKEN));
+});
+
+test("gh host mode leaves the host login unshadowed and supports explicit Settings reads", async t => {
+  const f = await githubTokenBindings(t, { hostHome: true, domains: ["api.github.com"], token: async () => TOKEN });
+  const tool = f.shell();
+  await tool.execute("write", { command: "gh issue create --title test" });
+  await tool.execute("host", { command: "gh pr list" });
+  await tool.execute("settings", { command: "gh pr list", github_credentials: "settings" });
+  await tool.execute("local", { command: "gh --version" });
+  assert.deepEqual(f.shellDispatches.map(row => Boolean(row.githubReadToken)), [false, false, true, false]);
+});
+
+test("gh preflight respects hidden tools and preserves existing remote and script routes", async t => {
+  const f = await githubTokenBindings(t, { remote: true });
+  const tool = f.shell(["request_direct_execution"]);
+  const missing = await tool.execute("missing", { command: "gh pr list" });
+  assert.doesNotMatch(JSON.stringify([tool.description, missing.details]), /request_direct_execution|run_direct_shell/);
+  await tool.execute("remote", { command: "gh pr list", runner_id: "runner-1" });
+  await tool.execute("script", { command: "gh pr list | cat" });
+  assert.deepEqual(f.shellDispatches.map(row => row.runnerId), ["runner-1", "local"]);
+});
+
+test("a managed gh read uses a one-use network ticket and cannot replay it", async t => {
+  const f = await githubTokenBindings(t, { token: async () => TOKEN });
+  const tool = f.shell([], true);
+  const input = { command: "gh pr list", background: true };
+  const blocked = await tool.execute("blocked", input);
+  assert.match(JSON.stringify(blocked.details), /GITHUB_NETWORK_REQUIRED/);
+  assert.equal(f.contexts.length, 0);
+  const grant = await f.bindings.sandboxNetwork?.request({ hosts: ["api.github.com"], purpose: "List PRs" });
+  assert.ok(grant?.state === "allowed" && grant.authorizationId);
+  const approved = { ...input, network_authorization_id: grant.authorizationId };
+  await tool.execute("approved", approved);
+  assert.equal(f.shellDispatches[0]?.githubReadToken, TOKEN);
+  assert.match(JSON.stringify(f.shellDispatches[0]?.permissionEpoch), /api.github.com/);
+  assert.ok(!JSON.stringify(f.contexts).includes(TOKEN));
+  const replay = await tool.execute("replay", approved);
+  assert.equal(replay.isError, true);
+  assert.equal(f.shellDispatches.length, 1);
 });

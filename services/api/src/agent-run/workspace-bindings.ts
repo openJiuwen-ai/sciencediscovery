@@ -27,7 +27,7 @@ import type {
 } from "@sciencediscovery/schema";
 import type { WorkspaceAgentOptions } from "@sciencediscovery/workspace";
 import { RunnerUnavailableError } from "@sciencediscovery/workspace";
-import { epochDirectoryMounts, epochSandboxNetworkAccess, normalizePermissionDescription, redactPermissionCommand } from "@sciencediscovery/schema";
+import { allowedDomainMatches, epochDirectoryMounts, epochSandboxNetworkAccess, normalizePermissionDescription, redactPermissionCommand } from "@sciencediscovery/schema";
 import { createHash, randomUUID } from "node:crypto";
 import { stat } from "node:fs/promises";
 import { resolve as resolvePath } from "node:path";
@@ -39,7 +39,7 @@ import { listPtcAllowedTools, ptcToolKey, type McpSourceRegistry } from "@scienc
 import type { RunnerClient } from "@sciencediscovery/executor";
 import type { SessionStore } from "../store.js";
 import { resolveEnvironmentInstallRequest } from "../environment-sources.js";
-import type { AgentPermissionRuntime } from "@sciencediscovery/governance";
+import { githubCliOperation, type AgentPermissionRuntime } from "@sciencediscovery/governance";
 import { defaultPtcSocketDir, startPtcBridge, type PtcBridgeOptions } from "../mcp/ptc-bridge.js";
 import { createSandboxNetworkConsent } from "./sandbox-network-consent.js";
 import { createDirectoryConsent } from "./directory-consent.js";
@@ -50,7 +50,7 @@ import { ScheduleError } from "../schedule/errors.js";
 
 type ExecutionBindings = Pick<
   WorkspaceAgentOptions,
-  "sandboxNetwork" | "directoryAccess" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "schedules" | "runnerReadiness"
+  "githubShell" | "sandboxNetwork" | "directoryAccess" | "directExecution" | "environmentManagement" | "executePython" | "executeScientific" | "executeShell" | "npuBroker" | "observeNpuJob" | "workspaceTransfers" | "shellExecutions" | "sandboxKindFor" | "timers" | "schedules" | "runnerReadiness"
 >;
 
 // Only dispatched executions own a listener. Admission can reject, replay an
@@ -585,7 +585,7 @@ export function createWorkspaceExecutionBindings(
       signal?: AbortSignal,
       toolCallId?: string,
       machine?: string,
-      environment?: { environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] } & import("@sciencediscovery/schema").ShellRecoveryOptions,
+      environment?: { skipGithubReadToken?: boolean; environmentId?: string; cwd?: string; networkAuthorizationId?: string; directoryAuthorizationId?: string; ptcSources?: string[] } & import("@sciencediscovery/schema").ShellRecoveryOptions,
     ) => {
       options.store.assertSessionWritable(options.sessionId);
       let target = resolveExecutionTarget(machine);
@@ -717,7 +717,7 @@ export function createWorkspaceExecutionBindings(
         ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}),
         ...(!target.runnerWorkspaceKey && options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
         ...sandboxEgressProxy(permissionEpoch),
-        ...await githubReadToken(target.runnerId),
+        ...(environment?.skipGithubReadToken ? {} : await githubReadToken(target.runnerId)),
         sessionId: options.sessionId,
         signal,
         ...(toolCallId ? { toolCallId } : {}),
@@ -1144,6 +1144,31 @@ export function createWorkspaceExecutionBindings(
           { code: prepared.code, cwd: prepared.cwd ?? "" }, shellApprovalSource));
     },
     sandboxKindFor,
+    githubShell: {
+      operation: githubCliOperation,
+      status: () => {
+        // Tool construction must still work when local settings storage is unavailable.
+        if (!options.store.getGithubAccessSettings) return undefined;
+        let tokenConfigured: boolean;
+        try {
+          tokenConfigured = options.store.getGithubAccessSettings().tokenConfigured;
+        } catch {
+          return undefined;
+        }
+        const access = epochSandboxNetworkAccess(options.permission.getEpoch());
+        return {
+          tokenConfigured,
+          apiAllowed: access.mode === "open" || (access.mode === "domain-allowlist"
+            && allowedDomainMatches(access.allowedDomains, "api.github.com", 443)),
+        };
+      },
+      capability: async signal => {
+        const timeout = AbortSignal.timeout(SANDBOX_KIND_TIMEOUT_MS);
+        return resolveExecutionTarget("local").runnerClient
+          .executionCapability(false, signal ? AbortSignal.any([signal, timeout]) : timeout)
+          .catch(() => undefined);
+      },
+    },
     shellExecutions: {
       start: async (code, environment, signal, toolCallId, runnerId) => {
         const { ptcOptions, prepared, shellApprovalSource } = await prepareShell(code, "ephemeral", signal, toolCallId, runnerId, environment);

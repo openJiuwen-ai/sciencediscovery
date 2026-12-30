@@ -4347,3 +4347,44 @@ test("analysis handoffs provide exact implementation arguments and keep full eva
   assert.match(full.next_step, /repair the existing implementation package/);
   assert.deepEqual(full.implementation_sources, [{ subagentId: "implementation", paths: ["results.csv"], snapshotFromTaskId: "evaluation-task" }]);
 });
+
+test("gh status reports terminal credential failures without suggesting replays or overriding network results", async () => {
+  let state: "completed" | "unknown" = "completed";
+  let stderr = "GraphQL: Resource not accessible by personal access token (repository)";
+  let githubCredentialSource: "host" | "settings" = "settings";
+  let denied: string[] = [];
+  const current = () => ({ id: "job", state, runnerId: "local", result: {
+    exitCode: 1, stderr, githubCredentialSource, networkDeniedHosts: denied,
+  } }) as import("@sciencediscovery/schema").AgentShellExecution;
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [], executePython: async () => { throw new Error("unexpected"); },
+    executeShell: async () => { throw new Error("unexpected"); },
+    directExecution: {
+      request: async () => { throw new Error("unexpected consent"); },
+      start: async () => { throw new Error("unexpected replay"); },
+    },
+    shellExecutions: {
+      start: async () => { throw new Error("unexpected dispatch"); },
+      wait: async () => current(), get: async () => current(), list: () => [current()],
+      logs: async () => ({ chunks: [], nextCursor: 0, retentionTruncated: false, truncated: false }), cancel: async () => current(),
+    },
+  });
+  const tool = tools.find(item => item.name === "execution_status");
+  assert.ok(tool);
+  const status = async () => JSON.stringify((await tool.execute("status", { execution_id: "job" })).details);
+  assert.match(await status(), /GITHUB_TOKEN_PERMISSION_DENIED.*Verify any write.*request_direct_execution.*run_direct_shell/);
+  stderr = "HTTP 403: API rate limit exceeded";
+  assert.doesNotMatch(await status(), /GITHUB_/);
+  stderr = "HTTP 401: Bad credentials";
+  assert.match(await status(), /GITHUB_CREDENTIAL_INVALID/);
+  githubCredentialSource = "host";
+  assert.doesNotMatch(await status(), /request_direct_execution|run_direct_shell/);
+  stderr = "You are not logged into any GitHub hosts.";
+  assert.match(await status(), /GITHUB_AUTH_REQUIRED.*gh auth status/);
+  denied = ["api.github.com"];
+  assert.doesNotMatch(await status(), /GITHUB_/);
+  denied = [];
+  state = "unknown";
+  assert.doesNotMatch(await status(), /GITHUB_/);
+  assert.match(await status(), /Do not create a replacement/);
+});

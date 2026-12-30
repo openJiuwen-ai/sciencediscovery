@@ -718,7 +718,11 @@ export function createRunnerServer(
         return;
       }
       if (url.pathname === "/execution-capability" && ["GET", "POST"].includes(request.method ?? "")) {
-        sendJson(response, 200, await readiness.get(request.method === "POST"));
+        const capability = await readiness.get(request.method === "POST");
+        sendJson(response, 200, {
+          ...capability,
+          shellHome: capability.sandbox === "none" && process.platform !== "win32" && config.hostHome ? "host" : "isolated",
+        } satisfies import("@sciencediscovery/schema").RunnerExecutionCapability);
         return;
       }
       // Before accepting an execution, not before management/read/cancel calls.
