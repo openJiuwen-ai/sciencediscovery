@@ -2218,7 +2218,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       reason: Type.String({ maxLength: 1_000, minLength: 1 }),
     });
     const reviewCheckpoint: AgentTool<typeof reviewCheckpointParameters> = {
-      description: "Run a fast read-only review of locked scientific Artifact versions. Omit artifactVersionIds to review Artifacts created by the current AgentRun. Narrative Artifacts are checked for citations and Evidence-linked numeric claims; structured JSON source/metadata Artifacts receive only JSON structure and Artifact provenance checks.",
+      description: "Run a fast read-only review of locked scientific Artifact versions. Omit artifactVersionIds to review Artifacts created by the current AgentRun. Narrative Artifacts are checked for citations and Evidence-linked numeric claims; declared report/deliverable JSON Artifacts receive only JSON structure and Artifact provenance checks, while undeclared dataset JSON is not a report candidate.",
       execute: async (toolCallId, params, signal) => {
         const result = await options.reviewCheckpoint!(params, signal, toolCallId);
         return {

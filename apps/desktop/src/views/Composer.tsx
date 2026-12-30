@@ -1558,6 +1558,17 @@ export function Composer({
   /** The last design send was refused because the runtime was not ready; the
    *  sentence stays while the preserved draft is still an evolve command. */
   const [evolveNotReady, setEvolveNotReady] = useState(false);
+  /** True from the first press of a send until the draft has been committed
+   *  cleared, or a send the shell dropped/failed has settled. Covers the whole
+   *  press, including the evolve readiness check before the shell is called. A
+   *  ref rather than render state because two clicks in the same task both read
+   *  the closure from before the first press ever committed anything (#3090). */
+  const sendInFlight = useRef(false);
+  useEffect(() => {
+    if (text === "" && command === undefined && direction === undefined) {
+      sendInFlight.current = false;
+    }
+  }, [command, direction, text]);
   /** The field text as of the latest commit. The seed effect below cannot list
    *  `text` as a dependency without reapplying itself on every keystroke, and a
    *  report published from a passive effect can lag a refresh that resolves in
@@ -1851,26 +1862,47 @@ export function Composer({
   }, [menu]);
 
   const sendDraft = async (content: string, selectedCommand?: string, direction?: EvolveDirectionInput) => {
-    // `false` means the shell took the draft somewhere else — the Idea Tree card
-    // asks for parameters before the command leaves (#1277). The draft stays,
-    // because nothing was sent.
-    const sent = direction ? onSend(content, selectedCommand, direction) : onSend(content, selectedCommand);
-    if (sent === false) return;
-    if (sent instanceof Promise) {
-      setSending(true);
-      try {
-        if (await sent === false) return;
-      } finally {
-        setSending(false);
+    // The submit path owns `sendInFlight` so a same-task second press cannot
+    // even start an evolve readiness check; an actual send only starts once.
+    try {
+      // `false` means the shell took the draft somewhere else — the Idea Tree card
+      // asks for parameters before the command leaves (#1277). The draft stays,
+      // because nothing was sent.
+      const sent = direction ? onSend(content, selectedCommand, direction) : onSend(content, selectedCommand);
+      if (sent === false) {
+        sendInFlight.current = false;
+        return;
       }
+      if (sent instanceof Promise) {
+        setSending(true);
+        try {
+          if (await sent === false) {
+            sendInFlight.current = false;
+            return;
+          }
+        } finally {
+          setSending(false);
+        }
+      }
+      setText("");
+      setCommand(undefined);
+      setDirection(undefined);
+      // A successful send releases the guard from the effect above once the
+      // cleared draft has committed; releasing here would let a same-task
+      // second click through before React hides the old draft.
+    } catch {
+      // The click path has no caller to observe the returned promise, so a
+      // failed send must not escape as an unhandled rejection. Keep the draft
+      // and release the guard so the reader can retry.
+      sendInFlight.current = false;
     }
-    setText("");
-    setCommand(undefined);
-    setDirection(undefined);
   };
 
   const submit = () => {
-    if (!canSend) return;
+    if (!canSend || sendInFlight.current) return;
+    // Claim the press synchronously: two clicks in the same task share this
+    // closure, so a state flag has not committed yet when the second arrives.
+    sendInFlight.current = true;
     // The token and the sentence are one message; the parameters the dialog
     // confirmed belong to that token, so they leave with it and with nothing
     // else.
@@ -1881,7 +1913,6 @@ export function Composer({
       void sendDraft(content, selectedCommand, carried);
       return;
     }
-    if (checkingEvolve) return;
     setCheckingEvolve(true);
     void (async () => {
       try {
@@ -1893,10 +1924,14 @@ export function Composer({
         }
         if (!ready) {
           setEvolveNotReady(true);
+          // The draft stays for a retry once the runtime recovers.
+          sendInFlight.current = false;
           return;
         }
         setEvolveNotReady(false);
         await sendDraft(content, selectedCommand, carried);
+      } catch {
+        sendInFlight.current = false;
       } finally {
         setCheckingEvolve(false);
       }

@@ -53,7 +53,7 @@ type Sent = { content: string; command?: string; direction?: EvolveDirectionInpu
 function composer(
   sent: Sent[],
   checks: { count: number },
-  ready: () => boolean,
+  ready: () => boolean | Promise<boolean>,
   seededCommand?: { command: string; direction?: EvolveDirectionInput; nonce: number; owner: string; text: string },
 ) {
   return (
@@ -238,6 +238,53 @@ test("ordinary chat remains sendable while the evolve runtime is unready", async
     assert.equal(checks.count, 0);
     assert.deepEqual(sent.at(-1), { content: "再发一条普通消息" },
       "ordinary chat still sends by Enter while evolve is unready");
+  } finally {
+    await act(async () => { mounted.unmount(); });
+  }
+});
+
+test("two send clicks in the same task share one evolve readiness check and one send", async () => {
+  const sent: Sent[] = [];
+  const checks = { count: 0 };
+  let pending: ((ready: boolean) => void) | undefined;
+  let ready: () => boolean | Promise<boolean> = () => new Promise<boolean>((resolve) => { pending = resolve; });
+  let view: ReactTestRenderer | undefined;
+  await act(async () => { view = create(composer(sent, checks, () => ready())); });
+  assert.ok(view);
+  const mounted = view;
+  try {
+    await act(async () => {
+      textarea(mounted).props.onChange?.({ target: { value: "/evolve-design 让压缩比更高" } });
+    });
+    await act(async () => {
+      const onClick = sendButton(mounted.root).props.onClick as (() => void) | undefined;
+      onClick?.();
+      onClick?.();
+    });
+    assert.equal(checks.count, 1, "two same-task clicks refreshed the runtime status once");
+    assert.deepEqual(sent, [], "no send starts before the readiness check resolves");
+    assert.equal(sendButton(mounted.root).props.disabled, true, "a pending check blocks another press");
+    assert.ok(pending, "the readiness check is pending");
+    await act(async () => { pending?.(false); await Promise.resolve(); });
+    await flush();
+
+    assert.deepEqual(sent, [], "the refused draft is not sent");
+    assert.equal(textarea(mounted).props.value, "/evolve-design 让压缩比更高", "the draft is preserved");
+    assert.equal(hint(mounted)?.children.map(String).join(""), TEXT.composer.evolveRuntimeNotReady);
+
+    ready = () => true;
+    await act(async () => {
+      const onClick = sendButton(mounted.root).props.onClick as (() => void) | undefined;
+      onClick?.();
+      onClick?.();
+    });
+    await flush();
+
+    assert.equal(checks.count, 2, "the recovery press refreshed the runtime status once");
+    assert.deepEqual(sent, [{ content: "/evolve-design 让压缩比更高" }],
+      "the recovered draft sends exactly once");
+    assert.equal(textarea(mounted).props.value, "", "the sent draft clears");
+    assert.equal(hint(mounted), undefined, "the readiness error clears after recovery");
   } finally {
     await act(async () => { mounted.unmount(); });
   }
