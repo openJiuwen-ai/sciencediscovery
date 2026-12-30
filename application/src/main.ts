@@ -19,6 +19,7 @@ import { startupFailureLogLines, startupFailureText } from "./startup-failure.ts
 import {
   darwinRoleMenu, IS_DARWIN, shellLogDirFor, shouldInstallRoleMenu, shouldQuitOnAllWindowsClosed, wantsTray,
 } from "./shell-platform.ts";
+import { resolveMacosGuiPath } from "./shell-path.ts";
 import { FIRST_CHAT_WARMUP_PATH, runFirstChatWarmup } from "./first-chat-warmup.ts";
 import { loadingCopy, provisioningLineToStage, STAGE_TEXTS, stackLineToStage, stageProgress, startupStageOrder } from "./loading-stage.ts";
 import {
@@ -1096,8 +1097,11 @@ async function ensureBackend(
     // Record the mode the stack is actually spawned with — the loading page's
     // countdown and copy depend on whether jiuwenswarm blocks the window.
     lazyJiuwenThisRun = inplaceEnv.SCIENCE_AGENT_LAZY_JIUWEN === "1";
+    const macosGuiPath = IS_DARWIN ? await resolveMacosGuiPath(process.env) : undefined;
+    if (macosGuiPath) process.env.PATH = macosGuiPath;
     const extraEnv: NodeJS.ProcessEnv = {
       ...(dataDir ? { SCIENCE_DISCOVERY_DATA_DIR: dataDir } : {}),
+      ...(macosGuiPath ? { PATH: macosGuiPath } : {}),
       ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
       ...loopbackGuard,
       ...(proxyEnv ?? {}),
@@ -1519,8 +1523,11 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
     // Record the mode the stack is actually spawned with — the loading page's
     // countdown and copy depend on whether jiuwenswarm blocks the window.
     lazyJiuwenThisRun = inplaceEnv.SCIENCE_AGENT_LAZY_JIUWEN === "1";
+    const macosGuiPath = IS_DARWIN ? await resolveMacosGuiPath(process.env) : undefined;
+    if (macosGuiPath) process.env.PATH = macosGuiPath;
     const extraEnv: NodeJS.ProcessEnv = {
       SCIENCE_DISCOVERY_DATA_DIR: dataDir,
+      ...(macosGuiPath ? { PATH: macosGuiPath } : {}),
       ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
       ...loopbackGuard,
       ...(proxyEnv ?? {}),

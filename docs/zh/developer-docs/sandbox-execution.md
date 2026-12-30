@@ -97,14 +97,20 @@ Docker 默认的 readonlyPaths / maskedPaths 会让内核拒绝在沙箱自己�
 
 旧同步端点在客户端断开时 abort。受管理 Shell Execution 不因客户端等待期限或断开而自动停止，取消须走 Execution 管理端点。
 
-macOS 的 Seatbelt 后端没有挂载这一步：它默认拒绝，只对系统目录放行读与执行。其 Shell 的 `PATH` 以
-`/usr/bin:/bin:/sbin` 结尾，由 `sandboxPathEntries`（`services/runner/src/executor.ts`）统一拼装；存在
-Command Line Tools 目录或所选环境时，对应的 `bin` 目录位于这些条目之前。包含 `/sbin` 是因为 macOS 把
-`md5` 等 BSD 校验工具放在该目录，而配置本就允许执行该子树——漏掉它只会把一个能跑的二进制变成
-`command not found`（#2072）。这只改变命令按名称解析的结果：`/sbin` 中依赖沙箱所禁止能力的工具仍会失败，
-例如 `ping` 能被找到，但会以 `ping: sendto: Operation not permitted` 失败。`sysctl` 所在的 `/usr/sbin`
-仍不在 `PATH` 中。Linux 沙箱仍为 `/usr/bin:/bin`，因此依赖 `/sbin` 工具的命令
-在两者之间不可移植；需要在两边都能跑时，用 `cksum`、`shasum` 或 `python3 -c 'import hashlib …'`。
+macOS 的 Seatbelt 后端没有挂载这一步：它默认拒绝，只对系统目录放行读与执行。其 Shell 的 `PATH` 由
+`sandboxPathEntries`（`services/runner/src/executor.ts`）与 `services/runner/src/system-path.ts`
+统一拼装：存在 Command Line Tools 目录或所选环境时，对应的 `bin` 目录位于最前；其后是系统核心目录
+（`/usr/bin:/bin:/usr/sbin:/sbin`），再追加 `/etc/paths`、`/etc/paths.d/*`（例如
+`/Library/TeX/texbin`）以及 Homebrew（`/opt/homebrew/bin`、`/opt/homebrew/sbin`、
+`/usr/local/bin`、`/usr/local/sbin`）中**实际存在且解析后真实路径位于
+`SEATBELT_EXECUTABLE_SUBPATHS`（`services/runner/src/seatbelt.ts`）之内**的目录。
+系统核心目录始终排在第三方目录之前，避免 Homebrew 悄悄覆盖系统 `python3`、`git` 或 `bash`；
+按 `SEATBELT_EXECUTABLE_SUBPATHS` 过滤则保证 `PATH` 与沙箱权限严格一致，不扩大沙箱读取范围
+（#2072、#2969）。这只改变命令按名称解析的结果：依赖沙箱所禁止能力的工具仍会失败，例如 `ping`
+能被找到，但会以 `ping: sendto: Operation not permitted` 失败；`~/.local/bin`、`~/.cargo/bin`
+等用户家目录工具仍位于沙箱读取范围之外。Linux 沙箱仍为 `/usr/bin:/bin`，因此依赖 macOS 专有工具的
+命令在两者之间不可移植；需要在两边都能跑时，用 `cksum`、`shasum` 或
+`python3 -c 'import hashlib …'`。
 
 Seatbelt 配置还允许命令使用自己的文件描述符：`/dev/fd/N` 可读可写（`/dev/stdin`、`/dev/stdout`、
 `/dev/stderr` 都指向它），`/dev/zero` 可读，因此进程替换（`cat <(…)`）、重定向到 `/dev/stdout` 以及
@@ -424,13 +430,16 @@ Runner 实例、OS 账号、工作区、命令及失去隔离的影响。拒绝�
 只返回决策，Agent 必须用新的 `run_direct_shell` 调用确认返回的范围再执行。
 系统 Shell 可以调用 Python，不会自动提升权限。
 
-直执 Shell 启动时使用 `PATH=/usr/bin:/bin`，不加载 Shell 启动配置，也不继承
-已激活的 conda 环境。使用 Homebrew 或 conda Python 时，应在提交授权的命令中
-写明已安装解释器的绝对路径，例如目标机器上存在相应解释器时使用
-`/opt/homebrew/bin/python3 -c 'print(42)'` 或
-`/usr/local/bin/python3 -c 'print(42)'`。conda 应使用目标环境中 `bin/python`
-的绝对路径。裸命令 `python3` 只搜索最小 PATH；在 macOS 上可能选中系统占位
-程序或失败，而不是使用预期的安装。更换解释器会改变命令，需要匹配的直执授权。
+直执 Shell 不加载 Shell 启动配置，也不继承已激活的 conda 环境。Linux 上启动时使用
+`PATH=/usr/bin:/bin`；macOS 上先放 `/usr/bin:/bin:/usr/sbin:/sbin`，再追加 `/etc/paths`、
+`/etc/paths.d/*` 以及 Homebrew（`/opt/homebrew/{bin,sbin}`、`/usr/local/{bin,sbin}`）中
+实际存在的目录（直执本身已获用户授权且无沙箱限制，因此不做 Seatbelt 目录过滤，#2969）。
+系统核心目录仍排在最前，因此裸命令 `python3` 依旧优先命中 `/usr/bin/python3`。使用 Homebrew
+或 conda Python 时，应在提交授权的命令中写明已安装解释器的绝对路径，例如目标机器上存在相应
+解释器时使用 `/opt/homebrew/bin/python3 -c 'print(42)'` 或
+`/usr/local/bin/python3 -c 'print(42)'`。conda 应使用目标环境中 `bin/python` 的绝对路径。
+`~/.local/bin`、`~/.cargo/bin` 等用户家目录工具不会自动加入直执 `PATH`，需要时请使用绝对路径。
+更换解释器或路径会改变命令，需要匹配的直执授权。
 
 沙箱的 Always Allow 会把主机执行当作普通动作授权，切换到该模式也会结算已在等待的
 主机请求。“允许同类操作”按命令类别保留本会话级授权：取程序加上该 CLI 声明的子命令
