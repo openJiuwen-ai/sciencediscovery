@@ -4719,7 +4719,7 @@ export class SessionStore {
     const id = randomUUID();
     let hasUrl = false;
     if (input.kind === "custom_url") {
-      if (typeof input.url !== "string") throw new Error("A custom_url proxy server requires a proxy URL");
+      if (typeof input.url !== "string") throw new Error("A custom_url proxy server must include a proxy URL");
       const url = normalizeProxyUrl(input.url);
       this.database.prepare(
         "INSERT INTO proxy_server_secrets (server_id, encrypted_url) VALUES (?, ?) ON CONFLICT(server_id) DO UPDATE SET encrypted_url = excluded.encrypted_url",
@@ -4754,7 +4754,7 @@ export class SessionStore {
       throw new Error("Proxy server kind must be custom_url, environment, or system");
     }
     if (nextKind === "custom_url" && server.kind !== "custom_url" && input.url === undefined) {
-      throw new Error("Changing to custom_url requires a proxy URL");
+      throw new Error("Changing to custom_url must provide a proxy URL");
     }
     const nextUrl = input.url === undefined ? undefined : normalizeProxyUrl(input.url);
     if (input.url !== undefined) {
@@ -6592,7 +6592,7 @@ export class SessionStore {
     const now = new Date().toISOString();
     if (governance.specialistId) {
       const specialist = this.getSpecialist(governance.specialistId);
-      if (!specialist) throw new Error("Specialist not found");
+      if (!specialist) throw new SessionStoreHttpError("Specialist not found", 404, "SPECIALIST_NOT_FOUND");
       if (options.requireEnabledSpecialist && specialist.enabled === false) {
         throw new SessionStoreHttpError("Specialist is disabled", 409, "SPECIALIST_DISABLED");
       }
@@ -8779,7 +8779,7 @@ export class SessionStore {
         throw new SessionStoreHttpError("Invalid Runner recovery policy", 400);
       }
       if (reviewMode !== undefined && reviewMode !== "auto" && reviewMode !== "manual") throw new Error("Invalid review mode");
-      if (specialistId && !this.getSpecialist(specialistId)) throw new Error("Specialist not found");
+      if (specialistId && !this.getSpecialist(specialistId)) throw new SessionStoreHttpError("Specialist not found", 404, "SPECIALIST_NOT_FOUND");
       const runnerSelection = this.sessionRunnerSelectionPatch(session.projectId, { runnerIds, remoteRunnerHostIds });
       session.settingsOverrides = nextSettings;
       if (hasOwn(changes, "title")) this.refinedSessionTitles.delete(session);

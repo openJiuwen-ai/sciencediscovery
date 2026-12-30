@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { randomUUID } from "node:crypto";
-import { filterTools, stripVisionImageMarkers, visionImageDataUrl, visionImageMarkers, type ToolFilterPolicy } from "@sciencediscovery/workspace";
+import { filterTools, filterToolsKeepingTaskCatalog, stripVisionImageMarkers, visionImageDataUrl, visionImageMarkers, type ToolFilterPolicy } from "@sciencediscovery/workspace";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { recordingStage, waitForRecording } from "./recording-wait.js";
@@ -618,6 +618,9 @@ export const MODEL_RESPONSE_ID_HEADER = "x-sciencediscovery-response-id";
 export interface ModelGatewayLifecycle {
   /** Execution ceiling, applied to native SDK tools as well as host tools. */
   toolPolicy?: ToolFilterPolicy;
+  /** Compact task executors keep the deferred list_specialists catalog permitted
+   *  alongside task even when an allowlist names task but not the catalog tool. */
+  keepTaskCatalogWithTask?: boolean;
   progress(): void;
   onTextDelta?(delta: string): void;
   onThinkingDelta?(delta: string): void;
@@ -860,16 +863,23 @@ export function prepareModelGateway(
       ? await attachRegisteredVisionImages(requestHistory)
       : { history: requestHistory, injectedMessages: [] as HistoryMessage[] };
     const visionHistory = vision.history;
-    const permitted = (name: string) => !lifecycle?.toolPolicy?.disallowed?.includes(name)
-      && (lifecycle?.toolPolicy?.allowed == null || lifecycle.toolPolicy.allowed.includes(name));
-    translated.tools = filterTools(translated.tools, lifecycle?.toolPolicy);
+    const filterGatewayTools = (tools: WireToolSpec[]) => lifecycle?.keepTaskCatalogWithTask === true
+      ? filterToolsKeepingTaskCatalog(tools, { toolPolicy: lifecycle?.toolPolicy, compactFixedPrompt: true })
+      : filterTools(tools, lifecycle?.toolPolicy);
+    const permitted = (name: string) => lifecycle?.keepTaskCatalogWithTask === true && name === "list_specialists"
+      ? filterToolsKeepingTaskCatalog([{ name: "task" }, { name }], {
+        toolPolicy: lifecycle?.toolPolicy, compactFixedPrompt: true,
+      }).some(tool => tool.name === name)
+      : !lifecycle?.toolPolicy?.disallowed?.includes(name)
+        && (lifecycle?.toolPolicy?.allowed == null || lifecycle.toolPolicy.allowed.includes(name));
+    translated.tools = filterGatewayTools(translated.tools);
     const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt, requestHistory);
     const systemPrompt = exposed?.systemPrompt ?? translated.systemPrompt;
     const systemVolatileSuffix = exposed?.systemVolatileSuffix;
     const effectiveSystemPrompt = systemVolatileSuffix
       ? (systemPrompt ? `${systemPrompt}\n\n${systemVolatileSuffix}` : systemVolatileSuffix)
       : systemPrompt;
-    const tools = filterTools(exposed?.tools ?? translated.tools, lifecycle?.toolPolicy);
+    const tools = filterGatewayTools(exposed?.tools ?? translated.tools);
     const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...visionHistory] : visionHistory;
     // Task-history eviction must protect the real task anchor separately from
     // messages this gateway appended itself as trailing user instructions.

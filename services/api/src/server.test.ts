@@ -135,6 +135,7 @@ import {
 } from "./server.js";
 import { waitUntil } from "../../../test/helpers/wait-until.js";
 import { offlineMcpTransport } from "./mcp/offline-transport.fixture.js";
+import { discoverOwnedModelTool } from "./http.fixture.js";
 import { createJiuwenSwarmAgentFactory } from "./agent-run/jiuwenswarm-agent.js";
 import { SkillCatalog } from "@sciencediscovery/specialist";
 import { DEFAULT_AGENT_IDLE_TIMEOUT_MS, type NativeAgentOptions } from "./native-agent/index.js";
@@ -2097,6 +2098,70 @@ test("authenticated proxy REST returns complete settings URLs and manages MCP po
   assert.match((await referencedDelete.json() as { error: string }).error, /referenced/);
 });
 
+test("proxy server create and custom_url conversion reject a missing URL as client input without partial writes", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `proxy-missing-url-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+  const settings = () => jsonRequest<ProxySettingsDetails>(`${origin}/api/proxy/settings`, { headers: authorization });
+
+  const beforeCreate = await settings();
+  const missingUrl = await jsonRequest<{ error: string }>(`${origin}/api/proxy/servers`, {
+    body: JSON.stringify({ kind: "custom_url", name: "Missing URL" }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(missingUrl.response.status, 400);
+  assert.match(missingUrl.body.error, /custom_url.*proxy URL|proxy URL.*custom_url/i);
+  assert.deepEqual((await settings()).body.servers, beforeCreate.body.servers);
+
+  for (const kind of ["environment", "system"] as const) {
+    const created = await jsonRequest<ProxySettingsDetails["servers"][number]>(`${origin}/api/proxy/servers`, {
+      body: JSON.stringify({ kind, name: `Original ${kind}` }),
+      headers: authorization,
+      method: "POST",
+    });
+    assert.equal(created.response.status, 201);
+    const beforeRefusal = await settings();
+    const refused = await jsonRequest<{ error: string }>(`${origin}/api/proxy/servers/${created.body.id}`, {
+      body: JSON.stringify({ kind: "custom_url", name: "Uncommitted rename" }),
+      headers: authorization,
+      method: "PUT",
+    });
+    assert.equal(refused.response.status, 400);
+    assert.match(refused.body.error, /custom_url.*proxy URL|proxy URL.*custom_url/i);
+    assert.deepEqual((await settings()).body.servers, beforeRefusal.body.servers);
+
+    const converted = await jsonRequest<ProxySettingsDetails["servers"][number]>(
+      `${origin}/api/proxy/servers/${created.body.id}`,
+      {
+        body: JSON.stringify({ kind: "custom_url", url: "http://127.0.0.1:3128" }),
+        headers: authorization,
+        method: "PUT",
+      },
+    );
+    assert.equal(converted.response.status, 200);
+    assert.equal(converted.body.kind, "custom_url");
+    assert.equal(converted.body.hasUrl, true);
+    assert.equal(converted.body.url, "http://127.0.0.1:3128/");
+  }
+
+  const environment = await jsonRequest<ProxySettingsDetails["servers"][number]>(`${origin}/api/proxy/servers`, {
+    body: JSON.stringify({ kind: "environment", name: "Keep kind" }),
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(environment.response.status, 201);
+  const renamed = await jsonRequest<ProxySettingsDetails["servers"][number]>(
+    `${origin}/api/proxy/servers/${environment.body.id}`,
+    { body: JSON.stringify({ name: "Kept environment" }), headers: authorization, method: "PUT" },
+  );
+  assert.equal(renamed.response.status, 200);
+  assert.equal(renamed.body.kind, "environment");
+  assert.equal(renamed.body.name, "Kept environment");
+  assert.equal(renamed.body.hasUrl, false);
+});
+
 test("the environment route refuses a change while a run is active", async (context) => {
   const root = resolve(process.cwd(), ".tmp", `session-environment-active-${Date.now()}-${process.pid}`);
   await mkdir(resolve(root, "session-runs"), { recursive: true });
@@ -2176,8 +2241,12 @@ test("a Session's thinking controls are those of the model its next run resolves
 async function startToolModel(context: TestContext): Promise<{
   authorizations: string[];
   baseUrl: string;
+  requests: Array<{ emitted?: string; offered: string[] }>;
 }> {
   const authorizations: string[] = [];
+  const requests: Array<{ emitted?: string; offered: string[] }> = [];
+  const declarePlanned = { name: "declare_artifact" };
+  const discoveryAttempts = new WeakSet<object>();
   const analysisCode = [
     "from pathlib import Path",
     "raw = Path('input.csv').read_text(encoding='utf-8')",
@@ -2193,10 +2262,21 @@ async function startToolModel(context: TestContext): Promise<{
     authorizations.push(request.headers.authorization ?? "");
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(Buffer.from(chunk));
-    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { messages?: Array<{ role?: string }> };
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      messages?: Array<{ role?: string; tool_call_id?: string }>;
+      tools?: Array<{ function?: { name?: string } }>;
+    };
     const toolResultCount = body.messages?.filter((message) => message.role === "tool").length ?? 0;
-    const completionId = toolResultCount >= 2 ? "chatcmpl-result" : `chatcmpl-tool-${toolResultCount}`;
-    const responseChunks = toolResultCount >= 2
+    const offered = (body.tools ?? []).flatMap(tool => tool.function?.name ? [tool.function.name] : []);
+    const hasRunShellResult = body.messages?.some((message) => message.role === "tool" && message.tool_call_id === "call-run-python") === true;
+    const hasDeclareResult = body.messages?.some((message) => message.role === "tool" && message.tool_call_id === "call-declare-outputs") === true;
+    const discovery = hasRunShellResult && !hasDeclareResult
+      ? discoverOwnedModelTool(body as unknown as Record<string, unknown>, declarePlanned, discoveryAttempts)
+      : undefined;
+    const emitted = hasDeclareResult ? undefined : discovery ? discovery.name : hasRunShellResult ? "declare_artifact" : "run_shell";
+    requests.push({ ...(emitted ? { emitted } : {}), offered });
+    const completionId = hasDeclareResult ? "chatcmpl-result" : `chatcmpl-tool-${toolResultCount}`;
+    const responseChunks = hasDeclareResult
       ? [{
           choices: [{ delta: { reasoning_content: "The calculation completed, so I can report the generated artifacts." }, finish_reason: null, index: 0 }],
           created: 1,
@@ -2210,7 +2290,30 @@ async function startToolModel(context: TestContext): Promise<{
           model: "test-tool-model",
           object: "chat.completion.chunk",
         }]
-      : toolResultCount === 1 ? [{
+      : discovery ? [{
+          choices: [{
+            delta: {
+              reasoning_content: "I need to discover declare_artifact before calling it.",
+              role: "assistant",
+              tool_calls: [{
+                function: {
+                  arguments: JSON.stringify(discovery.arguments),
+                  name: discovery.name,
+                },
+                id: "call-discover-declare-artifact",
+                index: 0,
+                type: "function",
+              }],
+            },
+            finish_reason: null,
+            index: 0,
+          }],
+          created: 1,
+          id: completionId,
+          model: "test-tool-model",
+          object: "chat.completion.chunk",
+        }]
+      : hasRunShellResult ? [{
           choices: [{
             delta: {
               reasoning_content: "I should declare both useful outputs in the Project catalog.",
@@ -2254,7 +2357,7 @@ async function startToolModel(context: TestContext): Promise<{
           object: "chat.completion.chunk",
         }];
     const finish = {
-      choices: [{ delta: {}, finish_reason: toolResultCount >= 2 ? "stop" : "tool_calls", index: 0 }],
+      choices: [{ delta: {}, finish_reason: hasDeclareResult ? "stop" : "tool_calls", index: 0 }],
       created: 1,
       id: completionId,
       model: "test-tool-model",
@@ -2273,6 +2376,7 @@ async function startToolModel(context: TestContext): Promise<{
   return {
     authorizations,
     baseUrl: `http://127.0.0.1:${(modelServer.address() as AddressInfo).port}/v1`,
+    requests,
   };
 }
 
@@ -5678,6 +5782,29 @@ test("environment mutations preserve Runner not-found errors, isolate Runner aut
     before.body.map((environment) => [environment.id, environment.currentRevisionId]));
 });
 
+test("environment install routes reject cross-manager arguments with HTTP 400", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `environment-cross-manager-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const installBodies: Array<Record<string, unknown>> = [];
+  const { origin } = await startScientificTestApi(context, tempRoot, (body) => installBodies.push(body));
+  const headers = { ...authorization, "content-type": "application/json" };
+  for (const prefix of ["", "/runners/local"]) {
+    for (const [requestBody, expected] of [
+      [{ manager: "conda", packages: ["numpy"], indexUrl: "https://pypi.org/simple" }, /indexUrl can only be used with manager=pip/u],
+      [{ manager: "pip", packages: ["numpy"], channels: ["conda-forge"] }, /channels can only be used with manager=conda/u],
+    ] as const) {
+      const response = await fetch(`${origin}/api${prefix}/environments/starter-python/install`, {
+        body: JSON.stringify(requestBody), headers, method: "POST",
+      });
+      const text = await response.text();
+      assert.equal(response.status, 400, `${prefix || "built-in"} ${JSON.stringify(requestBody)}: ${text}`);
+      assert.match(text, expected);
+    }
+  }
+  assert.deepEqual(installBodies, [], "invalid cross-manager requests must not reach the Runner");
+});
+
 test("the built-in Runner answers setup queries before its scientific environments exist", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `runner-setup-unconfigured-${Date.now()}-${process.pid}`);
   await mkdir(tempRoot, { recursive: true });
@@ -6275,6 +6402,68 @@ test("a refused upload answers with the count and the package shape, not just th
   assert.equal(shape.status, 400);
   assert.equal(shape.code, "SKILL_PACKAGE_REFUSED");
   assert.deepEqual(shape.details?.refusal, { reason: "missing-root" });
+});
+
+test("POST /api/skills/import answers 400 for empty files and malformed multipart uploads", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `skill-import-malformed-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => removeTestRoot(tempRoot));
+  const { origin } = await startTestApi(context, tempRoot);
+
+  const cases: Array<{ contentType?: string; expected: string; payload: string }> = [
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import file is empty",
+      payload: "--skill-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"empty.zip\"\r\nContent-Type: application/zip\r\n\r\n\r\n--skill-boundary--\r\n",
+    },
+    {
+      contentType: "multipart/form-data",
+      expected: "Skill import must be multipart/form-data with a valid boundary",
+      payload: "garbled upload without a boundary",
+    },
+    {
+      contentType: "text/plain",
+      expected: "Skill import must be multipart/form-data with a valid boundary",
+      payload: "not multipart at all",
+    },
+    {
+      contentType: `multipart/form-data; boundary=${"b".repeat(201)}`,
+      expected: "Skill import must be multipart/form-data with a valid boundary",
+      payload: "--abc\r\n",
+    },
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import multipart body is malformed",
+      payload: "--skill-boundaryX",
+    },
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import multipart headers are malformed",
+      payload: "--skill-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skill.zip\"",
+    },
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import multipart body has no closing boundary",
+      payload: "--skill-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skill.zip\"\r\n\r\nzip-bytes",
+    },
+    {
+      contentType: "multipart/form-data; boundary=skill-boundary",
+      expected: "Skill import must contain one file field",
+      payload: "--skill-boundary\r\nContent-Disposition: form-data; name=\"description\"\r\n\r\nmetadata\r\n--skill-boundary--\r\n",
+    },
+  ];
+
+  for (const { contentType, expected, payload } of cases) {
+    const headers: Record<string, string> = { ...authorization };
+    if (contentType !== undefined) headers["content-type"] = contentType;
+    const response = await fetch(`${origin}/api/skills/import`, { body: payload, headers, method: "POST" });
+    const text = await response.text();
+    const body = JSON.parse(text) as { error?: string };
+    assert.equal(response.status, 400, `${contentType ?? "no content-type"}: ${text}`);
+    assert.equal(body.error, expected);
+    assert.deepEqual(Object.keys(body), ["error"]);
+    assert.doesNotMatch(text, /\n\s+at\s/);
+  }
 });
 
 test("ART-001 a missing artifact version answers 404 on provenance and diff like content", async (context) => {
@@ -6926,11 +7115,23 @@ test("API runs a configured OpenAI-compatible model through the gateway and Pyth
       }
     }
   });
-  // At least the run's own 3 calls (initial, after the tool result, and after Python's second tool
-  // call); the session's first-run title refinement (see "Session title refinement persists when the
-  // naming model finishes after the run stream closes") shares this same model and can add a 4th,
-  // asynchronously, any time after the run starts — including after this assertion runs under a slow
-  // executor whose real per-turn round trips give that background call more time to land first.
+  const declareRequests = toolModel.requests.filter((request) => request.emitted === "declare_artifact");
+  assert.ok(declareRequests.length > 0, "the scripted model must call declare_artifact");
+  assert.ok(declareRequests.every((request) => request.offered.includes("declare_artifact")),
+    "the scripted model never calls declare_artifact before it is offered");
+  if (onJiuwenSwarm) {
+    const emitted = toolModel.requests.flatMap((request) => request.emitted ? [request.emitted] : []);
+    const discoveryIndex = emitted.indexOf("tool_search");
+    const declareIndex = emitted.indexOf("declare_artifact");
+    assert.ok(discoveryIndex >= 0 && discoveryIndex < declareIndex,
+      `expected tool_search discovery before declare_artifact on JiuwenSwarm: ${JSON.stringify(emitted)}`);
+  }
+  // At least the run's own 3 calls (initial, after the run_shell result, and after the
+  // declare_artifact result), plus one discovery call when declare_artifact is deferred; the session's
+  // first-run title refinement (see "Session title refinement persists when the naming model finishes
+  // after the run stream closes") shares this same model and can add another asynchronously, any time
+  // after the run starts — including after this assertion runs under a slow executor whose real
+  // per-turn round trips give that background call more time to land first.
   assert.ok(toolModel.authorizations.length >= 3, `expected at least 3 calls, got ${toolModel.authorizations.length}`);
   assert.ok(toolModel.authorizations.every((header) => header === "Bearer ephemeral-test-token"));
 

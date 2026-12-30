@@ -480,7 +480,10 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       ...(this.options.runContract ? { runContract: this.options.runContract } : {}),
       skills: runtimeOptions.skills ?? [],
     });
-    const plugins = await startPluginScope(runtimeOptions, durable, this.controller.signal);
+    const eagerToolNames = new Set(this.options.eagerToolNames ?? []);
+    if ((this.config.planning ?? "todo") === "update_plan") eagerToolNames.add("update_plan");
+    const deferTool = toolDeferral(eagerToolNames);
+    const plugins = await startPluginScope(runtimeOptions, durable, this.controller.signal, undefined, deferTool);
     const trajectory = new ExternalAgentTrajectory(this.options);
     this.trajectory = trajectory;
     // The same registry the native loop dispatches through: output guard, detail sanitisation,
@@ -511,7 +514,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       },
     } : runtimeOptions;
     const registry = createToolRegistry(registryOptions, plugins, durable, {
-      deferTool: toolDeferral(this.options.eagerToolNames),
+      deferTool,
       onProgress: (call, chunk) => this.emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
       ...(trajectory.enabled ? { recordResult: (input) => trajectory.observe(input as never) } : {}),
     });

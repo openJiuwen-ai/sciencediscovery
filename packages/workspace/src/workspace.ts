@@ -129,6 +129,20 @@ export function filterTools<T extends { name: string }>(tools: readonly T[], pol
   return allowed.filter((tool) => !disallowed.has(tool.name));
 }
 
+/** Task and its compact on-demand specialist catalog travel together through policy filtering. */
+export function filterToolsKeepingTaskCatalog<T extends { name: string }>(
+  tools: readonly T[], options: { toolPolicy?: ToolFilterPolicy; compactFixedPrompt?: boolean },
+): T[] {
+  const filtered = filterTools(tools, options.toolPolicy);
+  if (options.compactFixedPrompt !== true) return filtered;
+  const hasTask = filtered.some(tool => tool.name === "task");
+  const hasCatalog = filtered.some(tool => tool.name === "list_specialists");
+  if (!hasTask) return hasCatalog ? filtered.filter(tool => tool.name !== "list_specialists") : filtered;
+  if (options.toolPolicy?.disallowed?.includes("list_specialists") || hasCatalog) return filtered;
+  const catalog = tools.find(tool => tool.name === "list_specialists");
+  return catalog ? [...filtered, catalog] : filtered;
+}
+
 const MAX_DECLARE_ARTIFACT_PATHS = 50;
 const MAX_DECLARE_CLAIMS_BATCH = 50;
 const SUBAGENT_RESULT_TEXT_LIMIT = 20_000;
@@ -557,6 +571,13 @@ function scheduleTimingFromParams(params: {
 export interface WorkspaceToolOptions {
   /** Model-facing name when the executor has a native attachment reader. */
   projectArtifactReadTool?: "read_project_artifact";
+  /** Derived by the executor when its mounted MCP tools include a PTC-eligible source. */
+  ptcSourcesEnabled?: boolean;
+  /** Hyperbot's compact fixed-prompt profile: defer tool names to discovery guidance. */
+  compactFixedPrompt?: boolean;
+  /** Whether this executor hides the named tool behind discovery for the run.
+   *  Absent means every built tool is offered eagerly (the native executor). */
+  deferTool?: (name: string) => boolean;
   /** Persist a child's oversized final text so the parent can read it back.
    *  `read_tool_output(ref, offset, limit)` already exists on the tool-output
    *  store; this is the only seam the workspace layer needs to publish a ref
@@ -1312,6 +1333,13 @@ function renderGeneratedSkillMarkdown(input: {
 
 export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceToolOptions): AgentTool[] {
   const emptyParameters = Type.Object({});
+  const policyAllows = (name: string) => filterTools([{ name }], options.toolPolicy).length > 0;
+  const toolDeferred = (name: string) => options.deferTool?.(name) === true;
+  const joinToolNames = (names: readonly string[]) => names.length <= 1
+    ? names[0] ?? ""
+    : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
+  const editFileVisible = policyAllows("edit_file");
+  const runShellVisible = options.executeShell !== undefined && policyAllows("run_shell");
   const readFileParameters = Type.Object({
     limit: Type.Optional(Type.Integer({
       description: "Maximum number of lines to return; the page is additionally capped at 40 KB.",
@@ -1348,7 +1376,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         : "No Runner is allowed for this Session; do not invoke Runner tools.";
   const runnerIdParameter = Type.String({
     minLength: 1,
-    description: `Execution environment ID. ${runnerSelectionHint} Available Runners: ${JSON.stringify(runnerCatalog)}. Runners have independent workspaces; sync selected inputs explicitly.`,
+    description: options.compactFixedPrompt
+      ? `Execution Runner ID. ${runnerSelectionHint} Available: ${runnerCatalog.map((runner) => runner.runnerId).join(", ")}. Each Runner has its own workspace; sync inputs explicitly.`
+      : `Execution environment ID. ${runnerSelectionHint} Available Runners: ${JSON.stringify(runnerCatalog)}. Runners have independent workspaces; sync selected inputs explicitly.`,
   });
   const machineParameter = {
     runner_id: options.localRunnerAllowed === false ? runnerIdParameter : Type.Optional(runnerIdParameter),
@@ -1387,7 +1417,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
   };
 
   const readWorkspaceFile: AgentTool<typeof readFileParameters> = {
-    description: "Read a page of a text file from the current workspace. Reads start at the first line and return at most 2000 lines or 40 KB; pass offset (1-based line) and limit to page through a larger file. PDF and Office documents (DOCX, XLSX, PPTX) are read with Hyperbot's native attachment reader (the same parser as Hyperbot read_artifact) and returned as extracted text; a PDF may also attach its first-page preview for vision. PNG, JPEG, GIF, and WebP images are attached to the next model request so a vision model can inspect them. Other binary files are not read as text: the result reports the media type and size.",
+    description: options.compactFixedPrompt
+      ? "Read a page of a workspace text file (up to 2000 lines or 40 KB; use offset/limit). PDF and Office documents return extracted text with an optional first-page preview; images attach for vision; other binaries report media type and size."
+      : "Read a page of a text file from the current workspace. Reads start at the first line and return at most 2000 lines or 40 KB; pass offset (1-based line) and limit to page through a larger file. PDF and Office documents (DOCX, XLSX, PPTX) are read with Hyperbot's native attachment reader (the same parser as Hyperbot read_artifact) and returned as extracted text; a PDF may also attach its first-page preview for vision. PNG, JPEG, GIF, and WebP images are attached to the next model request so a vision model can inspect them. Other binary files are not read as text: the result reports the media type and size.",
     execute: async (_toolCallId, params, signal) => {
       const requested = normalizeMountedReadPath(params.path);
       if (requested.root === "skills" && options.restrictSkillPackageReads) {
@@ -1538,7 +1570,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       version: Type.Optional(Type.Integer({ minimum: 1 })),
     });
     const readArtifact: AgentTool<typeof parameters> = {
-      description: "Read a Project artifact by artifact_id or name, optionally selecting a version. At least one identifier is required. Text versions return one UTF-8 page (at most 2000 lines or 40 KB) plus a page range; use offset and limit to read the rest. Binary versions return only binary=true with the media type and size — their content is never inlined, so process them with run_shell instead.",
+      description: `Read a Project artifact by artifact_id or name, optionally selecting a version. At least one identifier is required. Text versions return one UTF-8 page (at most 2000 lines or 40 KB) plus a page range; use offset and limit to read the rest. Binary versions return only binary=true with the media type and size — their content is never inlined, so process them with ${runShellVisible ? "run_shell" : "another workspace tool"} instead.`,
       execute: async (_toolCallId, params) => {
         if (!params.artifact_id && !params.name) throw new Error("artifact_id or name is required");
         const result = await options.readArtifact!({
@@ -1591,7 +1623,9 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       })),
     });
     const declareArtifact: AgentTool<typeof parameters> = {
-      description: "Publish files produced in this writable workspace as Project artifacts; never redeclare uploads or other agents' input artifacts. For edits use artifact_id + base_version_id + path; stale bases return ARTIFACT_VERSION_CONFLICT without altering the file. A path-only cross-session name collision returns ARTIFACT_SESSION_CONFLICT because the two documents come from different Sessions and may not be the same work or share the same sources: publish a separate Artifact with new_artifact=true first; continue the other Session's chain with artifact_id + base_version_id only when you are deliberately revising that Artifact. ARTIFACT_NAME_COLLISION rejects names differing only by letter case or Unicode spelling, including with new_artifact=true; use the returned existing spelling (or rename the file) first, and continue with artifact_id + base_version_id only when deliberately revising that Artifact. Report continuedFrom provenance. Unchanged bytes reuse the latest version unless force_new_version=true for an intentional annotation-only republish. path publishes one file; paths publishes 1-50 and takes priority. Default names preserve workspace-relative directories; batch items ignore top-level name/description. Batch errors are per item; successful declarations persist. Publish every useful output. For citation-bearing text, call declare_claim first and declare_artifact(output) LAST so aliases attach to that version. When platform citations are enabled, missing or unresolved aliases return ARTIFACT_CITATION_REQUIRED or ARTIFACT_CITATION_UNRESOLVED before publication; fix the citation chain and retry. A failed publication preserves the file and pending references. Publication still succeeds, but report references that match neither a successfully read source nor registered evidence are returned as unverified_citations; fix them in a revision or state explicitly that they were not read.",
+      description: options.compactFixedPrompt
+        ? "Publish files produced in this writable workspace as Project artifacts; never redeclare uploads or other agents' inputs. New output: omit artifact_id and base_version_id and pass path or paths (1-50; batch errors are per item; default names preserve relative directories). Revision: pass artifact_id + base_version_id + path. Stale base returns ARTIFACT_VERSION_CONFLICT without altering the file. A path-only cross-session collision returns ARTIFACT_SESSION_CONFLICT (the two documents may not share the same work or sources): publish a separate Artifact with new_artifact=true, or continue the existing chain with artifact_id + base_version_id only when deliberately revising that Artifact. ARTIFACT_NAME_COLLISION rejects names differing only by case or Unicode spelling, including with new_artifact=true; use the returned spelling or revise the existing chain. Unchanged bytes reuse the latest version unless force_new_version=true for an annotation-only republish. For citation-bearing text, call declare_claim first and declare_artifact(output) LAST; missing aliases return ARTIFACT_CITATION_REQUIRED or ARTIFACT_CITATION_UNRESOLVED and a failed publication preserves the file. Report references matching neither a read source nor registered evidence return unverified_citations; fix them or state they were not read."
+        : "Publish files produced in this writable workspace as Project artifacts; never redeclare uploads or other agents' input artifacts. For edits use artifact_id + base_version_id + path; stale bases return ARTIFACT_VERSION_CONFLICT without altering the file. A path-only cross-session name collision returns ARTIFACT_SESSION_CONFLICT because the two documents come from different Sessions and may not be the same work or share the same sources: publish a separate Artifact with new_artifact=true first; continue the other Session's chain with artifact_id + base_version_id only when you are deliberately revising that Artifact. ARTIFACT_NAME_COLLISION rejects names differing only by letter case or Unicode spelling, including with new_artifact=true; use the returned existing spelling (or rename the file) first, and continue with artifact_id + base_version_id only when deliberately revising that Artifact. Report continuedFrom provenance. Unchanged bytes reuse the latest version unless force_new_version=true for an intentional annotation-only republish. path publishes one file; paths publishes 1-50 and takes priority. Default names preserve workspace-relative directories; batch items ignore top-level name/description. Batch errors are per item; successful declarations persist. Publish every useful output. For citation-bearing text, call declare_claim first and declare_artifact(output) LAST so aliases attach to that version. When platform citations are enabled, missing or unresolved aliases return ARTIFACT_CITATION_REQUIRED or ARTIFACT_CITATION_UNRESOLVED before publication; fix the citation chain and retry. A failed publication preserves the file and pending references. Publication still succeeds, but report references that match neither a successfully read source nor registered evidence are returned as unverified_citations; fix them in a revision or state explicitly that they were not read.",
       execute: async (_toolCallId, params) => {
         const pathGuidance = 'Use path for one file, paths for an array of file paths, or artifacts: [{path: "relative/file"}] with a nonempty artifacts[].path.';
         let paths = params.paths;
@@ -1706,11 +1740,18 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     path: Type.String({ minLength: 1, description: "Workspace-relative path of the existing text file to edit." }),
     additional_edits: Type.Optional(Type.Array(textReplacementParameters, {
       maxItems: 49,
-      description: "Further replacements in the same file, applied in order after old_text/new_text. All edits must succeed before the file is written. Batch known corrections here to avoid separate tool calls.",
+      description: "Further ordered replacements in the same file; all must succeed before writing. Batch known corrections here.",
     })),
   });
+  const writeFileGuidance = runShellVisible
+    ? "Use write_file instead of run_shell (cat/echo/tee) to create scripts or text files; "
+      + (editFileVisible ? "use edit_file for targeted changes to an existing file." : "use run_shell transformations for targeted changes to an existing file.")
+    : editFileVisible
+      ? "Use edit_file for targeted changes to an existing file."
+      : "Rewrite the file with write_file for targeted changes.";
   const writeWorkspaceFile: AgentTool<typeof writeFileParameters> = {
-    description: "Create or overwrite a UTF-8 text file in the current writable workspace, creating parent directories if needed. Use write_file instead of run_shell (cat/echo/tee) to create scripts or text files; use edit_file for targeted changes to an existing file.",
+    description: "Create or overwrite a UTF-8 text file in the current writable workspace, creating parent directories if needed. "
+      + writeFileGuidance,
     execute: async (_toolCallId, params) => {
       const { fullPath, relativePath } = await resolveWritableWorkspacePath(workspaceRoot, params.path);
       await mkdir(dirname(fullPath), { recursive: true });
@@ -2369,16 +2410,24 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     tools.push(check, wait);
   }
   if (options.executeShell) {
+    const ptcEnabled = options.ptcSourcesEnabled === true
+      || (options.mcpTools?.some((tool) => tool.ptcEligible === true && filterTools([tool], options.toolPolicy).length > 0) ?? false);
     const shellParameters = Type.Object({
-      recovery_metadata_path: Type.Optional(Type.String({ minLength: 1, maxLength: 1000, description: "Workspace-relative adapter JSON written by this execution. Exposes optional recovery evidence after confirmed failure; never launches a replacement." })),
+      recovery_metadata_path: Type.Optional(Type.String({ minLength: 1, maxLength: 1000, description: options.compactFixedPrompt ? "Optional adapter recovery metadata path." : "Workspace-relative adapter JSON written by this execution for optional recovery evidence after failure." })),
       recovery_context: Type.Optional(Type.Object({
         parentExecutionId: Type.String({ minLength: 1 }), recoveryPointId: Type.String({ minLength: 1 }),
         manifestDigest: Type.String({ pattern: "^sha256:[a-f0-9]{64}$" }),
         attemptToken: Type.String({ pattern: "^[A-Za-z0-9_:.-]{1,160}$" }),
-      }, { description: "Explicit NEW continuation attempt from execution_status evidence. Same token/request returns the existing attempt, including unknown; change token only for an intentional new attempt. Runner rechecks all prerequisites; ordinary permissions still apply." })),
-      network_authorization_id: Type.Optional(Type.String({ description: "One-use token returned by request_sandbox_network for this Runner, Agent and run. Use it exactly once in a new execution; never reuse a consumed, failed, or older-run token." })),
-      directory_authorization_id: Type.Optional(Type.String({ description: "One-use token returned by request_directory_access for this Runner, Agent and run. Use it exactly once in a new run_shell call to mount the approved host directories read-only; never reuse a consumed, failed, or older-run token, and never combine it with network_authorization_id in the same call." })),
-      ptc_sources: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 64 }), {
+      }, { description: options.compactFixedPrompt
+          ? "Continuation from the discovered execution status record; same token reuses the attempt."
+          : "New continuation attempt from execution_status evidence; same token returns the existing attempt and Runner rechecks prerequisites." })),
+      network_authorization_id: Type.Optional(Type.String({ description: options.compactFixedPrompt
+        ? "One-use token from the discovered network authorization request; never reuse."
+        : "One-use token from request_sandbox_network for this Runner, Agent and run; use once in a new execution and never reuse a consumed or older-run token." })),
+      directory_authorization_id: Type.Optional(Type.String({ description: options.compactFixedPrompt
+        ? "One-use token from the discovered directory authorization request; never combine with network_authorization_id."
+        : "One-use token from request_directory_access for this Runner, Agent and run; use once in a new run_shell call, never combine with network_authorization_id." })),
+      ...(ptcEnabled ? { ptc_sources: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 64 }), {
         maxItems: 16,
         minItems: 1,
         description: [
@@ -2392,28 +2441,67 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           "for item in sd_tools.batch_call(calls):",
           '    print((item["result"]["records"], item["result"]["warnings"]) if item["ok"] else item["error"])',
         ].join("\n"),
-      })),
-      background: Type.Optional(Type.Boolean({ description: "Return after acceptance without waiting (unless wait_ms > 0 is also given). Only use when you have independent non-shell work (e.g. subagent tasks or file reads) to run concurrently; workspace run_shell calls serialize on one write lock." })),
+      })) } : {}),
+      background: Type.Optional(Type.Boolean({ description: options.compactFixedPrompt
+        ? "Return after acceptance without waiting (unless wait_ms > 0); workspace shell calls serialize."
+        : "Return after acceptance without waiting (unless wait_ms > 0). Use only with independent non-shell work; workspace shell calls serialize." })),
       wait_ms: Type.Optional(Type.Union([Type.Integer(), Type.String({ maxLength: 32 })], {
-        description: `Wait budget (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS} ms in foreground, max ${MAX_SHELL_FOREGROUND_WAIT_MS} ms), not a process timeout. Accepts an integer or a numeric string (for example "30000") within 0..${MAX_SHELL_FOREGROUND_WAIT_MS}; anything outside that range is rejected before dispatch with the field, the received value and the 0..${MAX_SHELL_FOREGROUND_WAIT_MS} bound.`,
+        description: options.compactFixedPrompt
+          ? `Foreground wait budget in ms or numeric string, 0..${MAX_SHELL_FOREGROUND_WAIT_MS}; not a process timeout.`
+          : `Wait budget (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS} ms in foreground, max ${MAX_SHELL_FOREGROUND_WAIT_MS} ms), not a process timeout. Accepts an integer or a numeric string (for example "30000") within 0..${MAX_SHELL_FOREGROUND_WAIT_MS}; anything outside that range is rejected before dispatch with the field, the received value and the 0..${MAX_SHELL_FOREGROUND_WAIT_MS} bound.`,
       })),
       arguments: Type.Optional(Type.Array(Type.String({ maxLength: 512 }), { maxItems: 32, description: "Arguments passed to command or scriptPath, each quoted as one word." })),
       command: Type.Optional(Type.String({ maxLength: 20_000, minLength: 1 })),
       environment_id: Type.Optional(Type.String({
-        description: "Optional. Omit to use an active external Session selection or global-default external environment on the local Runner, or otherwise the system Shell sandbox (a Managed Session selection on the local Runner resolves to no environment id, i.e., the system Shell sandbox). To use a specific managed or external environment, copy an exact id from environment_list; never guess an id. On the local Runner, an active external Session selection, global-default external environment, or Managed Session selection suppresses an explicit environment_id.",
+        description: options.compactFixedPrompt
+          ? "Optional environment id copied from the discovered environment catalog; never guess one. Omitted uses the active Session/global selection or the Shell sandbox; an explicit id overrides it."
+          : `Optional. Omit to use an active external Session selection or global-default external environment on the local Runner, or otherwise the system Shell sandbox (a Managed Session selection on the local Runner resolves to no environment id, i.e., the system Shell sandbox). To use a specific managed or external environment, copy an exact id from environment_list; never guess an id. On the local Runner, an active external Session selection, global-default external environment, or Managed Session selection suppresses an explicit environment_id.`,
         minLength: 1,
       })),
       cwd: Type.Optional(Type.String({ maxLength: 1_000 })),
       scriptPath: Type.Optional(Type.String({
         maxLength: 1_000,
         minLength: 1,
-        description: "Path to an existing Bash script, executed with /usr/bin/bash. Non-Bash scripts are rejected; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\".",
+        description: options.compactFixedPrompt
+          ? "Existing Bash script path; run Python/R through command with an explicit interpreter."
+          : "Path to an existing Bash script, executed with /usr/bin/bash. Non-Bash scripts are rejected; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\".",
       })),
       ...machineParameter,
     });
+    const authorizationToolNames = [
+      ...(options.sandboxNetwork && policyAllows("request_sandbox_network") ? ["request_sandbox_network"] : []),
+      ...(options.directoryAccess && policyAllows("request_directory_access") ? ["request_directory_access"] : []),
+    ];
+    const deferredAuthorization = authorizationToolNames.filter(toolDeferred);
+    const eagerAuthorization = authorizationToolNames.filter(name => !toolDeferred(name));
+    const authorizationGuidance = authorizationToolNames.length === 0
+      ? "Respect network/filesystem policy; denied retrieval must be reported as blocked instead of substituting web_search success."
+      : `Respect network/filesystem policy: ${
+        deferredAuthorization.length === 0
+          ? `use ${joinToolNames(eagerAuthorization)} before requesting access`
+          : eagerAuthorization.length === 0
+            ? "discover the sandbox-network or directory authorization tool with tool_search before requesting access"
+            : `use ${joinToolNames(eagerAuthorization)} and discover ${joinToolNames(deferredAuthorization)} with tool_search before requesting access`
+      }; one-use tokens authorize one NEW execution, and denied retrieval must be reported as blocked instead of substituting web_search success.`;
+    const executionToolNames = options.shellExecutions
+      ? ["execution_status", "execution_logs", "execution_cancel"].filter(policyAllows)
+      : [];
+    const deferredExecution = executionToolNames.filter(toolDeferred);
+    const eagerExecution = executionToolNames.filter(name => !toolDeferred(name));
+    const executionGuidance = executionToolNames.length === 0
+      ? ""
+      : deferredExecution.length === 0
+        ? ` Retain executionId and use ${joinToolNames(eagerExecution)} to inspect logs or cancel.`
+        : eagerExecution.length === 0
+          ? " Retain executionId and discover the execution management tools with tool_search to inspect logs or cancel."
+          : ` Retain executionId, use ${joinToolNames(eagerExecution)} to inspect logs or cancel, and discover ${joinToolNames(deferredExecution)} with tool_search.`;
     const runShell: AgentTool<typeof shellParameters> = {
-      description: "Run code, tests or batched MCP lookups in a fresh Runner Shell. For multiple read-only lookups on a local Runner, set ptc_sources and use sd_tools.batch_call in Python. Supply exactly one of command or scriptPath. scriptPath only accepts Bash scripts and is executed with /usr/bin/bash; run Python/R scripts through command with an explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\". Use list_files / read_file for inspection and write_file / edit_file for longer scripts. When passing runner_id or environment_id, copy an exact id from its catalog (omit environment_id unless a specific environment is needed); environments use the latest state and mount read-only under isolation. cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell/interpreter state does not persist. On Linux and macOS background child processes are stopped when the command ends. Same-workspace shell calls serialize on a write lock: use background: true only when running independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. The target check_runner capability is authoritative for platform, sandbox, Shell and utilities. Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc; do not assume others. Respect network/filesystem policy: request_sandbox_network authorizes exact hosts using a one-use token for one NEW execution on the same Runner. Never reuse consumed/rejected tokens or silently substitute web_search for blocked retrieval. Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output."
-        + (options.shellExecutions ? ` Foreground execution waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance unless wait_ms > 0. A wait deadline does not stop the command; stopping the run cancels this Agent's non-terminal executions, including background ones. Retain executionId and use execution_status(execution_id=...) / execution_logs / execution_cancel; do not resubmit a running or unknown command.` : ""),
+      description: "Run code, tests or batched MCP lookups in a fresh Runner Shell."
+        + (ptcEnabled ? " For multiple read-only lookups on a local Runner, set ptc_sources and use sd_tools.batch_call in Python." : "")
+        + " Supply exactly one of command or scriptPath. scriptPath only accepts Bash scripts with /usr/bin/bash; run Python/R through command with explicit interpreter, for example command=\"python analysis.py\" or command=\"Rscript analysis.R\". Copy exact runner_id or environment_id from its catalog (omit environment_id unless needed). cwd is workspace-relative; Skill scripts may use $SCIENCEDISCOVERY_SKILLS_DIR. Shell state does not persist. Linux/macOS background children stop when the command ends. Same-workspace shell calls serialize: background:true only for independent non-shell work concurrently (never end with & or poll with sleep/tail/sed in run_shell). Use environment tools for dependency changes. "
+        + (options.compactFixedPrompt ? "The discovered Runner capability record is authoritative for platform, sandbox, Shell and utilities." : "The target check_runner capability is authoritative for platform, sandbox, Shell and utilities.")
+        + ` Windows direct-execution Runners use managed Bash without profiles and guarantee cat, grep, head, sed, tail and wc. ${authorizationGuidance} Inspect uncertain outcomes before retrying. Output is bounded; use read_tool_output for retained output.`
+        + (options.shellExecutions ? ` Foreground waits up to wait_ms (default ${DEFAULT_SHELL_FOREGROUND_WAIT_MS}, max ${MAX_SHELL_FOREGROUND_WAIT_MS}); background=true returns after acceptance unless wait_ms > 0. A wait deadline does not stop the command; stopping the run cancels non-terminal executions.${executionGuidance}` : ""),
       execute: async (toolCallId, params, signal, onProgress) => {
         // #2468 A8: the wait bound is enforced here, not by the schema. The
         // schema used to reject an out-of-range wait_ms before this function
@@ -2473,12 +2561,15 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
           code = ["/usr/bin/bash", scriptWord, ...(params.arguments ?? []).map(shellQuote)].join(" ");
         }
         const cwd = workspaceRelativeCwd(workspaceRoot, params.cwd);
+        const ptcSources = Array.isArray((params as { ptc_sources?: unknown }).ptc_sources)
+          ? (params as { ptc_sources?: string[] }).ptc_sources
+          : undefined;
         if (options.shellExecutions) {
           let execution = await options.shellExecutions.start(code, {
             background: params.background ?? false,
             ...(params.recovery_metadata_path ? { recoveryMetadataPath: params.recovery_metadata_path } : {}),
             ...(params.recovery_context ? { recoveryContext: params.recovery_context as import("@sciencediscovery/schema").RecoveryContext } : {}),
-            environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}), ...(params.directory_authorization_id !== undefined ? { directoryAuthorizationId: params.directory_authorization_id } : {}), ...(params.ptc_sources?.length ? { ptcSources: params.ptc_sources } : {}),
+            environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}), ...(params.directory_authorization_id !== undefined ? { directoryAuthorizationId: params.directory_authorization_id } : {}), ...(ptcSources?.length ? { ptcSources } : {}),
           }, signal, toolCallId, params.runner_id);
           const explicitWaitMs = waitMs !== undefined ? Math.max(0, waitMs) : undefined;
           // `background: true` returns on acceptance, except when the caller also
@@ -2522,7 +2613,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
         }
         if (params.background || params.wait_ms !== undefined || params.recovery_context || params.recovery_metadata_path) throw new Error("Managed Shell Execution is unavailable on this runtime");
         const result = await options.executeShell!(code, "ephemeral", signal, toolCallId, params.runner_id, {
-          environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}), ...(params.directory_authorization_id !== undefined ? { directoryAuthorizationId: params.directory_authorization_id } : {}), ...(params.ptc_sources?.length ? { ptcSources: params.ptc_sources } : {}),
+          environmentId: params.environment_id, cwd, ...(params.network_authorization_id !== undefined ? { networkAuthorizationId: params.network_authorization_id } : {}), ...(params.directory_authorization_id !== undefined ? { directoryAuthorizationId: params.directory_authorization_id } : {}), ...(ptcSources?.length ? { ptcSources } : {}),
         });
         // The command ran and returned; its exit code is the command's verdict.
         const modelView = shellExecutionModelView({ id: result.executionId, result, state: "completed" });
@@ -2903,7 +2994,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     tools.push(extractPdf);
   }
   tools.push(...(options.extraTools ?? []));
-  const allowedTools = filterTools(tools, options.toolPolicy);
+  const allowedTools = filterToolsKeepingTaskCatalog(tools, options);
   const projectArtifactReadTool = options.projectArtifactReadTool;
   return projectArtifactReadTool
     ? allowedTools.map(tool => tool.name === "read_artifact" ? { ...tool, name: projectArtifactReadTool } : tool)
@@ -3247,13 +3338,25 @@ function analysisTaskHandoff(task: Subagent) {
     : "Evaluate the actual implementation outputs; plan approval does not replace full result evaluation." };
 }
 
+const emptyCatalogParameters = Type.Object({});
+
 /** Default delegation preserves the established request/result and budget semantics. */
-export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "listSubagentArtifacts" | "saveSubagentResult" | "projectArtifactReadTool" | "analysisPreflightEnabled" | "workflowProfiles">): AgentTool[] {
+export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSubagent" | "specialists" | "toolPolicy" | "listArtifacts" | "listSubagentArtifacts" | "saveSubagentResult" | "projectArtifactReadTool" | "compactFixedPrompt" | "analysisPreflightEnabled" | "workflowProfiles" | "deferTool">): AgentTool[] {
   const tools: AgentTool[] = [];
+  const compactCatalog = options.compactFixedPrompt === true;
+  const compactOnDemandCatalog = compactCatalog && !options.toolPolicy?.disallowed?.includes("list_specialists");
+  const isDeferred = (name: string) => options.deferTool?.(name) === true;
   if (options.runSubagent) {
-    const specialistSummary = summarizeSpecialistsForTaskTool(options.specialists);
+    const specialistSummary = compactOnDemandCatalog ? undefined : summarizeSpecialistsForTaskTool(options.specialists);
     const specialistLiterals = options.specialists?.map((specialist) => Type.Literal(specialist.id)) ?? [];
-    const specialistIdSchema = specialistSummary
+    const specialistIdSchema = compactOnDemandCatalog && specialistLiterals.length
+      ? Type.Union(
+        specialistLiterals as [typeof specialistLiterals[number], ...typeof specialistLiterals],
+        {
+          description: "Explicit specialist id; omit to inherit the session specialist. For specialist descriptions, skills and connectors, discover list_specialists with tool_search.",
+        },
+      )
+      : specialistSummary
       ? Type.Union(
         specialistLiterals as [typeof specialistLiterals[number], ...typeof specialistLiterals],
         {
@@ -3270,15 +3373,19 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       goal: Type.String({ maxLength: 2_000, minLength: 1 }),
       inputRequirements: Type.Optional(Type.Array(Type.String({ maxLength: 2_000, minLength: 1 }), {
         minItems: 1, maxItems: 50,
-        description: "Required child-local input files, as bare relative paths. Every file must be delivered through inputPaths/inputSources; missing or skipped files reject the handoff before the child starts. List original result tables for quantitative reports, not only parent summaries.",
+        description: compactCatalog
+          ? "Required child-local files (relative paths) delivered via inputPaths/inputSources."
+          : "Required child-local files as bare relative paths; every file must arrive via inputPaths/inputSources. Include original result tables.",
       })),
       outputJsonSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown(), {
         minProperties: 1,
-        description: "Schema for the final JSON object only. Omit for prose/artifact results; an empty placeholder {} is rejected before execution.",
+        description: compactCatalog ? "Final output JSON schema; omit for prose/artifacts." : "Final JSON object schema only; omit for prose/artifact results and never pass {}.",
       })),
       outputRequirements: Type.Array(Type.String({ maxLength: 1_000, minLength: 1 }), { maxItems: 20, minItems: 1 }),
     }, {
-      description: "Optional structured acceptance contract; takes precedence over conflicting prompt details. List required files as bare relative paths with directories (e.g. output/report.md); these are checked for non-empty content. outputJsonSchema validates the final JSON object.",
+      description: compactCatalog
+        ? "Optional acceptance contract overriding conflicting prompt details; files are relative paths."
+        : "Optional acceptance contract; takes precedence over conflicting prompt details. Required files are bare relative paths (e.g. output/report.md); outputJsonSchema validates final JSON.",
     });
     const analysisParameters = {
       analysisPhase: Type.Optional(Type.Union([Type.Literal("plan"), Type.Literal("review-plan"), Type.Literal("implement")], {
@@ -3291,24 +3398,34 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       ...(options.workflowProfiles?.length ? { workflow: Type.Optional(Type.Object({
         skillId: Type.String({ minLength: 1, maxLength: 128 }),
         profiles: Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { minItems: 1, maxItems: 8, uniqueItems: true }),
-      }, { description: `Declare requested workflow stages with the first dispatch; immutable for this request. Available profiles: ${JSON.stringify(options.workflowProfiles)}. Omit for ordinary tasks. Include the same declaration on each task in an initial parallel batch.` })) } : {}),
+      }, { description: compactOnDemandCatalog
+        ? `Declare workflow stages with the first dispatch; immutable. Available: ${options.workflowProfiles.map(workflow => `${workflow.skillId}: ${workflow.profiles.map(profile => profile.id).join(", ")}`).join("; ")}. Omit for ordinary tasks; repeat on each task in an initial batch. For profile descriptions, discover list_specialists with tool_search.`
+        : `Declare workflow stages with the first dispatch; immutable. Available profiles: ${JSON.stringify(options.workflowProfiles)}. Omit for ordinary tasks; repeat on each task in an initial batch.` })) } : {}),
       ...(options.analysisPreflightEnabled ? analysisParameters : {}),
       brief: Type.Optional(briefParameters),
       description: Type.String({ description: "Short UI label, not task instructions.", maxLength: 80, minLength: 1 }),
       inputPaths: Type.Optional(Type.Array(Type.String({
-        description: "Parent workspace file to copy into the independent child workspace; include every input file named in prompt or brief. Relative and /workspace/... paths accepted.",
+        description: compactCatalog
+          ? "Parent workspace file copied into the independent child; include every input named in prompt or brief."
+          : "Parent workspace file to copy into the independent child; include every input named in prompt or brief (relative or /workspace/...).",
         maxLength: 2_000,
         minLength: 1,
       }), { maxItems: 50 })),
       inputSources: Type.Optional(Type.Array(Type.Object({
         subagentId: Type.String({ minLength: 1, maxLength: 128 }),
         paths: Type.Array(Type.String({ minLength: 1, maxLength: 2_000,
-          description: "File path or directory prefix ending in /. For pipeline repairs include scripts/, configuration, original inputs and verified outputs together. Directories expand from the selected snapshot, subject to handoff limits; they never include later revisions." }), { minItems: 1, maxItems: 50 }),
+          description: compactCatalog
+            ? "File or directory prefix from the selected snapshot."
+            : "File or directory prefix (ending in /) from the selected snapshot; include scripts, inputs and verified outputs. Later revisions are excluded." }), { minItems: 1, maxItems: 50 }),
         snapshotFromTaskId: Type.Optional(Type.String({ minLength: 1, maxLength: 128,
-          description: "Reuse the exact source files delivered to this finished evaluator/task, even if the source workspace changed. Paths must be a subset of that delivery. This pins inputs; it does not certify approval." })),
+          description: compactCatalog ? "Pin files from this finished task." : "Pin files delivered to this finished task; paths must be a subset." })),
         checkpointId: Type.Optional(Type.String({ minLength: 1, maxLength: 128,
-          description: "Recover a retained checkpoint returned by subagent_files, even if current files were overwritten. Cannot combine with snapshotFromTaskId. Checkpoint preservation does not certify analysis correctness." })),
-      }, { not: { required: ["checkpointId", "snapshotFromTaskId"] } }), { maxItems: 8, description: "Files from finished tasks in this Session. Each source is copied from one committed workspace snapshot. Reuse retained scripts/results after an interruption; for reports select the accepted revision's data, code and generated summary together. Parent files require explicit inputPaths when inputSources is non-empty. Copied files are unverified until checked." })),
+          description: compactCatalog
+            ? "Retained checkpoint id; cannot combine with snapshotFromTaskId."
+            : "Recover a retained checkpoint from subagent_files; cannot combine with snapshotFromTaskId." })),
+      }, { not: { required: ["checkpointId", "snapshotFromTaskId"] } }), { maxItems: 8, description: compactCatalog
+        ? "Files from finished tasks copied from one snapshot; copied files are unverified."
+        : "Files from finished tasks copied from one committed snapshot; parent files require inputPaths when non-empty; copied files are unverified." })),
       max_turns: Type.Optional(Type.Integer({
         default: DEFAULT_SUBAGENT_MAX_TURNS,
         description: "Model-turn budget; independent of the wall-clock timeout.",
@@ -3316,12 +3433,16 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
         minimum: 1,
       })),
       prompt: Type.String({
-        description: "Required self-contained task instructions; description never substitutes for prompt. Group related lookups in one task. Provide the inputs and desired fields. Leave routing to the specialist. Use brief for acceptance criteria.",
+        description: compactCatalog
+          ? "Required self-contained task instructions with inputs, desired fields and acceptance criteria; group related lookups."
+          : "Required self-contained task instructions; description never substitutes for prompt. Group related lookups in one task. Provide the inputs and desired fields. Leave routing to the specialist. Use brief for acceptance criteria.",
         maxLength: 20_000, minLength: 1,
       }),
       specialistId: Type.Optional(specialistIdSchema),
       subagent_type: Type.Optional(Type.String({
-        description: "Legacy preset or skill label. Use specialistId to select a specialist. "
+        description: compactCatalog
+          ? "Legacy preset label; prefer specialistId. Omit or use general/general-purpose; unknown labels create no role."
+          : "Legacy preset or skill label. Use specialistId to select a specialist. "
           + "Omit this label or use general or general-purpose to apply smaller explicit max_turns and timeout_seconds. "
           + "Other labels retain at least the preset defaults and may match a scoped skill. An unknown label creates no role.",
         maxLength: 80, minLength: 1,
@@ -3335,15 +3456,21 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       tools: Type.Optional(Type.Union([
         Type.Null(),
         Type.Array(Type.String({ minLength: 1 }), { maxItems: 32 }),
-      ], { description: "Tool allowlist: omitted uses the preset; null adds no caller restriction; [] allows no tools. Session permissions, specialist scope and nesting restrictions still apply." })),
+      ], { description: compactCatalog
+        ? "Tool allowlist: omit for preset, null unrestricted, [] no tools."
+        : "Tool allowlist: omitted uses the preset; null adds no caller restriction; [] allows no tools. Session permissions, specialist scope and nesting apply." })),
     });
     const projectArtifactReadTool = options.projectArtifactReadTool ?? "read_artifact";
     const task: AgentTool<typeof taskParameters> = {
-      description: [
-        "Run one focused subagent task and wait for its terminal result. Supply description and prompt. If the user requests an available specialist, delegate to that specialistId before doing the work, even for a short answer. Independent calls may run concurrently; nested delegation is disabled by default.",
-        `The child workspace is isolated: deliver parent inputs via inputPaths. For long deliverables, request declare_artifact plus a concise handoff with artifact ID/version, findings and gaps. Read returned artifacts with ${projectArtifactReadTool} or copy them with workspace_transfer; child paths are not parent-local files, and an undeclared path is not an artifact reference. Request full inline output only when the user needs it.`,
-        "Use inputSources to hand retained files from finished tasks to a successor without rebuilding completed work. After an interruption, discover subagent_files to inspect saved paths and checkpoints before rebuilding; use checkpointId for a retained version. For revised analyses, deliver the accepted task's matching data, code and generated summary together; do not mix them with an earlier parent summary.",
-      ].join(" "),
+      description: compactCatalog
+        ? "Run one focused subagent task and wait for its terminal result. If the user requests an available specialist, delegate to that specialistId before doing the work, even for a short answer; independent calls may run concurrently and nesting is disabled by default. The child workspace is isolated: deliver inputs via inputPaths. For long deliverables request artifact publication plus a concise handoff with artifact ID/version, findings and gaps; use tool_search to discover the Project artifact reader or workspace transfer tool when needed. Child paths are not parent-local and undeclared paths are not artifact references. Request full inline output only when the user needs it. Use inputSources for retained files from finished tasks; discover the subagent file tool with tool_search after interruption. "
+          + (compactOnDemandCatalog ? "For specialist descriptions, skills, connectors or workflow profile details, discover list_specialists with tool_search. " : "")
+          + "Revisions deliver accepted data, code and summary together, not an earlier parent summary."
+        : [
+          "Run one focused subagent task and wait for its terminal result. If the user requests an available specialist, delegate to that specialistId before doing the work, even for a short answer; independent calls may run concurrently and nesting is disabled by default.",
+          `The child workspace is isolated: deliver inputs via inputPaths. For long deliverables request declare_artifact plus a concise handoff with artifact ID/version, findings and gaps ${isDeferred("declare_artifact") ? "(discover declare_artifact with tool_search first if it is not visible)" : "(use declare_artifact directly)"}; read artifacts with ${projectArtifactReadTool}${isDeferred("read_artifact") || isDeferred(projectArtifactReadTool) ? " (discover it with tool_search if it is not visible)" : ""} or copy with workspace_transfer${isDeferred("workspace_transfer") ? " (discover it with tool_search if needed)" : ""}. Child paths are not parent-local and undeclared paths are not artifact references. Request full inline output only when the user needs it.`,
+          `Use inputSources for retained files from finished tasks; ${isDeferred("subagent_files") ? "discover subagent_files with tool_search" : "use subagent_files"} after interruption for paths/checkpoints. Revisions deliver accepted data, code and summary together, not an earlier parent summary.`,
+        ].join(" "),
       execute: async (toolCallId, params, signal) => {
         // A call without its instructions never starts a subagent. It is
         // answered here, before the delegation, so the model is told what to
@@ -3412,8 +3539,27 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
       requiredArguments: TASK_REQUIRED_ARGUMENTS,
     };
     tools.push(task);
+    if (compactOnDemandCatalog) {
+      const catalog = {
+        specialists: (options.specialists ?? []).map(specialist => ({
+          id: specialist.id, name: specialist.name, description: specialist.description,
+          enabledSkillIds: specialist.enabledSkillIds, connectorIds: specialist.connectorIds,
+          ...(specialist.allowedTools !== undefined ? { allowedTools: specialist.allowedTools } : {}),
+        })),
+        workflowProfiles: options.workflowProfiles ?? [],
+      };
+      const listSpecialists: AgentTool<typeof emptyCatalogParameters> = {
+        name: "list_specialists",
+        label: "List specialists and workflows",
+        description: "Return the enabled specialist catalog (id, name, description, skills, connectors and tool ceiling) and available workflow profiles with descriptions. Use before delegating to choose specialistId or task.workflow.",
+        parameters: emptyCatalogParameters,
+        deferred: true,
+        execute: async () => ({ content: [{ type: "text", text: JSON.stringify(catalog) }], details: catalog }),
+      };
+      tools.push(listSpecialists);
+    }
   }
-  return filterTools(tools, options.toolPolicy);
+  return filterToolsKeepingTaskCatalog(tools, options);
 }
 
 export function resolveWorkspaceFile(workspaceRoot: string, path: string): string {

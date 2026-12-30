@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { ServerResponse } from "node:http";
 import type { McpToolResult, ModelProfile } from "@sciencediscovery/schema";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { apiFixture, discoverOwnedModelTool, ownedHttp } from "./http.fixture.js";
 import { McpNodeClient } from "./mcp/node-client.js";
 import { loadExtensionsConfig } from "./mcp/extensions-config.js";
 
@@ -51,6 +51,7 @@ export async function reviewSourceHttpFixture(context: { after(fn: () => Promise
   const client = new McpNodeClient(() => loadExtensionsConfig(configPath));
   context.after(() => client.close());
   const planned: Array<{ name: string; arguments: Record<string, unknown> }> = [];
+  const discoveryAttempts = new WeakSet<object>();
   const modelWire: Array<{ identity: "A" | "B"; semantic: boolean; authorization?: string; body: Record<string, unknown>; locatorIds: string[] }> = [];
   const leadHeld: Array<{ response: ServerResponse; finish(): void }> = [];
   const control = { holdLeadAfterTools: true };
@@ -65,7 +66,9 @@ export async function reviewSourceHttpFixture(context: { after(fn: () => Promise
       const semantic = prompt.includes("mandatory built-in") || locatorIds.length > 0;
       modelWire.push({ identity, semantic, authorization: request.headers.authorization, body, locatorIds });
       const output = semantic ? JSON.stringify({ citation: { assessment: locatorIds.length ? "SUPPORTED" : "INCONCLUSIVE", status: locatorIds.length ? "COMPLETED" : "INCONCLUSIVE", findings: [], locatorIds: locatorIds.slice(0, 1), rationale: "The owned abstract supports only the supplied feasibility observation." } }) : "The owned report is ready.";
-      const tool = !semantic && body.stream !== false ? planned.shift() : undefined;
+      const queued = !semantic && body.stream !== false ? planned[0] : undefined;
+      const discovery = queued ? discoverOwnedModelTool(body, queued, discoveryAttempts) : undefined;
+      const tool = discovery ?? (queued ? planned.shift() : undefined);
       const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: randomUUID(), type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } }] } : { role: "assistant", content: output };
       const finish = () => {
         if (response.destroyed || response.writableEnded) return;

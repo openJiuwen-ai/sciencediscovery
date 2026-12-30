@@ -13,31 +13,45 @@ test("R2-REV-004 two formal Native source runs retain independent child Brief re
   const f = await runnerReviewFixture(context); await f.configure(f.sessionId, "quick");
   const turns = new Map<string, number>(); let heldCancelledChild = false, abortedCancelledChild = false;
   const modelRoles: string[] = [];
+  const discoveryAttempted = new Set<string>();
   const model = await ownedHttp(async (request, response) => {
     assert.equal(request.headers.authorization, "Bearer owned-source-brief-token");
     let input = ""; for await (const chunk of request) input += chunk;
-    const body = JSON.parse(input) as { stream?: boolean; messages: Array<{ role: string; content?: unknown }> };
+    const body = JSON.parse(input) as { stream?: boolean; messages: Array<{ role: string; content?: unknown }>; tools?: Array<{ function?: { name?: string } }> };
     if (body.stream === false) { response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: '{"title":"Owned Brief scope"}' }, finish_reason: "stop" }] })); return; }
+    const offeredTools = new Set((body.tools ?? []).flatMap(tool => tool.function?.name ? [tool.function.name] : []));
     const prompt = body.messages.filter(message => message.role === "user").map(message => typeof message.content === "string" ? message.content : JSON.stringify(message.content))
       .findLast(text => /OWNED_(?:CHILD_SCOPE|SOURCE_RUN)_[AB]/u.test(text) && !text.trim().startsWith("<runtime_context_data")) ?? "No owned task marker";
     const role = prompt.includes("OWNED_CHILD_SCOPE_A") ? "child-a" : prompt.includes("OWNED_CHILD_SCOPE_B") ? "child-b"
       : prompt.includes("OWNED_SOURCE_RUN_A") ? "parent-a" : prompt.includes("OWNED_SOURCE_RUN_B") ? "parent-b" : "unknown";
     assert.notEqual(role, "unknown", prompt); modelRoles.push(role);
-    const turn = turns.get(role) ?? 0; turns.set(role, turn + 1);
+    const turn = turns.get(role) ?? 0;
     const brief = (goal: string, outputRequirements: string[]) => ({ goal, outputRequirements, constraints: ["Use only the owned Runner and existing files"], collaborationRules: ["Publish the report Artifact before returning"], version: 1 });
     let tool: { name: string; arguments: Record<string, unknown> } | undefined;
+    let discoveryTurn = false;
     if (role === "parent-a" && turn === 0) tool = { name: "task", arguments: { description: "owned live Brief A", prompt: "OWNED_CHILD_SCOPE_A generate the owned report", brief: brief("OWNED_CHILD_SCOPE_A", ["report-a.md", "missing-a.csv"]), max_turns: 8, timeout_seconds: 60 } };
     if (role === "parent-b" && turn === 0) tool = { name: "task", arguments: { description: "owned cancelled Brief B", prompt: "OWNED_CHILD_SCOPE_B generate the owned report before waiting", brief: brief("OWNED_CHILD_SCOPE_B", ["cancelled-only.csv"]), max_turns: 8, timeout_seconds: 60 } };
     if (role === "child-a" || role === "child-b") {
       const suffix = role === "child-a" ? "a" : "b", name = `report-${suffix}.md`;
       if (turn === 0) tool = { name: "run_shell", arguments: { command: `printf '%s' '# Owned child report\nA preliminary observation for the owning source Run.\n' > ${name}; printf '%s' 'owned-child-${suffix}-executed'` } };
-      if (turn === 1) tool = { name: "declare_artifact", arguments: { path: name, name } };
+      if (turn === 1) {
+        if (!offeredTools.has("declare_artifact")) {
+          assert.ok(!discoveryAttempted.has(role), `${role} still has no declare_artifact after discovery`);
+          assert.ok(offeredTools.has("tool_search"), `${role} needs tool_search to discover declare_artifact`);
+          discoveryAttempted.add(role);
+          tool = { name: "tool_search", arguments: { query: "select:declare_artifact" } };
+          discoveryTurn = true;
+        } else {
+          tool = { name: "declare_artifact", arguments: { path: name, name } };
+        }
+      }
       if (role === "child-b" && turn === 2) {
         heldCancelledChild = true;
         response.on("close", () => { if (!response.writableEnded) abortedCancelledChild = true; });
         return;
       }
     }
+    if (!discoveryTurn) turns.set(role, turn + 1);
     const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: randomUUID(), type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } }] }
       : { role: "assistant", content: "The owned child report is declared; this source Run has no further work." };
     response.setHeader("content-type", "text/event-stream");

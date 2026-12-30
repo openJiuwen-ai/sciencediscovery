@@ -41,11 +41,44 @@ export interface PreflightIssue {
   message: string;
 }
 
-/** Whether a scorecard executes candidates rather than only reading text. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Why a persisted goal cannot be replayed, or `undefined` when it has the
+ * shape retry depends on. A corrupt `run.json` that still parses as JSON must
+ * be refused as a validation error rather than crashing on a missing field.
+ */
+export function persistedGoalIssue(goal: unknown): string | undefined {
+  if (!isRecord(goal)) return "goal is missing or not an object";
+  if (!isRecord(goal.scorecard)) return "goal.scorecard is missing or not an object";
+  const criteria = goal.scorecard.criteria;
+  if (!Array.isArray(criteria) || criteria.length === 0) {
+    return "goal.scorecard.criteria is missing or empty";
+  }
+  for (const [index, criterion] of criteria.entries()) {
+    if (!isRecord(criterion)) return `goal.scorecard.criteria[${index}] is missing or not an object`;
+    if (!isRecord(criterion.measure) || typeof criterion.measure.kind !== "string") {
+      return `goal.scorecard.criteria[${index}].measure is missing or not an object`;
+    }
+  }
+  return undefined;
+}
+
+/** Whether a scorecard executes candidates rather than only reading text.
+ *
+ *  Reads the criteria defensively: a persisted goal with a missing or
+ *  non-array criteria must not throw here. Retry validates the record first
+ *  and rejects malformed goals, so this guard is not a substitute for that
+ *  validation. */
 export function executesCandidates(goal: EvolveGoal): boolean {
-  return goal.scorecard.criteria.some(
-    (criterion) => criterion.measure.kind !== "llm_judge" && criterion.measure.kind !== "npu_job",
-  );
+  const criteria = (goal as { scorecard?: { criteria?: unknown } } | undefined)?.scorecard?.criteria;
+  if (!Array.isArray(criteria)) return false;
+  return criteria.some((criterion) => {
+    const measure = (criterion as { measure?: { kind?: unknown } } | null | undefined)?.measure;
+    return measure?.kind !== "llm_judge" && measure?.kind !== "npu_job";
+  });
 }
 
 /** The isolation refusals for a goal against the backend this process probed.

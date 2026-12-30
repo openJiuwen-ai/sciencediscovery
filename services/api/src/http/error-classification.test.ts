@@ -40,6 +40,22 @@ test("keeps known validation failures at 400 without hiding internal faults", ()
   }
 });
 
+test("proxy URL validation wording is client input while internal requires wording stays server-side", () => {
+  for (const message of [
+    "A custom_url proxy server must include a proxy URL",
+    "Changing to custom_url must provide a proxy URL",
+  ]) {
+    assert.equal(isKnownClientInputError(new Error(message)), true, message);
+  }
+  for (const message of [
+    "Proxy configuration requires the shared transaction",
+    "MCP proxy configuration requires the shared transaction",
+    "Proxy mode 'url' requires a proxy URL",
+  ]) {
+    assert.equal(isKnownClientInputError(new Error(message)), false, message);
+  }
+});
+
 test("a length rejection is client input only when it is the whole message", () => {
   // Every store that rejects a caller-supplied string over its limit ends the
   // message with the phrase. Pinned by name, so narrowing the pattern cannot

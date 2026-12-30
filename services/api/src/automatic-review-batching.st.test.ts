@@ -11,10 +11,10 @@ test("R2-CAPI-018 actual Native declarations coalesce latest versions per source
   const second = await f.upload("batch-input-a2.md", "# Latest report A\nOwned preliminary observation two.\n");
   const third = await f.upload("batch-input-b.md", "# Report B\nAn independent owned observation.\n");
   f.planned.push(
-    { name: "declare_artifact", arguments: { path: first, name: "batch-report-a.md", force_new_version: true } },
-    { name: "declare_artifact", arguments: { path: second, name: "batch-report-a.md", force_new_version: true } },
-    { name: "declare_artifact", arguments: { path: third, name: "batch-report-b.md", force_new_version: true } },
-    { name: "declare_artifact", arguments: { path: second, name: "batch-report-a.md" } },
+    { name: "declare_artifact", arguments: { path: first, name: "batch-report-a.md", force_new_version: true }, discover: true },
+    { name: "declare_artifact", arguments: { path: second, name: "batch-report-a.md", force_new_version: true }, discover: true },
+    { name: "declare_artifact", arguments: { path: third, name: "batch-report-b.md", force_new_version: true }, discover: true },
+    { name: "declare_artifact", arguments: { path: second, name: "batch-report-a.md" }, discover: true },
   );
   const sourceRun = await f.start("Publish the prepared two report versions and the independent report; repeat the latest declaration."); assert.equal((await f.settle(sourceRun)).status, "completed"); assert.equal(f.planned.length, 0);
   const artifacts = await (await f.api.request(`/api/sessions/${f.sessionId}/artifacts`)).json() as ScientificArtifact[];

@@ -1,6 +1,6 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page, type Request } from "@playwright/test";
 import { CREATED_AT, TOKEN, TOKEN_STORAGE_KEY, installMockApi, isPairedPreview, makeSession, previewPair, revealAndClick } from "./fixtures.js";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import { createJourneyReporter } from "../../../test/helpers/journey-report.ts";
  * Purpose: Export, import and branch research through the desktop conversation controls.
  * Steps: 1. Open a session menu and export. 2. Import through both new-session menus.
  * 3. Branch from an earlier reply and verify the later conversation is absent.
+ * 4. Open the reply menu after the initial session/run refresh settles.
  * Environment: Desktop app with a journey-owned in-memory control plane.
  * Type: mocked
  * LLM: none. WebSearch: none. PaperSources: none. MCP: none.
@@ -20,10 +21,76 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [TOKEN_STORAGE_KEY, TOKEN]);
 });
 
+/** GETs whose answers can replace the transcript or sidebar while the reader is
+ *  opening a conversation control. Opening the resumed Session issues several
+ *  of them (the Session, its runs and the sidebar listing refresh), and one can
+ *  land after the transcript has already painted. */
+const SESSION_REFRESH_PATHS = [
+  /^\/api\/projects\/[^/]+\/sessions$/u,
+  /^\/api\/sessions\/[^/]+$/u,
+  /^\/api\/sessions\/[^/]+\/runs$/u,
+];
+
+interface SessionRefreshWatcher {
+  waitForIdle: (quietMs?: number) => Promise<void>;
+}
+
+/** Track the initial session/run reads from before navigation, because a
+ *  refresh can already be in flight when the transcript first renders. */
+function watchSessionRefresh(page: Page): SessionRefreshWatcher {
+  const inFlight = new Set<Request>();
+  let lastActivity = Date.now();
+  const tracked = (request: Request): boolean => {
+    if (request.method() !== "GET") return false;
+    const path = new URL(request.url()).pathname;
+    return SESSION_REFRESH_PATHS.some(pattern => pattern.test(path));
+  };
+  const start = (request: Request) => {
+    if (!tracked(request)) return;
+    inFlight.add(request);
+    lastActivity = Date.now();
+  };
+  const finish = (request: Request) => {
+    if (!inFlight.delete(request)) return;
+    lastActivity = Date.now();
+  };
+  page.on("request", start);
+  page.on("requestfinished", finish);
+  page.on("requestfailed", finish);
+  return {
+    async waitForIdle(quietMs = 150) {
+      const deadline = Date.now() + 15_000;
+      for (;;) {
+        if (inFlight.size === 0 && Date.now() - lastActivity >= quietMs) return;
+        if (Date.now() >= deadline) {
+          throw new Error(`Timed out waiting for session/run refresh to settle (${inFlight.size} in flight)`);
+        }
+        await page.waitForTimeout(25);
+      }
+    },
+  };
+}
+
+/** Wait until the transcript can no longer move under a click: the initial
+ *  session/run reads have answered and the `.message` entrance animation
+ *  (`msgIn`, 0.25 s) has finished. */
+async function settleTranscript(page: Page, refresh: SessionRefreshWatcher): Promise<void> {
+  await refresh.waitForIdle();
+  await page.locator(".conversation .message").evaluateAll(async messages => {
+    await Promise.all(messages.flatMap(message =>
+      message.getAnimations({ subtree: true }).map(animation => animation.finished.catch(() => undefined))));
+  });
+  // A refresh that started while the entrance animation was running has to
+  // answer too; otherwise it could still move the transcript under the click.
+  await refresh.waitForIdle();
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+}
+
 for (const kind of ["continuation", "branch"] as const) {
   test(`${kind} recovers from a durable failure with a fresh request and a visible sidebar row`, { tag: "@ui-st" }, async ({ page }, info) => {
     const source = Object.assign(makeSession({ messages }), kind === "continuation" ? { researchSnapshot: { role: "imported_snapshot", state: "ready", continuationAvailable: true } } : {});
     const mock = await installMockApi(page, { sessions: [source] });
+    const refresh = watchSessionRefresh(page);
     const keys: string[] = [];
     const stored = new Map<string, any>();
     await page.route(kind === "branch" ? "**/conversation-branches" : "**/research-continuations", async route => {
@@ -45,6 +112,7 @@ for (const kind of ["continuation", "branch"] as const) {
     await test.step("1. Acknowledge and display a durable operation failure", async () => {
       await page.goto("/");
       await expect(page.locator(".conversation")).toContainText("下文结论");
+      await settleTranscript(page, refresh);
       if (kind === "continuation") await page.getByRole("button", { name: "继续聊天", exact: true }).click();
       else {
         await page.getByRole("button", { name: "回复菜单" }).first().click();
@@ -67,6 +135,73 @@ for (const kind of ["continuation", "branch"] as const) {
     await info.attach("journey-report", { body: `${kind}: durable failure, fresh-key retry, refreshed sidebar and round-trip navigation passed.`, contentType: "text/plain" });
   });
 }
+
+test("reply menu waits for the transcript animation and the initial session/run refresh to settle", { tag: "@ui-st" }, async ({ page }, info) => {
+  const delayMs = 800;
+  const requestCounts = new Map<string, number>();
+  const delayedRefreshes: string[] = [];
+  let runsReadyAt: number | undefined;
+  let sessionsReadyAt: number | undefined;
+  let clickedAt: number | undefined;
+  let animationsAtClick: number | undefined;
+  let resolveClick: () => void = () => {};
+  const clickObserved = new Promise<void>(resolve => { resolveClick = resolve; });
+
+  await installMockApi(page, { sessions: [makeSession({ messages })] });
+  const refresh = watchSessionRefresh(page);
+  // The Session open schedules a second sidebar listing and the transcript
+  // issues its own runs read after the first paint. Hold both so a click that
+  // does not wait for them fires while they are still in flight.
+  await page.route(url => url.pathname.startsWith("/api/"), async route => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (request.method() === "GET") {
+      const count = (requestCounts.get(pathname) ?? 0) + 1;
+      requestCounts.set(pathname, count);
+      const delayed = (pathname === "/api/sessions/session-1/runs" && count === 2)
+        || (pathname === "/api/projects/project-1/sessions" && count === 2);
+      if (delayed) {
+        delayedRefreshes.push(pathname);
+        await new Promise(resolve => setTimeout(resolve, delayMs));
+      }
+    }
+    await route.fallback();
+  });
+  page.on("requestfinished", request => {
+    if (request.method() !== "GET") return;
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/sessions/session-1/runs" && requestCounts.get(pathname) === 2 && runsReadyAt === undefined) runsReadyAt = Date.now();
+    if (pathname === "/api/projects/project-1/sessions" && requestCounts.get(pathname) === 2 && sessionsReadyAt === undefined) sessionsReadyAt = Date.now();
+  });
+  await page.exposeFunction("__recordReplyMenuClick", (runningAnimations: number) => {
+    clickedAt = Date.now();
+    animationsAtClick = runningAnimations;
+    resolveClick();
+  });
+  await page.addInitScript(() => {
+    document.addEventListener("click", event => {
+      const target = event.target instanceof Element ? event.target.closest('button[aria-label="回复菜单"]') : null;
+      if (target === null) return;
+      const animations = document.querySelector(".conversation")?.getAnimations({ subtree: true })
+        .filter(animation => animation.playState === "running").length ?? 0;
+      (window as unknown as { __recordReplyMenuClick?: (count: number) => void }).__recordReplyMenuClick?.(animations);
+    }, true);
+  });
+
+  await page.goto("/");
+  await expect(page.locator(".conversation")).toContainText("下文结论");
+  await settleTranscript(page, refresh);
+  expect(delayedRefreshes.sort()).toEqual(["/api/projects/project-1/sessions", "/api/sessions/session-1/runs"]);
+  expect(runsReadyAt).toBeDefined();
+  expect(sessionsReadyAt).toBeDefined();
+
+  await page.getByRole("button", { name: "回复菜单" }).first().click();
+  await expect(page.getByRole("menuitem", { name: "创建新分支聊天" })).toBeVisible();
+  await clickObserved;
+  expect(clickedAt!).toBeGreaterThanOrEqual(Math.max(runsReadyAt!, sessionsReadyAt!));
+  expect(animationsAtClick).toBe(0);
+  await info.attach("journey-report", { body: "Reply menu opened after the delayed initial session/run refresh answered and the transcript animation finished.", contentType: "text/plain" });
+});
 
 for (const snapshot of [
   { role: "imported_snapshot", state: "ready", continuationAvailable: false },

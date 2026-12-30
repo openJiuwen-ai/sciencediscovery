@@ -68,6 +68,8 @@ async function createPtcBindingsFixture(
     initialNetworkDenial?: boolean;
     wrongGrant?: "shell" | "other-ptc";
     enabledSourceIds?: string[];
+    allowedToolNames?: readonly string[] | null;
+    deniedToolNames?: readonly string[];
     remote?: boolean;
     sandbox?: SandboxKind | undefined;
     throwOnExecute?: boolean;
@@ -222,6 +224,8 @@ async function createPtcBindingsFixture(
     ptc: {
       broker,
       enabledSourceIds: options.enabledSourceIds ?? ["pubmed", "pdb"],
+      allowedToolNames: options.allowedToolNames,
+      deniedToolNames: options.deniedToolNames,
       projectId: "project-1",
       registry,
     },
@@ -296,6 +300,31 @@ test("custom MCP or disabled sources fail closed with PTC_TOOL_NOT_ALLOWED befor
     /PTC_TOOL_NOT_ALLOWED/,
   );
   assert.deepEqual(f.privileges, []);
+});
+
+test("specialist tool allowances and denials constrain PTC sources before approval", async (t) => {
+  for (const policy of [
+    { allowedToolNames: ["run_shell"] },
+    { allowedToolNames: [] },
+    { deniedToolNames: ["mcp__pubmed__search"] },
+    { allowedToolNames: ["mcp__pdb__search_structures"] },
+  ]) {
+    const f = await createPtcBindingsFixture(t, { ...policy, sandbox: "bubblewrap" });
+    await assert.rejects(
+      () => f.bindings.executeShell!("echo hi", "ephemeral", undefined, "call-ceiling", "local", { ptcSources: ["pubmed"] }),
+      /PTC_TOOL_NOT_ALLOWED/,
+    );
+    assert.deepEqual(f.privileges, []);
+    assert.equal(f.shellDispatches.length, 0);
+  }
+  const allowed = await createPtcBindingsFixture(t, {
+    sandbox: "bubblewrap", allowedToolNames: ["run_shell", "mcp__pubmed__search", "mcp__pdb__search_structures"],
+  });
+  await allowed.bindings.executeShell!("echo hi", "ephemeral", undefined, "call-allow", "local", { ptcSources: ["pubmed", "pdb"] });
+  const connector = allowed.privileges.find((p) => p.action === "connector");
+  assert.ok(connector);
+  assert.match(connector.summary, /pdb:search_structures/);
+  assert.doesNotMatch(connector.summary, /pdb:lookup_structure/);
 });
 
 for (const ticket of ["network", "directory"] as const) {

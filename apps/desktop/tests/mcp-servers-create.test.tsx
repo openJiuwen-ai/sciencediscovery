@@ -7,13 +7,14 @@ import { act, create, type ReactTestInstance, type ReactTestRenderer } from "rea
 
 import type { ApiClient } from "../src/api/client.js";
 import { McpServers } from "../src/views/settings/system/McpServers.js";
-import { TEXT } from "../src/text.js";
+import { getLanguage, setLanguage, TEXT } from "../src/text.js";
 
 // The settings form registers an Escape listener on the document; this renderer
 // has none of its own.
 const listeners = new Map<string, Set<() => void>>();
 Object.assign(globalThis, {
   document: {
+    documentElement: { lang: "" },
     addEventListener: (type: string, fn: () => void) => {
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type)!.add(fn);
@@ -133,6 +134,19 @@ test("MCP-UI3-02 card enablement persists into editing without losing secrets or
     assert.equal(toggle().props["aria-checked"], false);
   } finally { await act(async () => renderer.unmount()); }
 });
+
+function accessibleInput(root: ReactTestInstance, label: string): ReactTestInstance {
+  const matches = root.findAll((node) => node.type === "input" && node.props["aria-label"] === label);
+  assert.equal(matches.length, 1, `expected one input named ${label}`);
+  const input = matches[0]!;
+  const rows = root.findAll((node) => typeof node.type === "string"
+    && String(node.props.className ?? "").split(/\s+/).includes("settings-row"));
+  const row = rows.find((candidate) => candidate.findAll((node) => node.type === "input" && node.props["aria-label"] === label).length > 0);
+  assert.ok(row, `expected ${label} to be inside a settings row`);
+  const titles = row.findAll((node) => node.type === "strong").map((node) => text(node).trim());
+  assert.ok(titles.includes(label), `visible row title should match ${label}, got ${titles.join(", ")}`);
+  return input;
+}
 
 async function openDetails(renderer: ReactTestRenderer) {
   await act(async () => renderer.root.findByProps({ "aria-label": t.openDetails("Files") }).props.onClick());
@@ -618,4 +632,43 @@ test("a refused list enable keeps the saved state and can be retried", async () 
   await act(async () => { await flush(); });
   assert.equal(renderer.root.findByProps({ "aria-label": label }).props["aria-checked"], true);
   renderer.unmount();
+});
+
+test("MCP form cwd and OAuth inputs expose accessible names matching their visible titles in both locales", async () => {
+  const previous = getLanguage();
+  try {
+    for (const language of ["zh-CN", "en"] as const) {
+      setLanguage(language);
+      const renderer = await mount(fakeClient());
+      try {
+        await act(async () => button(renderer.root, TEXT.settings.system.mcp.addServer).props.onClick());
+        await act(async () => button(renderer.root, TEXT.settings.system.mcp.manualEntry).props.onClick());
+        await act(async () => { await flush(); });
+        const transport = renderer.root.findByProps({ "aria-label": TEXT.settings.system.mcp.transport });
+        await act(async () => { transport.props.onChange({ target: { value: "stdio" } }); });
+        const cwd = accessibleInput(renderer.root, TEXT.settings.system.mcp.cwd);
+        assert.equal(cwd.props.value, "");
+        await act(async () => { transport.props.onChange({ target: { value: "http" } }); });
+        const authMode = renderer.root.findByProps({ "aria-label": TEXT.settings.system.mcp.authMode });
+        await act(async () => { authMode.props.onChange({ target: { value: "oauth" } }); });
+        for (const label of [
+          TEXT.settings.system.mcp.clientId,
+          TEXT.settings.system.mcp.clientSecret,
+          TEXT.settings.system.mcp.scope,
+          TEXT.settings.system.mcp.metadataUrl,
+          TEXT.settings.system.mcp.callback,
+        ]) {
+          const input = accessibleInput(renderer.root, label);
+          assert.equal(typeof input.props.value, "string");
+        }
+        const callback = accessibleInput(renderer.root, TEXT.settings.system.mcp.callback);
+        assert.equal(callback.props.readOnly, true);
+        assert.equal(callback.props.value, "http://127.0.0.1:5173/api/mcp/oauth/callback");
+      } finally {
+        await act(async () => renderer.unmount());
+      }
+    }
+  } finally {
+    setLanguage(previous);
+  }
 });

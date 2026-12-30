@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import type { ApiClient } from "../api/client.js";
@@ -58,7 +58,9 @@ import { modelBrand } from "./model-brand.js";
 import { modelDisplayName, modelLabel, modelNameParts, modelProviderOf } from "./provider-name.js";
 import { ProjectPicker } from "./ProjectPicker.js";
 import { SessionEnvironmentRow } from "./SessionEnvironmentRow.js";
+import { leavesMenu } from "./RowMenu.js";
 import { useFlyoutPlacement } from "./use-flyout-placement.js";
+import { useTopmostEscapeWhileOpen } from "./use-dialog-escape.js";
 import { Switch } from "./settings/rows.js";
 
 const stopIcon = new URL("../assets/icons/send-inactive.svg", import.meta.url).href;
@@ -1584,6 +1586,21 @@ export function Composer({
     });
   }, [command, direction, onDraftChange, text]);
   const [menu, setMenu] = useState<Menu>();
+  /** Each composer menu's anchor wraps its trigger and dropdown together, so a
+   *  pointer press inside either is not an outside dismissal. The trigger ref
+   *  is where Escape hands focus back after closing the menu. */
+  const menuAnchors = useRef<Record<Menu, HTMLSpanElement | null>>({
+    context: null,
+    model: null,
+    permission: null,
+    settings: null,
+  });
+  const menuTriggers = useRef<Record<Menu, HTMLButtonElement | null>>({
+    context: null,
+    model: null,
+    permission: null,
+    settings: null,
+  });
   /** The sketchpad: open or not, the image it was opened to read, and the
    *  strokes it holds, kept here so closing it does not lose the drawing. */
   const [sketch, setSketch] = useState<{ image?: { name: string; path: string } }>();
@@ -1854,11 +1871,24 @@ export function Composer({
     return focusAtEnd(node);
   }, [ownSeed]);
 
+  const dismissMenuWithEscape = useCallback(() => {
+    if (menu === undefined) return;
+    setMenu(undefined);
+    menuTriggers.current[menu]?.focus();
+  }, [menu]);
+  useTopmostEscapeWhileOpen(dismissMenuWithEscape, menu !== undefined);
+
   useEffect(() => {
     if (!menu) return;
-    const dismiss = () => setMenu(undefined);
-    document.addEventListener("pointerdown", dismiss);
-    return () => document.removeEventListener("pointerdown", dismiss);
+    // Capture phase so an outside press dismisses before any click target
+    // underneath can act. `leavesMenu` keeps the press inside the open menu
+    // and on its trigger: the trigger's own click toggles the menu, so
+    // dismissing on its pointerdown would let that click reopen it (#2975).
+    const dismiss = (event: PointerEvent) => {
+      if (leavesMenu(event.target, null, menuAnchors.current[menu])) setMenu(undefined);
+    };
+    document.addEventListener("pointerdown", dismiss, true);
+    return () => document.removeEventListener("pointerdown", dismiss, true);
   }, [menu]);
 
   const sendDraft = async (content: string, selectedCommand?: string, direction?: EvolveDirectionInput) => {
@@ -2150,12 +2180,13 @@ export function Composer({
           </button>
         ) : null}
 
-        <span className="composer-menu-anchor is-context">
+        <span className="composer-menu-anchor is-context" ref={(node) => { menuAnchors.current.context = node; }}>
           <button
             aria-expanded={menu === "context"}
             aria-label={TEXT.localContext.addContext}
             className="composer-plus composer-context"
             disabled={attachBlocked !== undefined}
+            ref={(node) => { menuTriggers.current.context = node; }}
             onClick={(event) => {
               event.stopPropagation();
               setMenu(menu === "context" ? undefined : "context");
@@ -2175,11 +2206,12 @@ export function Composer({
           ) : null}
         </span>
 
-        <span className="composer-menu-anchor is-settings">
+        <span className="composer-menu-anchor is-settings" ref={(node) => { menuAnchors.current.settings = node; }}>
           <button
             aria-expanded={menu === "settings"}
             aria-label={TEXT.composer.sessionSettings}
             className="composer-plus composer-settings"
+            ref={(node) => { menuTriggers.current.settings = node; }}
             onClick={(event) => {
               event.stopPropagation();
               if (menu === "settings") setMenu(undefined);
@@ -2224,11 +2256,12 @@ export function Composer({
         {/* The active permission mode, and now its only door (#1204): 会话设置 no
             longer repeats the row. The shield says which policy the next turn runs
             under; the label names it. */}
-        <span className="composer-menu-anchor is-permission">
+        <span className="composer-menu-anchor is-permission" ref={(node) => { menuAnchors.current.permission = node; }}>
           <button
             aria-expanded={menu === "permission"}
             aria-label={fullAccess ? TEXT.composer.permissionFull : autoMode ? TEXT.composer.permissionAuto : TEXT.composer.permission}
             className={`composer-permission${fullAccess ? " is-danger" : ""}`}
+            ref={(node) => { menuTriggers.current.permission = node; }}
             onClick={(event) => {
               event.stopPropagation();
               setMenu(menu === "permission" ? undefined : "permission");
@@ -2270,15 +2303,19 @@ export function Composer({
 
         <span className="composer-spacer" />
 
-        <span className="composer-menu-anchor is-model">
+        <span className="composer-menu-anchor is-model" ref={(node) => { menuAnchors.current.model = node; }}>
           <button
             aria-expanded={menu === "model"}
             aria-label={TEXT.composer.modelSelect}
             className="composer-model-pill"
             data-model-id={selected?.id}
+            ref={(node) => { menuTriggers.current.model = node; }}
             onClick={(event) => {
               event.stopPropagation();
-              if (running) return;
+              if (running) {
+                setMenu(undefined);
+                return;
+              }
               setMenu(menu === "model" ? undefined : "model");
             }}
             title={running ? TEXT.composer.pillLocked : TEXT.composer.modelSelect}

@@ -132,6 +132,11 @@ test("run_shell describes PTC batches and the target-specific Windows shell cont
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [], executePython: async () => ({}) as PythonExecutionResult,
     executeShell: async () => ({}) as ShellExecutionResult,
+    mcpTools: [{
+      description: "Search arXiv.", displayName: "arXiv: search", execute: async () => ({}),
+      inputSchema: { type: "object", properties: {} }, name: "mcp__arxiv__search",
+      ptcEligible: true, routing: { keywords: [], mode: "off", priority: 0 }, sourceId: "arxiv", toolId: "search",
+    }],
     runnerReadiness: {
       check: async () => ({
         checkedAt: "2026-10-31T00:00:00.000Z", connected: true, ready: true,

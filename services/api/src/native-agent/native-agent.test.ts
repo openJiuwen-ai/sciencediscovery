@@ -37,6 +37,7 @@ import {
 } from "./index.js";
 import type { ModelTurn, WireToolSpec } from "@sciencediscovery/model";
 import { RunnerUnavailableError } from "@sciencediscovery/workspace";
+import { CONFIGURATION_CONNECTOR_DIRECT_INSTRUCTIONS, CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS, configurationConnectorInstructions } from "../configuration/connector-directory.js";
 
 for (const shouldWait of [false, true]) {
   test(`Runner failure leaves the loop decision to the model (wait=${shouldWait})`, async () => {
@@ -80,6 +81,85 @@ for (const shouldWait of [false, true]) {
     } finally { restore(); }
   });
 }
+
+test("native eager tools never receive tool_search discovery guidance", async () => {
+  const base = workspace();
+  const unused = async (): Promise<never> => { throw new Error("unused"); };
+  const refuse = (): never => { throw new Error("unused"); };
+  const calls: StreamerCall[] = [];
+  const restore = setModelTurnStreamerForTest(async (_endpoint, systemPrompt, history, tools) => {
+    calls.push({ history: history as AgentHistoryMessage[], systemPrompt, tools });
+    return textTurn("Inspected tools.");
+  });
+  const options = {
+    ...base,
+    workflowInstructions: configurationConnectorInstructions("native"),
+    sandboxNetwork: { request: unused },
+    directoryAccess: { request: unused },
+    shellExecutions: { start: unused, wait: unused, list: () => [], get: unused, logs: unused, cancel: unused },
+    runSubagent: unused,
+    readArtifact: unused, listArtifacts: async () => [], declareArtifact: unused, materializeArtifact: unused,
+    workspaceTransfers: { workspaces: () => [], start: unused, list: () => [], get: refuse, cancel: unused },
+    extraTools: [
+      { name: "configuration", label: "Configuration", description: "Query available settings",
+        parameters: Type.Object({ action: Type.String() }),
+        async execute() { return { content: [{ type: "text", text: "{}" }] }; } },
+      { name: "subagent_files", label: "Subagent files", description: "Inspect retained task files",
+        parameters: Type.Object({}),
+        async execute() { return { content: [{ type: "text", text: "{}" }] }; } },
+      { name: "deferred_fixture", label: "Deferred fixture", description: "Fixture behind discovery",
+        parameters: Type.Object({}), deferred: true,
+        async execute() { return { content: [{ type: "text", text: "{}" }] }; } },
+    ],
+  } as NativeAgentOptions;
+  try {
+    await createNativeAgent(options).execute("Inspect the available tools.");
+    const modelTools = calls[0]!.tools as Array<{ name: string; description: string }>;
+    const byName = new Map(modelTools.map(tool => [tool.name, tool]));
+    for (const name of ["tool_search", "request_sandbox_network", "request_directory_access", "execution_status",
+      "execution_logs", "execution_cancel", "configuration", "run_shell", "task", "read_artifact", "declare_artifact",
+      "workspace_transfer", "subagent_files"]) {
+      assert.ok(byName.has(name), `${name} is visible to the native model`);
+    }
+    const runShell = byName.get("run_shell")!;
+    assert.match(runShell.description, /use request_sandbox_network or request_directory_access before requesting access/u);
+    assert.match(runShell.description, /use execution_status, execution_logs or execution_cancel to inspect logs or cancel/u);
+    const task = byName.get("task")!;
+    assert.match(task.description, /use declare_artifact directly/u);
+    assert.match(task.description, /use subagent_files after interruption/u);
+    for (const tool of modelTools) {
+      if (tool.name === "tool_search") continue;
+      assert.doesNotMatch(tool.description, /\btool_search\b/u,
+        `native eager tool ${tool.name} must not be described as hidden behind tool_search`);
+    }
+    assert.ok(calls[0]!.systemPrompt.includes(CONFIGURATION_CONNECTOR_DIRECT_INSTRUCTIONS));
+    assert.doesNotMatch(calls[0]!.systemPrompt,
+      /discover the sandbox-network or directory authorization tool with tool_search|discover the network or directory authorization tools with tool_search|discover the execution management tools with tool_search|discover the configuration capability with tool_search|discover the workspace editor/u);
+  } finally {
+    restore();
+  }
+});
+
+test("executor configuration guidance uses direct wording for native and discovery for deferred executors", () => {
+  const direct = configurationConnectorInstructions("native");
+  assert.equal(direct, CONFIGURATION_CONNECTOR_DIRECT_INSTRUCTIONS);
+  assert.match(direct, /use the configuration tool/u);
+  assert.doesNotMatch(direct, /tool_search/u);
+  for (const executorName of ["jiuwenswarm", "hyperbot", "other"]) {
+    const discovery = configurationConnectorInstructions(executorName);
+    assert.equal(discovery, CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS, `${executorName} uses discovery wording`);
+    assert.match(discovery, /discover the configuration capability with tool_search/u);
+  }
+  const base = workspace();
+  const nativeOptions = { ...base, workflowInstructions: direct } as NativeAgentOptions;
+  const nativeNames = new Set(buildTools(nativeOptions).map(tool => tool.name));
+  const nativePrompt = composeSystemPrompt(nativeOptions, nativeNames, []).systemPrompt;
+  assert.ok(nativePrompt.includes(direct), "native prompt keeps the selected direct configuration guidance");
+  assert.doesNotMatch(nativePrompt, /discover the configuration capability with tool_search/u);
+  const deferredOptions = { ...base, workflowInstructions: configurationConnectorInstructions("jiuwenswarm") } as NativeAgentOptions;
+  const deferredPrompt = composeSystemPrompt(deferredOptions, nativeNames, []).systemPrompt;
+  assert.ok(deferredPrompt.includes(CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS), "deferred executor prompt keeps discovery guidance");
+});
 
 test("native external workspace hides direct tools and states the limit in the prompt", () => {
   const base = workspace();
@@ -211,6 +291,9 @@ for (const querySettings of [false, true]) {
         assert.equal(history.split("Repeated tool failures:").length - 1, 1);
         assert.match(history, /reassess the original task and the actual errors/u);
         assert.match(history, /other repairs remain valid/u);
+        assert.match(history, /consider configuration\(search\)/u);
+        assert.doesNotMatch(history, /discover the configuration tool with tool_search/u,
+          "native eager configuration guidance must not send the model to tool_search");
         assert.equal(queries, 0, "the host must not search or propose on the model's behalf");
         return querySettings ? toolTurn("configuration", { action: "search", query: "network proxy" }, "lookup-settings")
           : textTurn("I will use another repair without changing settings.");

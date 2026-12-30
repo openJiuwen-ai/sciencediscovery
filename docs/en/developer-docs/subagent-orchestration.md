@@ -46,8 +46,12 @@ checks their existence and non-empty content. `brief.version` is server-owned an
 is omitted from the model schema; legacy client values remain accepted and ignored
 by storage normalization.
 
-The specialist catalog appears once, in `task.specialistId`, with stable IDs,
-descriptions, skills and connectors. The system prompt does not repeat the roster.
+On native and non-compact prompts, the specialist catalog appears once in
+`task.specialistId`, with stable IDs, descriptions, skills and connectors, and the
+system prompt does not repeat the roster. On Hyperbot's compact `task` schema,
+`task.specialistId` keeps the selectable specialist IDs and points to the
+deferred `list_specialists` tool, which returns the full specialist and workflow
+catalog on demand through `tool_search`.
 Explicit `specialistId` selects specialist instructions, capabilities and runtime;
 omission inherits the session specialist. `subagent_type` remains a compatible
 preset/skill label: `general` and `general-purpose` select the general preset;

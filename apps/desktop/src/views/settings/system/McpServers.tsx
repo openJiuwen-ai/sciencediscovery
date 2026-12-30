@@ -806,6 +806,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                   </Row>
                   <Row hint={TEXT.settings.system.mcp.optional} title={TEXT.settings.system.mcp.cwd}>
                     <input
+                      aria-label={TEXT.settings.system.mcp.cwd}
                       className="field-input"
                       onChange={(event) => change({ cwd: event.target.value })}
                       value={current.cwd}
@@ -846,6 +847,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                     <>
                       <Row hint={TEXT.settings.system.mcp.optional} title={TEXT.settings.system.mcp.clientId}>
                         <input
+                          aria-label={TEXT.settings.system.mcp.clientId}
                           className="field-input"
                           onChange={(event) => change({
                             oauth: { ...current.oauth, clientId: event.target.value },
@@ -860,6 +862,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                         title={TEXT.settings.system.mcp.clientSecret}
                       >
                         <input
+                          aria-label={TEXT.settings.system.mcp.clientSecret}
                           autoComplete="off"
                           className="field-input"
                           onChange={(event) => change({
@@ -871,6 +874,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                       </Row>
                       <Row hint={TEXT.settings.system.mcp.optional} title={TEXT.settings.system.mcp.scope}>
                         <input
+                          aria-label={TEXT.settings.system.mcp.scope}
                           className="field-input"
                           onChange={(event) => change({
                             oauth: { ...current.oauth, scope: event.target.value },
@@ -880,6 +884,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                       </Row>
                       <Row hint={TEXT.settings.system.mcp.optional} title={TEXT.settings.system.mcp.metadataUrl}>
                         <input
+                          aria-label={TEXT.settings.system.mcp.metadataUrl}
                           className="field-input"
                           onChange={(event) => change({
                             oauth: { ...current.oauth, clientMetadataUrl: event.target.value },
@@ -889,6 +894,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                       </Row>
                       <Row title={TEXT.settings.system.mcp.callback}>
                         <input
+                          aria-label={TEXT.settings.system.mcp.callback}
                           className="field-input"
                           readOnly
                           value={`${window.location.origin}/api/mcp/oauth/callback`}
