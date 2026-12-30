@@ -1,0 +1,49 @@
+diff --git a/services/api/src/evolution/store.test.ts b/services/api/src/evolution/store.test.ts
+index 0e2bd8af9..3ecc2984f 100644
+--- a/services/api/src/evolution/store.test.ts
++++ b/services/api/src/evolution/store.test.ts
+@@ -374,3 +374,44 @@ test("the session sidebar listing skips a corrupt run record and keeps the healt
+     await rm(dataDir, { force: true, recursive: true });
+   }
+ });
++
++// --- issue #3163 strict candidates -----------------------------------------
++
++test("appending after a torn events tail keeps the new event readable", async () => {
++  const dataDir = temporaryDataDir("issue-3163-torn-append");
++  const store = new EvolutionStore(dataDir);
++  try {
++    await store.initialize();
++    const run = await store.createRun({ goal: goal(), sessionId: "s1" });
++    await store.appendEvents(run.id, makeEventRecords([LOG], 1));
++    await appendFile(store.eventLogPath(run.id), '{"sequence":2,"createdAt":"2026-0', "utf8");
++    const appended = await store.appendEvents(run.id, makeEventRecords([LOG], 2));
++    assert.equal(appended.applied.length, 1);
++    assert.deepEqual((await store.readEvents(run.id)).map((record) => record.sequence), [1, 2]);
++    assert.equal((await store.readRun(run.id))?.lastSeq, 2);
++  } finally {
++    await rm(dataDir, { force: true, recursive: true });
++  }
++});
++
++test("a stale watermark does not duplicate an already-written event", async () => {
++  const dataDir = temporaryDataDir("issue-3163-stale-watermark");
++  const store = new EvolutionStore(dataDir);
++  try {
++    await store.initialize();
++    const run = await store.createRun({ goal: goal(), sessionId: "s1" });
++    await store.appendEvents(run.id, makeEventRecords([LOG], 1));
++    // Crash window: the event reached the log, the watermark update did not.
++    await appendFile(
++      store.eventLogPath(run.id),
++      `${JSON.stringify({ createdAt: "2026-08-19T00:00:00.000Z", event: LOG, sequence: 2 })}\n`,
++      "utf8",
++    );
++    await store.appendEvents(run.id, makeEventRecords([LOG], 2));
++    const sequences = (await store.readEvents(run.id)).map((record) => record.sequence);
++    assert.deepEqual(sequences, [1, 2], "the already-written sequence must not be appended twice");
++    assert.equal((await store.readRun(run.id))?.lastSeq, 2);
++  } finally {
++    await rm(dataDir, { force: true, recursive: true });
++  }
++});
