@@ -315,3 +315,317 @@ test("E2E-M07-15 an Evidence citation renders every source type, metadata and a 
   });
   expect(pageErrors).toEqual([]);
 });
+
+/**
+ * E2E-META
+ * Purpose: Keep the deterministic regression for evidence/artifact references carried by a plain chat reply (not only report artifacts), pinned versions, provenance and reload resolution (G-M07-01).
+ * Steps:
+ *   1. Open a Session whose assistant message carries artifact and Evidence references and press each reference chip inside the reply.
+ *   2. Verify the pinned artifact version, provenance and Evidence card resolve from the chat message.
+ *   3. Reload the page and confirm both references still open their pinned details.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture access token only
+ * CostSideEffects: isolated browser state only
+ */
+test("E2E-M07-GAP-01 a plain chat reply's artifact and Evidence references open pinned details and survive reload", async ({ page }) => {
+  test.setTimeout(90_000);
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const ARTIFACT_ID = "chat-artifact";
+  const V1_ID = "chat-artifact-v1";
+  const V2_ID = "chat-artifact-v2";
+  const EVIDENCE_ID = "chat-evidence";
+  const artifact = (version: number, versionId: string, currentVersion: number): JsonRecord => ({
+    artifact: {
+      createdAt: "2026-10-01T08:00:00.000Z",
+      createdInSessionId: SESSION,
+      createdInSessionTitle: TITLE,
+      currentVersion,
+      id: ARTIFACT_ID,
+      kind: "table",
+      logicalName: "结果.csv",
+      name: "结果.csv",
+      origin: "run",
+      projectId: "project-1",
+      sessionId: SESSION,
+      updatedAt: "2026-10-01T09:00:00.000Z",
+    },
+    version: {
+      artifactId: ARTIFACT_ID,
+      content: { hash: `sha256:chat-v${version}`, size: 20 },
+      createdAt: `2026-10-01T0${version}:00:00.000Z`,
+      executionRunIds: [],
+      id: versionId,
+      inputArtifactVersionIds: [],
+      mediaType: "text/csv",
+      projectId: "project-1",
+      sessionId: SESSION,
+      sourcePath: `/runs/${versionId}/结果.csv`,
+      version,
+    },
+  });
+  const v1 = artifact(1, V1_ID, 2);
+  const v2 = artifact(2, V2_ID, 2);
+  const provenanceFor = (versionRecord: JsonRecord, version: number): JsonRecord => ({
+    code: [{ code: `print('chat v${version}')`, language: "python", runId: `run-chat${version}`, tool: "python" }],
+    dependencies: [],
+    environments: [],
+    executionLog: [{
+      exitCode: 0,
+      finishedAt: "2026-10-01T08:30:00.000Z",
+      processEnvironment: null,
+      runId: `run-chat${version}`,
+      status: "succeeded",
+      stderr: "",
+      stdout: `chat v${version} log`,
+      workingDirectory: `/runs/chat${version}`,
+    }],
+    messages: [],
+    review: [],
+    version: versionRecord.version,
+  });
+  const evidence: JsonRecord = {
+    label: "Evidence",
+    id: EVIDENCE_ID,
+    sessionId: SESSION,
+    excerpt: "聊天证据",
+    createdAt: "2026-10-01T10:00:00.000Z",
+    extra: {
+      content: "聊天回复引用的证据内容。",
+      evidence_id: EVIDENCE_ID,
+      evidence_type: "measurement",
+      locator: "图 1",
+    },
+  };
+  const references = [
+    { id: ARTIFACT_ID, kind: "artifact", label: "artifact1", version: 1 },
+    { id: EVIDENCE_ID, kind: "evidence", label: "evidence1" },
+  ];
+  await installMockApi(page, {
+    artifactContents: { [V1_ID]: "样品,值\nA,旧值\n", [V2_ID]: "样品,值\nA,新值\n" },
+    artifactProvenance: { [V1_ID]: provenanceFor(v1, 1), [V2_ID]: provenanceFor(v2, 2) },
+    artifactVersions: { [`${SESSION}|${ARTIFACT_ID}`]: [v1.version, v2.version] },
+    artifactsBySession: { [SESSION]: [v2] },
+    memory: {
+      hits: [evidence],
+      pages: { [`${SESSION}|Evidence`]: { hits: [evidence] } },
+    },
+    sessions: [makeSessionWithTranscript({
+      id: SESSION,
+      messages: [
+        { content: "看一下这个引用", createdAt: "2026-10-01T08:00:00.000Z", id: "message-user", role: "user" },
+        {
+          content: "结论见 [artifact1] 与 [evidence1]。",
+          createdAt: "2026-10-01T08:01:00.000Z",
+          id: "message-assistant",
+          references,
+          role: "assistant",
+        },
+      ],
+      title: TITLE,
+    })],
+  });
+  await page.goto("/");
+  const openSession = async () => {
+    const head = page.locator(".task-head-title");
+    if (!(await head.isVisible().catch(() => false)) || await head.textContent() !== TITLE) {
+      await page.locator(".side-session-name", { hasText: TITLE }).click();
+    }
+    await expect(head).toHaveText(TITLE);
+  };
+  const reply = () => page.locator(".message.assistant").filter({ hasText: "结论见" });
+  const verifyReferences = async () => {
+    const target = reply();
+    await expect(target).toBeVisible();
+    await target.locator(".graph-chip").filter({ hasText: "artifact1" }).click();
+    const dialog = page.locator(".artifact-dialog");
+    await expect(dialog.locator("h2")).toHaveText("结果.csv");
+    await expect(dialog.getByRole("combobox", { name: "产物版本" })).toHaveValue(V1_ID);
+    await expect(dialog.locator(".data-table tbody")).toContainText("旧值");
+    await expect(dialog.locator(".data-table tbody")).not.toContainText("新值");
+    await dialog.getByRole("button", { name: "溯源" }).click();
+    await expect(dialog.locator(".memory-log-body")).toContainText("chat v1 log");
+    await expect(dialog.locator(".memory-log-body")).not.toContainText("chat v2 log");
+    await expect(dialog.locator(".memory-code")).toContainText("print('chat v1')");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+
+    await target.locator(".graph-chip").filter({ hasText: "evidence1" }).click();
+    const card = page.locator(".memory-dialog");
+    await expect(card.locator(".evidence-title")).toHaveText("聊天回复引用的证据内容。");
+    await expect(card).toContainText("图 1");
+    await expect(card.getByRole("button", { name: "删除这条记忆" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(card).toHaveCount(0);
+  };
+
+  await openSession();
+  await verifyReferences();
+
+  // A reload rebuilds the transcript from stored message references.
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator(".app-shell")).toBeVisible();
+  await openSession();
+  await verifyReferences();
+  expect(pageErrors).toEqual([]);
+});
+
+/**
+ * E2E-META
+ * Purpose: Keep the deterministic regression for deleting a cross-session shared Evidence from another Session's report and checking both citations afterwards (G-M07-16).
+ * Steps:
+ *   1. Seed two Sessions in one Project whose reports both cite an Evidence owned by the first Session.
+ *   2. Open the second Session's report chip, read the shared Evidence, delete it through the card and inspect the delete scope.
+ *   3. Confirm both reports now show the not-found card while an unrelated Evidence remains and no second delete is sent.
+ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
+ * Type: mocked
+ * LLM: none; model behavior is deterministic fixture data.
+ * WebSearch: none
+ * PaperSources: none
+ * MCP: none
+ * OtherExternal: none
+ * Credentials: fixture access token only
+ * CostSideEffects: isolated browser state only
+ */
+test("E2E-M07-GAP-16 deleting shared Evidence from another Session's report scopes to its owner and clears both citations", async ({ page }) => {
+  test.setTimeout(90_000);
+  const OWNER_TITLE = "证据归属会话";
+  const READER_TITLE = "引用阅读会话";
+  const SHARED_ID = "evidence-shared-gap16";
+  const KEEP_ID = "evidence-unrelated-gap16";
+  const shared: JsonRecord = {
+    label: "Evidence",
+    id: SHARED_ID,
+    sessionId: SESSION,
+    excerpt: "跨会话共享证据",
+    createdAt: "2026-10-01T10:00:00.000Z",
+    extra: { content: "跨会话共享证据内容。", evidence_id: SHARED_ID, evidence_type: "measurement", locator: "表 1" },
+  };
+  const unrelated: JsonRecord = {
+    label: "Evidence",
+    id: KEEP_ID,
+    sessionId: SESSION,
+    excerpt: "无关证据",
+    createdAt: "2026-10-01T10:05:00.000Z",
+    extra: { content: "无关证据内容。", evidence_id: KEEP_ID, evidence_type: "observation", locator: "表 2" },
+  };
+  const reportFor = (sessionId: string, title: string, logicalName: string, versionId: string, references: JsonRecord[]): JsonRecord => ({
+    artifact: {
+      createdAt: "2026-10-01T08:00:00.000Z",
+      createdInSessionId: sessionId,
+      createdInSessionTitle: title,
+      currentVersion: 1,
+      id: `artifact-report-${logicalName}`,
+      kind: "markdown",
+      logicalName,
+      name: logicalName,
+      origin: "run",
+      projectId: "project-1",
+      sessionId,
+      updatedAt: "2026-10-01T09:00:00.000Z",
+    },
+    version: {
+      artifactId: `artifact-report-${logicalName}`,
+      content: { hash: `sha256:${versionId}`, size: 20 },
+      createdAt: "2026-10-01T09:00:00.000Z",
+      executionRunIds: [],
+      id: versionId,
+      inputArtifactVersionIds: [],
+      mediaType: "text/markdown",
+      projectId: "project-1",
+      references,
+      sessionId,
+      sourcePath: `/runs/${versionId}/${logicalName}`,
+      version: 1,
+    },
+  });
+  const sharedRef = [{ id: SHARED_ID, kind: "evidence", label: "e1" }];
+  const ownerReport = reportFor(SESSION, OWNER_TITLE, "owner-report.md", "owner-report-v1", sharedRef);
+  const readerReport = reportFor(OTHER_SESSION, READER_TITLE, "reader-report.md", "reader-report-v1", sharedRef);
+  const mock = await installMockApi(page, {
+    artifactContents: {
+      "owner-report-v1": "# 归属报告\n\n证据见 [e1]。\n",
+      "reader-report-v1": "# 阅读报告\n\n引用见 [e1]。\n",
+    },
+    artifactVersions: {
+      [`${SESSION}|artifact-report-owner-report.md`]: [ownerReport.version],
+      [`${OTHER_SESSION}|artifact-report-reader-report.md`]: [readerReport.version],
+    },
+    artifactsBySession: { [SESSION]: [ownerReport], [OTHER_SESSION]: [readerReport] },
+    memory: {
+      hits: [shared, unrelated],
+      pages: {
+        [`${OTHER_SESSION}|Evidence`]: { hits: [] },
+        [`${SESSION}|Evidence`]: { hits: [shared, unrelated] },
+        "unscoped|Evidence": { hits: [shared] },
+      },
+    },
+    sessions: [
+      makeSessionWithTranscript({ id: SESSION, title: OWNER_TITLE }),
+      makeSessionWithTranscript({ id: OTHER_SESSION, title: READER_TITLE }),
+    ],
+  });
+  const openReport = async (sessionTitle: string, reportName: string, body: string) => {
+    await page.locator(".side-session-name", { hasText: sessionTitle }).click();
+    await expect(page.locator(".task-head-title")).toHaveText(sessionTitle);
+    const panel = page.locator(".workspace-panel");
+    if (!(await panel.isVisible().catch(() => false))) await page.getByRole("button", { name: "工作区面板" }).click();
+    await expect(panel).toBeVisible();
+    await panel.getByRole("tab", { name: "产物" }).click();
+    await panel.getByRole("button", { name: reportName }).click();
+    await expect(panel.locator(".doc-body")).toContainText(body);
+    return panel;
+  };
+  const card = page.locator(".memory-dialog");
+  const submitDelete = async () => {
+    await card.getByRole("button", { name: "删除这条记忆" }).click();
+    const confirm = page.locator(".modal-panel").filter({ hasText: "删除这条记忆？" });
+    await expect(confirm).toBeVisible();
+    await confirm.getByRole("button", { name: "删除", exact: true }).click();
+    await expect(card).toHaveCount(0);
+  };
+  await page.goto("/");
+
+  // The reader Session resolves the shared Evidence without a Session on the
+  // citation: the scoped read misses and one unscoped read finds the owner node.
+  let panel = await openReport(READER_TITLE, "reader-report.md", "引用见");
+  await panel.locator(".graph-chip").filter({ hasText: "e1" }).click();
+  await expect(card.locator(".evidence-title")).toHaveText("跨会话共享证据内容。");
+  const scopedReads = mock.calls
+    .filter((call) => call.path === "/api/memory/query/by-node-type")
+    .map((call) => JSON.parse(call.body ?? "{}") as { session_id?: string } | undefined);
+  const readerReadIndex = scopedReads.findIndex((body) => body?.session_id === OTHER_SESSION);
+  const unscopedIndex = scopedReads.findIndex((body) => body?.session_id === undefined);
+  expect(readerReadIndex, "the report's own Session is read first").toBeGreaterThanOrEqual(0);
+  expect(unscopedIndex, "an unscoped read follows the scoped miss").toBeGreaterThan(readerReadIndex);
+  await submitDelete();
+
+  const deleteCalls = mock.calls.filter((call) => call.path === "/api/memory/delete/node");
+  expect(deleteCalls).toHaveLength(1);
+  expect(JSON.parse(deleteCalls[0]!.body!)).toEqual({
+    node_id: SHARED_ID,
+    node_type: "Evidence",
+    session_id: SESSION,
+  });
+  expect(mock.state.memoryHits.map((hit) => hit.id)).toContain(KEEP_ID);
+  expect(mock.state.memoryHits.map((hit) => hit.id)).not.toContain(SHARED_ID);
+
+  // Both reports now resolve the same citation to "not found"; the unrelated
+  // Evidence is still retained.
+  await panel.locator(".graph-chip").filter({ hasText: "e1" }).click();
+  await expect(card).toContainText("没有找到这条记忆");
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  panel = await openReport(OWNER_TITLE, "owner-report.md", "证据见");
+  await panel.locator(".graph-chip").filter({ hasText: "e1" }).click();
+  await expect(card).toContainText("没有找到这条记忆");
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  expect(mock.calls.filter((call) => call.path === "/api/memory/delete/node")).toHaveLength(1);
+});
