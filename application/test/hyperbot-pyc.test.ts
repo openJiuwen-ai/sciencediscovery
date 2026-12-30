@@ -334,7 +334,7 @@ test("precompileWorkerBytecode writes runtime-neutral co_filenames that hit afte
       "sys.addaudithook(audit)",
       "sys.path.insert(0, sys.argv[1])",
       "import openai.m0 as mod",
-      "print(json.dumps({'filename': mod.hello.__code__.co_filename, 'cached': mod.__cached__, 'compiled': compiled}))",
+      "print(json.dumps({'filename': mod.hello.__code__.co_filename, 'cached': mod.__spec__.cached, 'compiled': compiled}))",
     ].join("\n"), sitePackages, sitePackages], {
       encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONNOUSERSITE: "1" },
     });
