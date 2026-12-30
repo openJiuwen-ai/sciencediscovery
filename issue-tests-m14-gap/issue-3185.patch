@@ -1,0 +1,41 @@
+diff --git a/apps/desktop/tests/background-tasks-ui.test.tsx b/apps/desktop/tests/background-tasks-ui.test.tsx
+index 0bbb52b7a..9370003d8 100644
+--- a/apps/desktop/tests/background-tasks-ui.test.tsx
++++ b/apps/desktop/tests/background-tasks-ui.test.tsx
+@@ -538,3 +538,36 @@ test("B5: older stored shapes, non-string keys and quota write failures keep the
+     delete (globalThis as { localStorage?: unknown }).localStorage;
+   }
+ });
++
++
++// Archived strict test for #3185 (M14 gap scan B5): valid JSON of an older or
++// unexpected shape must fall back to defaults instead of crashing the effect.
++test("issue-3185: stored null or non-array dismissed state falls back without crashing", async () => {
++  const store = new Map<string, string>();
++  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
++    getItem: (key: string) => store.get(key) ?? null,
++    setItem: (key: string, value: string) => { store.set(key, value); },
++    removeItem: (key: string) => { store.delete(key); },
++  } });
++  try {
++    for (const stored of [
++      "null",
++      '{"dismissed":123}',
++      '{"dismissed":{"a":1}}',
++    ]) {
++      store.set("background-tasks:session-1", stored);
++      const view = await mountBar([runningEvolve, completedExecution]);
++      try {
++        await openPopover(view);
++        assert.ok(text(oneByClass(view, "background-tasks-popover")).includes("提升催化剂稳定性"));
++        await click(oneByClass(view, "background-tasks-group-toggle"));
++        await click(oneByClass(view, "background-tasks-clear"));
++        assert.equal(view.root.findAll((node) => node.props["data-task-key"] === "execution:x1").length, 0);
++      } finally {
++        await act(async () => { view.unmount(); });
++      }
++    }
++  } finally {
++    delete (globalThis as { localStorage?: unknown }).localStorage;
++  }
++});

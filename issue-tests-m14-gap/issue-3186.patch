@@ -1,0 +1,42 @@
+diff --git a/services/api/src/notification-dispatch.test.ts b/services/api/src/notification-dispatch.test.ts
+index 0a5dd03bc..13aae8439 100644
+--- a/services/api/src/notification-dispatch.test.ts
++++ b/services/api/src/notification-dispatch.test.ts
+@@ -229,3 +229,37 @@ test("F5: an enqueue that returns no run keeps notices unread and retries once w
+   assert.equal(attempts.length, 2, "an acknowledged batch is never woken again");
+   dispatcher.close();
+ });
++
++
++// Archived strict test for #3186 (M14 gap scan C2): concurrent dispatchers
++// sharing one inbox must enqueue at most one wake run per unread notice.
++test("issue-3186: two concurrent dispatchers enqueue one wake run for one unread notice", async (t) => {
++  const db = new DatabaseSync(":memory:"); t.after(() => db.close());
++  const notifications = new AgentNotifications(db, () => false, () => 1_000);
++  const owner = { sessionId: "session", agentId: "main" };
++  const runs: SessionRun[] = [];
++  const store = { notifications, getSession: () => ({}), listSessionRuns: async () => runs } as unknown as SessionStore;
++  let attempts = 0;
++  let release!: () => void;
++  const gate = new Promise<void>((done) => { release = done; });
++  const enqueue = async (batch: ReturnType<typeof notifications.prepareDelivery> & object) => {
++    attempts += 1;
++    await gate;
++    const run = { status: "queued", notificationDelivery: batch } as SessionRun;
++    runs.push(run);
++    return run;
++  };
++  const first = new NotificationDispatcher(store, enqueue, () => {});
++  const second = new NotificationDispatcher(store, enqueue, () => {});
++  notifications.background(owner, "job", "finished");
++  const firstTick = first.tick();
++  const secondTick = second.tick();
++  await new Promise((done) => setTimeout(done, 20));
++  release();
++  await Promise.all([firstTick, secondTick]);
++  assert.equal(attempts, 1, "one unread notice must produce one wake run across dispatchers");
++  assert.equal(runs.length, 1);
++  assert.equal(notifications.unread(owner).length, 1);
++  first.close();
++  second.close();
++});
