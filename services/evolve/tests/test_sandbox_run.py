@@ -115,3 +115,78 @@ def test_run_candidate_reports_a_stop_as_a_stopped_candidate_not_a_crash() -> No
     )
     assert payload["ok"] is False
     assert payload["error"] == "the search was stopped"
+
+
+def test_a_timeout_kills_what_the_process_spawned(tmp_path: Path) -> None:
+    """A timeout has to end the whole tree, not only the process it waited on.
+
+    A candidate that spawns helpers and then runs past its budget used to leave
+    those helpers writing into the scratch directory after the evaluation had
+    already been reported as timed out.
+    """
+    pid_file = tmp_path / "child.pid"
+    parent = (
+        "import subprocess, sys, time\n"
+        f"child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "time.sleep(60)\n"
+    )
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_killable([sys.executable, "-c", parent], cwd=tmp_path, env=dict(os.environ),
+                     timeout=1.5, should_stop=lambda: False)
+    assert time.monotonic() - started < 10.0, "the timeout stopped waiting for the tree"
+    child = int(pid_file.read_text())
+    for _ in range(20):
+        if not _pid_alive(child):
+            break
+        time.sleep(0.1)
+    assert not _pid_alive(child), "the grandchild outlived the candidate timeout"
+
+
+def test_windows_kill_walks_the_whole_tree_with_taskkill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows has no process group to signal, so the kill must ask taskkill
+    for the tree. Asserting the argv is the part a POSIX host can run."""
+    from sciencediscovery_evolve import sandbox_run
+
+    calls: list[list[str]] = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(list(argv))
+        assert kwargs.get("check") is False
+        assert kwargs.get("timeout") == 10
+        return None
+
+    killed: list[bool] = []
+
+    class FakeProcess:
+        pid = 4242
+
+        def kill(self) -> None:
+            killed.append(True)
+
+    monkeypatch.setattr(sandbox_run.subprocess, "run", fake_run)
+    sandbox_run._kill_tree_windows(FakeProcess())  # type: ignore[arg-type]
+
+    assert calls == [["taskkill", "/PID", "4242", "/T", "/F"]]
+    assert killed == [], "the direct kill is only a fallback"
+
+
+def test_windows_kill_falls_back_to_the_direct_child(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sciencediscovery_evolve import sandbox_run
+
+    def broken_run(*_args, **_kwargs):
+        raise TimeoutError("taskkill wedged")
+
+    killed: list[bool] = []
+
+    class FakeProcess:
+        pid = 4242
+
+        def kill(self) -> None:
+            killed.append(True)
+
+    monkeypatch.setattr(sandbox_run.subprocess, "run", broken_run)
+    sandbox_run._kill_tree_windows(FakeProcess())  # type: ignore[arg-type]
+
+    assert killed == [True], "a failed taskkill still ends the direct child"

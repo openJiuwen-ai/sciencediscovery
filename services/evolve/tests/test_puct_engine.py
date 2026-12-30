@@ -409,6 +409,31 @@ def test_a_failed_candidate_still_enters_the_tree() -> None:
     assert any("drawn again" in event["message"] for event in harness.of("log"))
 
 
+def test_a_legitimately_zero_scoring_candidate_keeps_its_zero() -> None:
+    """A measured 0.0 is a score, not a missing value or a failed program.
+
+    G-边-03: dashboards distinguish evaluated/zero from unevaluated/failed, and
+    a truthy check anywhere between the domain and the event would turn a real
+    zero into "no score" and let a failed candidate masquerade as one.
+    """
+    harness = Harness(scores=[0.0])
+    harness.run(spec(expansions=1))
+
+    expanded = harness.of("expanded")[0]
+    assert expanded["valid"] is True
+    assert expanded["score"] == 0.0
+    assert "error" not in expanded
+    evaluated = harness.of("evaluated")[0]
+    assert evaluated["nodeIndex"] == 1
+    assert evaluated["reward"] == 0.0
+    assert evaluated["gateScore"] == 0.0
+    merged = harness.of("merged")[0]
+    assert merged["accepted"] is False
+    assert merged["category"] == "below-threshold"
+    assert "not evaluated" not in " ".join(event.get("message", "") for event in harness.of("log"))
+
+
+
 def test_a_constraint_violation_is_a_refusal_that_names_the_constraint() -> None:
     # A veto is a wall, not a cost: the candidate scored well and is refused
     # anyway. Under PUCT that has to look like a failed node — `-inf` keeps it out
