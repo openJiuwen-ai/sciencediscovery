@@ -42,10 +42,6 @@ async function readOsCryptKey(userData: string): Promise<string | null> {
 }
 
 async function restartAfterKeyFlush(native: { userData: string; restart: () => Promise<void> }): Promise<{ beforeKey: string | null; afterKey: string | null }> {
-  // Chromium persists safeStorage's DPAPI-wrapped AES key asynchronously in
-  // <userData>/Local State. Wait for it to land before restarting so the next
-  // process does not mint a new key and fail to decrypt account-session.bin.
-  await expect.poll(() => readOsCryptKey(native.userData), { timeout: 15_000 }).not.toBeNull();
   const beforeKey = await readOsCryptKey(native.userData);
   await native.restart();
   const afterKey = await readOsCryptKey(native.userData);

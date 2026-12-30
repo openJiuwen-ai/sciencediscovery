@@ -24,18 +24,35 @@ export const test = productTest.extend<{ native: Native; nativeEnvironment: Reco
     if (initialWizardState !== "fresh") {
       await writeFile(resolve(userData, "wizard-state.json"), JSON.stringify({ step: initialWizardState, dataDir: product.data }));
     }
-    await writeFile(wrapper, `const { app, session, Tray, ipcMain } = require('electron');\napp.setPath('userData', ${JSON.stringify(userData)});\napp.setAppPath(${JSON.stringify(resolve(root, "application"))});\nif(process.platform === "darwin") { app.setPath("home", ${JSON.stringify(resolve(directory, "home"))}); app.setPath("logs", ${JSON.stringify(resolve(directory, "shell-logs"))}); }\nglobalThis.round2Requests = [];\nglobalThis.round2Fetches = []; const originalFetch = globalThis.fetch; globalThis.fetch = (...args) => { globalThis.round2Fetches.push({ url: String(args[0]), at: Date.now() }); return originalFetch(...args); };\nconst originalSetTrayMenu = Tray.prototype.setContextMenu;\nTray.prototype.setContextMenu = function(menu) { globalThis.round2Tray = this; globalThis.round2TrayMenu = menu; return originalSetTrayMenu.call(this, menu); };\nconst originalHandle = ipcMain.handle;\nglobalThis.round2SignInBegins = []; globalThis.round2SignInCancels = 0;\nipcMain.handle = function(channel, handler) { if (channel === 'sd-shell:account-signin-begin') return originalHandle.call(this, channel, async (...args) => { const result = await handler(...args); globalThis.round2SignInBegins.push(result); if (globalThis.round2HoldSignInBegin) await new Promise(done => { globalThis.round2ReleaseSignInBegin = done; }); return result; }); if (channel === 'sd-shell:account-signin-cancel') return originalHandle.call(this, channel, (...args) => { globalThis.round2SignInCancels++; return handler(...args); }); return originalHandle.call(this, channel, handler); };\napp.whenReady().then(() => session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => { if (details.url.startsWith(${JSON.stringify(product.desktop + "/api/")})) globalThis.round2Requests.push({ path: new URL(details.url).pathname, authorization: details.requestHeaders.Authorization || details.requestHeaders.authorization }); callback({ requestHeaders: details.requestHeaders }); }));\nrequire(${JSON.stringify(resolve(root, "application/dist/main.cjs"))});\n`);
+    await writeFile(wrapper, `const { app, session, Tray, ipcMain } = require('electron');\napp.setPath('userData', ${JSON.stringify(userData)});\napp.setAppPath(${JSON.stringify(resolve(root, "application"))});\nif(process.platform === "darwin") { app.setPath("home", ${JSON.stringify(resolve(directory, "home"))}); app.setPath("logs", ${JSON.stringify(resolve(directory, "shell-logs"))}); }\nglobalThis.round2Requests = [];\nglobalThis.round2Fetches = []; const originalFetch = globalThis.fetch; globalThis.fetch = (...args) => { globalThis.round2Fetches.push({ url: String(args[0]), at: Date.now() }); return originalFetch(...args); };\nconst originalSetTrayMenu = Tray.prototype.setContextMenu;\nTray.prototype.setContextMenu = function(menu) { globalThis.round2Tray = this; globalThis.round2TrayMenu = menu; return originalSetTrayMenu.call(this, menu); };\nconst originalHandle = ipcMain.handle;\nglobalThis.round2SignInBegins = []; globalThis.round2SignInCancels = 0;\nipcMain.handle = function(channel, handler) { if (channel === 'sd-shell:account-signin-begin') return originalHandle.call(this, channel, async (...args) => { const result = await handler(...args); globalThis.round2SignInBegins.push(result); if (globalThis.round2HoldSignInBegin) await new Promise(done => { globalThis.round2ReleaseSignInBegin = done; }); return result; }); if (channel === 'sd-shell:account-signin-cancel') return originalHandle.call(this, channel, (...args) => { globalThis.round2SignInCancels++; return handler(...args); }); return originalHandle.call(this, channel, handler); };\nconst originalOn = ipcMain.on; globalThis.round2WroteAccountSession = false;\nipcMain.on = function(channel, listener) { if (channel === 'sd-shell:account-session-write') return originalOn.call(this, channel, (...args) => { globalThis.round2WroteAccountSession = true; return listener(...args); }); return originalOn.call(this, channel, listener); };\napp.whenReady().then(() => session.defaultSession.webRequest.onBeforeSendHeaders((details, callback) => { if (details.url.startsWith(${JSON.stringify(product.desktop + "/api/")})) globalThis.round2Requests.push({ path: new URL(details.url).pathname, authorization: details.requestHeaders.Authorization || details.requestHeaders.authorization }); callback({ requestHeaders: details.requestHeaders }); }));\nrequire(${JSON.stringify(resolve(root, "application/dist/main.cjs"))});\n`);
     const launches: ElectronApplication[] = [], messages: string[] = [];
     const executablePath = process.platform === "darwin"
       ? process.env.ROUND2_MAC_ELECTRON_EXECUTABLE || resolve(root, "application/node_modules/electron/dist/Electron.app/Contents/MacOS/Electron")
       : resolve(root, "application/node_modules/electron/dist/electron.exe");
     const nativeEnv = { ...process.env, SCIENCE_DISCOVERY_DATA_DIR: product.data, SD_SHELL_REPO: root, SD_SHELL_UI_URL: product.desktop, SD_SHELL_HEALTH_URL: `${product.origin}/api/health`, SCIENCE_AGENT_ACCOUNTS_URL: "", HTTP_PROXY: "", HTTPS_PROXY: "", ALL_PROXY: "", ...nativeEnvironment };
+    const waitForOsCryptKey = async (app: ElectronApplication) => {
+      if (process.platform !== "win32") return;
+      // Chromium persists safeStorage's DPAPI-wrapped AES key asynchronously in
+      // <userData>/Local State. Only wait when this process actually encrypted
+      // an account session value, so corrupt-container tests are unaffected.
+      const wrote = await app.evaluate(() => Boolean((globalThis as { round2WroteAccountSession?: boolean }).round2WroteAccountSession)).catch(() => false);
+      if (!wrote) return;
+      await expect.poll(async () => {
+        try {
+          const parsed = JSON.parse(await readFile(resolve(userData, "Local State"), "utf8")) as { os_crypt?: { encrypted_key?: unknown } };
+          return typeof parsed.os_crypt?.encrypted_key === "string" && parsed.os_crypt.encrypted_key.length > 0;
+        } catch {
+          return false;
+        }
+      }, { timeout: 15_000 }).toBe(true);
+    };
     const stop = async (app: ElectronApplication) => {
       // app.close() closes the window, which the production Windows tray
       // handler cancels. Destroy test windows before requesting the real quit
       // lifecycle so will-quit still releases export/sign-in resources.
       let child; try { child = app.process(); } catch { return; }
       if (child.exitCode !== null) return;
+      await waitForOsCryptKey(app);
       const electronPid = await app.evaluate(() => process.pid);
       await app.evaluate(({ BrowserWindow }) => { for (const window of BrowserWindow.getAllWindows()) window.destroy(); }).catch(() => {});
       await app.close();
@@ -84,6 +101,7 @@ export const test = productTest.extend<{ native: Native; nativeEnvironment: Reco
         const code = await new Promise<number | null>((done, reject) => { const timer = setTimeout(() => { child.kill(); reject(new Error("Second native launch did not exit")); }, 15_000); child.once("exit", code => { clearTimeout(timer); done(code); }); });
         return { code, output };
       }, restartFromTray: async () => {
+        await waitForOsCryptKey(current.app);
         const electronPid = await current.app.evaluate(() => process.pid);
         await current.app.evaluate(({ BrowserWindow }) => {
           const tray = (globalThis as any).round2Tray, menu = (globalThis as any).round2TrayMenu;
