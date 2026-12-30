@@ -2371,9 +2371,7 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
     };
     tools.push(requestDirectory);
   }
-  // Direct host execution is refused at runtime for external workspace
-  // Projects, so never offer its tools there; the prompt states the same limit.
-  if (options.directExecution && !options.workspaceExternalRoot) {
+  if (options.directExecution) {
     const consentParameters = Type.Object({ operation_id: Type.Optional(Type.String()), runner_id: Type.Optional(runnerIdParameter), command: Type.String({ minLength: 1, maxLength: 20000 }), cwd: Type.String() });
     const consent: AgentTool<typeof consentParameters> = {
       name: "request_direct_execution", label: "Request host execution consent", parameters: consentParameters,

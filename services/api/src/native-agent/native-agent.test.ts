@@ -161,7 +161,7 @@ test("executor configuration guidance uses direct wording for native and discove
   assert.ok(deferredPrompt.includes(CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS), "deferred executor prompt keeps discovery guidance");
 });
 
-test("native external workspace hides direct tools and states the limit in the prompt", () => {
+test("native external workspace exposes local direct tools", () => {
   const base = workspace();
   const options = {
     ...base,
@@ -172,13 +172,13 @@ test("native external workspace hides direct tools and states the limit in the p
     },
   } as NativeAgentOptions;
   const toolNames = new Set(buildTools(options).map((tool) => tool.name));
-  assert.equal(toolNames.has("request_direct_execution"), false);
-  assert.equal(toolNames.has("run_direct_shell"), false);
+  assert.equal(toolNames.has("request_direct_execution"), true);
+  assert.equal(toolNames.has("run_direct_shell"), true);
   assert.equal(toolNames.has("run_shell"), true);
   const { systemPrompt } = composeSystemPrompt(options, toolNames, []);
   assert.match(systemPrompt, /external host workspace folder/);
-  assert.match(systemPrompt, /Direct host execution \(request_direct_execution \/ run_direct_shell\) is not available for an external workspace Project/);
-  assert.doesNotMatch(systemPrompt, /Sandbox and direct tools are peers/);
+  assert.match(systemPrompt, /Only the local Runner/);
+  assert.match(systemPrompt, /Sandbox and direct tools are peers/);
 });
 
 test("a native run follows a model token rotated between its turns", async () => {

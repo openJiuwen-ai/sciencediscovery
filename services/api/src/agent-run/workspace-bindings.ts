@@ -772,7 +772,7 @@ export function createWorkspaceExecutionBindings(
     return job;
   };
   // Per-binding tickets cannot be inherited by a child or a later Agent run.
-  const directTickets = new Map<string, { command: string; cwd: string; target: string; account: string; workspaceRoot: string; runnerId: string; runnerWorkspaceKey?: string; grantId?: string }>();
+  const directTickets = new Map<string, { command: string; cwd: string; target: string; account: string; workspaceRoot: string; runnerId: string; runnerWorkspaceKey?: string; externalScopeId?: string; grantId?: string }>();
   // An approval dispatches once, so a consumed id must not be reported as one
   // that never existed. Keep a bounded record of this run's consumed ids.
   const consumedDirectTickets = new Set<string>();
@@ -786,8 +786,8 @@ export function createWorkspaceExecutionBindings(
   };
   const directScope = async (runnerId: string, cwdValue: string, signal?: AbortSignal) => {
     signal?.throwIfAborted();
-    if (externalWorkspaceProject) {
-      throw new Error("Direct host execution is not available for an external workspace Project; run the command in the sandboxed workspace instead");
+    if (options.externalWorkspaceProject) {
+      throw new Error("Direct host execution is unavailable to subagents of external workspace Projects");
     }
     const target = resolveExecutionTarget(runnerId);
     options.store.assertSessionWritable(options.sessionId);
@@ -797,12 +797,26 @@ export function createWorkspaceExecutionBindings(
     if (options.store.shellExecutions.list(executionOwner).some(record => record.runnerId === runnerId && record.state === "unknown")) {
       throw new Error("Reconcile the unknown target execution outcome before authorizing more host side effects");
     }
+    const external = options.workspaceExternalRoot;
+    if (external) {
+      const session = options.store.getSession(options.sessionId);
+      const status = session && await options.store.projectWorkspaceStatus(session.projectId);
+      if (status?.workspaceKind !== "external" || !status.exists || !status.writable
+        || options.workspaceRoot !== external || options.store.externalRootForSession(options.sessionId) !== external) {
+        throw new Error("External workspace changed or is unavailable. Check the Project folder before requesting consent.");
+      }
+    }
     const runner = await checkRunner(runnerId, signal, true);
     if (!runner.connected) throw new Error("Direct execution requires a reachable Runner. Ask the user or network administrator to check the Runner service, connection and authentication; SSH repair is not provided.");
     const capability = await target.runnerClient.directExecutionCapability(signal, {
-      ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : { workspaceRoot: options.workspaceRoot }), cwd: cwdValue,
+      ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : { workspaceRoot: options.workspaceRoot }),
+      ...(external ? { workspaceExternalRoot: external } : {}), cwd: cwdValue,
     });
     if (!capability.available || capability.workspaceRoot === undefined || capability.cwd === undefined) throw new Error("Target direct shell workspace capability is unavailable");
+    if (external && (capability.workspaceRoot !== external || !capability.externalScopeId
+      || options.store.externalRootForSession(options.sessionId) !== external)) {
+      throw new Error("Runner did not confirm the current external workspace");
+    }
     // Re-resolve after network I/O: removal from the Session must revoke access.
     resolveExecutionTarget(runnerId);
     signal?.throwIfAborted();
@@ -810,6 +824,7 @@ export function createWorkspaceExecutionBindings(
     // or stored. A Runner that still reports "" is normalized here so the card,
     // the description and the ticket can never carry different roots (#1696).
     return { cwd: capability.cwd || ".", workspaceRoot: capability.workspaceRoot, target: capability.target, account: capability.account,
+      ...(external ? { externalScopeId: capability.externalScopeId } : {}),
       runnerId, ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}) };
   };
   const common: ExecutionBindings = {
@@ -830,6 +845,7 @@ export function createWorkspaceExecutionBindings(
           summary: `DIRECT HOST EXECUTION: Runner ${scope.runnerId}, ${scope.target}, account ${scope.account}, workspace ${scope.workspaceRoot}, cwd ${scope.cwd}. No sandbox filesystem, process or network isolation; host credentials may be accessible. Host effects cannot all be tracked or rolled back. Allow similar covers this kind of command — the program plus its declared subcommands, or the exact line for a program with no declared subcommand — for the rest of this Session on this same Runner, target, account, workspace and cwd, until it is revoked; a flag before the subcommand is complete, a chained line or a wrapped line is covered only as itself. There is no fixed TTL. Approval does not execute. Command:\n${input.command}`,
           description: {
             account: scope.account, command: input.command, cwd: scope.cwd, kind: "direct-host",
+            ...(scope.externalScopeId ? { externalScopeId: scope.externalScopeId } : {}),
             runnerId: scope.runnerId, target: scope.target, workspaceRoot: scope.workspaceRoot, ...permissionScope(),
           } });
         signal?.throwIfAborted();
@@ -863,7 +879,8 @@ export function createWorkspaceExecutionBindings(
         directTickets.delete(input.authorizationId);
         noteConsumedDirectTicket(input.authorizationId);
         const scope = await directScope(ticket.runnerId, input.cwd, signal);
-        if (scope.runnerWorkspaceKey !== ticket.runnerWorkspaceKey || scope.cwd !== ticket.cwd || scope.workspaceRoot !== ticket.workspaceRoot || scope.target !== ticket.target || scope.account !== ticket.account) throw new Error("Direct target/account/workspace changed");
+        if (scope.externalScopeId !== ticket.externalScopeId || scope.runnerWorkspaceKey !== ticket.runnerWorkspaceKey
+          || scope.cwd !== ticket.cwd || scope.workspaceRoot !== ticket.workspaceRoot || scope.target !== ticket.target || scope.account !== ticket.account) throw new Error("Direct target/account/workspace changed");
         if (ticket.grantId && options.store.getPermissionGrant(ticket.grantId)?.state !== "active") throw new Error("Direct execution grant was revoked");
         signal?.throwIfAborted();
         const directAuthorization = { authorizationId: input.authorizationId, ...scope, runId: options.executionId, agentId: options.agentId };
@@ -878,6 +895,7 @@ export function createWorkspaceExecutionBindings(
           artifactPathPrefix: options.artifactPathPrefix, parentSubagentId: options.parentSubagentId, explicitHandoff: options.explicitHandoff,
           permissionEpoch: permissionEpochForRunner(options.permission.getEpoch(), ticket.runnerId), runnerId: ticket.runnerId, runnerClient: resolveExecutionTarget(ticket.runnerId).runnerClient,
           ...(ticket.runnerWorkspaceKey ? { runnerWorkspaceKey: ticket.runnerWorkspaceKey } : {}),
+          ...(options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
           ...(resolveExecutionTarget(ticket.runnerId).remoteHostAlias ? { remoteHostAlias: resolveExecutionTarget(ticket.runnerId).remoteHostAlias } : {}),
           sessionId: options.sessionId, toolCallId, turnId: options.executionId, workspaceRoot: ticket.workspaceRoot,
         })));

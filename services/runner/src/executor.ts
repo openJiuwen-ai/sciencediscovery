@@ -2805,8 +2805,15 @@ export async function directExecutionCapability(): Promise<import("@sciencedisco
 }
 
 /** Validate the consent workspace on the machine that will execute it. No code runs. */
-export async function directExecutionWorkspace(config: Pick<ExecutorConfig, "dataDir">, root: string, cwdValue: string) {
-  const workspaceRoot = await validatedWorkspace(config.dataDir, root);
+export async function directExecutionWorkspace(
+  config: Pick<ExecutorConfig, "dataDir">, root: string, cwdValue: string, workspaceExternalRoot?: string,
+) {
+  if (workspaceExternalRoot !== undefined) {
+    if (workspaceExternalRoot !== root) throw new Error("Direct external workspace must match the local workspace root");
+    await assertExternalWorkspaceGrant(config.dataDir, workspaceExternalRoot);
+  }
+  const workspaceRoot = await validatedWorkspace(config.dataDir, root, workspaceExternalRoot ? [workspaceExternalRoot] : []);
+  if (workspaceExternalRoot && workspaceRoot !== workspaceExternalRoot) throw new Error("Direct external workspace changed");
   if (isAbsolute(cwdValue)) throw new Error("Direct cwd must be workspace-relative");
   const directory = await realpath(resolve(workspaceRoot, cwdValue));
   // "." is the one canonical form of the workspace root. An empty string is the
@@ -2816,7 +2823,14 @@ export async function directExecutionWorkspace(config: Pick<ExecutorConfig, "dat
   if (cwd === ".." || cwd.startsWith(`..${sep}`) || isAbsolute(cwd) || !(await stat(directory)).isDirectory()) {
     throw new Error("Direct cwd must be inside the approved workspace");
   }
-  return { workspaceRoot, cwd };
+  if (!workspaceExternalRoot) return { workspaceRoot, cwd };
+  // A path alone cannot distinguish a directory replaced while the card was open.
+  const identity = createHash("sha256");
+  for (const path of [workspaceRoot, directory]) {
+    const entry = await stat(path, { bigint: true });
+    identity.update(`${entry.dev}:${entry.ino}:${entry.birthtimeNs};`);
+  }
+  return { workspaceRoot, cwd, externalScopeId: identity.digest("hex") };
 }
 
 /** Only called through the separately authenticated direct-execution endpoint. */
@@ -2835,10 +2849,16 @@ export async function executeDirectShell(
     || request.environmentId || request.kernelMode === "persistent") {
     throw new Error("Direct execution requires current target/account authorization and an ephemeral shell");
   }
-  const { workspaceRoot, cwd: canonicalCwd } = await directExecutionWorkspace(config, request.workspaceRoot, authorization.cwd);
-  if (authorization.workspaceRoot !== workspaceRoot || authorization.cwd !== canonicalCwd) throw new Error("Direct workspace scope changed");
+  const validateScope = async () => {
+    if (request.workspaceExternalRoot && request.runnerWorkspaceKey !== undefined) throw new Error("External workspace requires a local Runner");
+    const scope = await directExecutionWorkspace(config, request.workspaceRoot, authorization.cwd, request.workspaceExternalRoot);
+    if (authorization.workspaceRoot !== scope.workspaceRoot || authorization.cwd !== scope.cwd
+      || authorization.externalScopeId !== scope.externalScopeId) throw new Error("Direct workspace scope changed");
+    return scope;
+  };
+  const { workspaceRoot, cwd: canonicalCwd } = await validateScope();
   const cwd = resolve(workspaceRoot, canonicalCwd);
-  const maxWorkspaceBytes = resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes");
+  const maxWorkspaceBytes = effectiveWorkspaceQuota(resolveQuotaBytes(request.maxWorkspaceBytes, config.maxWorkspaceBytes, "maxWorkspaceBytes"), request);
   const maxOutputBytes = resolveQuotaBytes(request.maxOutputBytes, config.maxOutputBytes, "maxOutputBytes");
   const cpuAffinity = await resolveRunnerCpuAffinity(request, config);
   const workspaceLimit = await workspaceLimitFor(config.dataDir, workspaceRoot, maxWorkspaceBytes);
@@ -2863,6 +2883,7 @@ export async function executeDirectShell(
   const result = await runWithinWorkspaceLimit(config.dataDir, workspaceRoot, workspaceLimit, () => runSandboxed(config, launch, [], request.code,
     executionTimeoutMs(request.executionTimeoutMs, config.execTimeoutMs), workspaceRoot, signal,
     "Direct shell execution", workspaceLimit, maxOutputBytes, "baseline", onOutput, async () => {
+      if (request.workspaceExternalRoot) await validateScope();
       signal.throwIfAborted();
       return await spawnSandboxProcess(config, launch, ["--noprofile", "--norc", "-euo", "pipefail", "-s"], "baseline");
     }));

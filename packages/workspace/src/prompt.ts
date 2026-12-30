@@ -51,8 +51,8 @@ const CITATION_CHAIN_TOOL_GUIDANCE = "Citation workflow (silent bookkeeping): be
 
 const RUN_SHELL_OMITTED_ENVIRONMENT_GUIDANCE = "run_shell without environment_id uses an active external Session selection or global-default external environment on the local Runner, and otherwise uses the system Shell sandbox (a Managed Session selection on the local Runner resolves to no environment id, i.e., the system Shell sandbox).";
 const LOCAL_ENVIRONMENT_PRECEDENCE_GUIDANCE = "on the local Runner, an active external Session selection, global-default external environment, or Managed Session selection suppresses an explicit environment_id";
-const EXTERNAL_WORKSPACE_DIRECT_EXECUTION_GUIDANCE = "This Project uses an external host workspace folder. Direct host execution (request_direct_execution / run_direct_shell) is not available for an external workspace Project; run commands in the sandboxed workspace with run_shell instead, and do not request direct execution.";
-const EXTERNAL_WORKSPACE_DIRECT_EXECUTION_NO_SHELL_GUIDANCE = "This Project uses an external host workspace folder. Direct host execution (request_direct_execution / run_direct_shell) is not available for an external workspace Project; do not request direct execution.";
+const EXTERNAL_WORKSPACE_GUIDANCE = "This Project uses an external host workspace folder. Only the local Runner is available. Changes affect the original files and cannot be rolled back by workspace versioning.";
+const EXTERNAL_SUBAGENT_GUIDANCE = "This Project uses an external host workspace folder. You work in a separate managed workspace on the local Runner. Direct host execution is unavailable to subagents of this Project.";
 const DIRECT_EXECUTION_TOOL_NAMES: ReadonlySet<string> = new Set(["request_direct_execution", "run_direct_shell"]);
 
 /** Platform rules shared by the default agent and selected Specialists. */
@@ -349,13 +349,13 @@ function capabilityVisible(governance: WorkspacePromptGovernance | undefined, na
 }
 
 function ruleToolsForWorkspace(rule: (typeof WORKSPACE_RULES)[number], governance?: WorkspacePromptGovernance): readonly string[] {
-  return governance?.workspaceExternalRoot
+  return governance?.workspaceExternalRoot && governance.subagent
     ? rule.tools.filter((name) => !DIRECT_EXECUTION_TOOL_NAMES.has(name))
     : rule.tools;
 }
 
 function ruleAvailableForWorkspace(rule: (typeof WORKSPACE_RULES)[number], governance?: WorkspacePromptGovernance): boolean {
-  if (!governance?.workspaceExternalRoot || rule.tools.length === 0) return true;
+  if (!governance?.workspaceExternalRoot || !governance.subagent || rule.tools.length === 0) return true;
   return ruleToolsForWorkspace(rule, governance).length > 0;
 }
 
@@ -423,7 +423,7 @@ function basePrompt(governance?: WorkspacePromptGovernance): string {
         "Inspect data before analyzing it, use a scientific execution tool to save useful tables or figures in the workspace.",
         rules].join(" ");
   }
-  if (governance?.workspaceExternalRoot) {
+  if (governance?.workspaceExternalRoot && governance.subagent) {
     const rules = WORKSPACE_RULES
       .filter((rule) => ruleAvailableForWorkspace(rule, governance))
       .map((rule) => rule.text).join(" ");
@@ -447,7 +447,7 @@ function buildWorkspacePromptValues(
   return [
     `${basePrompt(governance).replace(/\bread_artifact\b/g, projectArtifactReadTool)}${
       governance?.workspaceExternalRoot
-        ? ` ${governance.compactFixedPrompt && !runShellVisible ? EXTERNAL_WORKSPACE_DIRECT_EXECUTION_NO_SHELL_GUIDANCE : EXTERNAL_WORKSPACE_DIRECT_EXECUTION_GUIDANCE}`
+        ? ` ${governance.subagent ? EXTERNAL_SUBAGENT_GUIDANCE : EXTERNAL_WORKSPACE_GUIDANCE}`
         : ""
     }${
       governance?.subagent === undefined

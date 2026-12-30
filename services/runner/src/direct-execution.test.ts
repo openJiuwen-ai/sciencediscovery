@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, mkdir, rm, readFile, realpath, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
@@ -302,4 +302,49 @@ test("remote direct execution rejects a cwd redirected after consent", async t =
   await f.client.startShellExecution(f.request);
   assert.equal((await f.wait(f.request.executionId)).state, "failed");
   await assert.rejects(readFile(resolve(f.remoteRoot, "other/result.txt")), { code: "ENOENT" });
+});
+
+test("external direct HTTP execution binds the approved directory and skips workspace versioning", async t => {
+  const f = await remoteFixture(t);
+  const root = await realpath(await mkdtemp(resolve(tmpdir(), "direct-external-")));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = "working dir";
+  await mkdir(resolve(root, cwd));
+  await writeFile(resolve(root, "existing.bin"), Buffer.alloc(4096));
+  const probe = (scope: Record<string, string>) =>
+    f.json<DirectExecutionCapability>(`/direct-execution-capability?${new URLSearchParams(scope)}`);
+  const local = { workspaceRoot: root, workspaceExternalRoot: root, cwd };
+  await assert.rejects(probe({ workspaceRoot: root, cwd }), /workspace must be inside/i);
+  await assert.rejects(probe({ ...local, runnerWorkspaceKey: "session/main" }), /local workspace root/);
+  await assert.rejects(probe({ ...local, workspaceExternalRoot: f.workspaceRoot }), /local workspace root/);
+  await assert.rejects(probe({ ...local, cwd: ".." }), /inside the approved workspace/);
+  await symlink(f.workspaceRoot, resolve(root, "escape"));
+  await assert.rejects(probe({ ...local, cwd: "escape" }), /inside the approved workspace/);
+  const scope = await probe(local);
+  assert.ok(scope.externalScopeId);
+  assert.equal(scope.workspaceRoot, root);
+  assert.equal(scope.cwd, cwd);
+  const request: ShellExecutionRequest = {
+    ...f.request, ...local, runnerWorkspaceKey: undefined, maxWorkspaceBytes: 1024,
+    code: "printf approved > result.txt",
+    directAuthorization: { authorizationId: "approval", runId: "run", agentId: f.request.agentId,
+      account: scope.account, target: scope.target, workspaceRoot: root, cwd, externalScopeId: scope.externalScopeId },
+  };
+  await assert.rejects(f.client.startShellExecution({ ...request, workspaceExternalRoot: f.workspaceRoot }),
+    /matching local authorization/);
+  await assert.rejects(f.client.startShellExecution({ ...request, runnerWorkspaceKey: "session/main" }),
+    /matching local authorization/);
+  await f.client.startShellExecution(request);
+  const execution = await f.wait(request.executionId);
+  assert.equal(execution.state, "completed", execution.error);
+  assert.equal(execution.result?.exitCode, 0);
+  assert.equal(execution.result?.workspaceSnapshot, undefined);
+  assert.equal(execution.result?.networkPolicy, "host");
+  assert.deepEqual(execution.result?.directAuthorization, request.directAuthorization);
+  assert.equal(await readFile(resolve(root, cwd, "result.txt"), "utf8"), "approved");
+
+  await rename(resolve(root, cwd), resolve(root, "previous"));
+  await mkdir(resolve(root, cwd));
+  await assert.rejects(executeDirectShell(f.config, request, new AbortController().signal), /scope changed/);
+  await assert.rejects(readFile(resolve(root, cwd, "result.txt")), { code: "ENOENT" });
 });

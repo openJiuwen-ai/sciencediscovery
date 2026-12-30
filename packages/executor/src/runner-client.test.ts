@@ -182,9 +182,12 @@ test("direct capability probes preserve target workspace scope and caller cancel
   assert.equal(requests[0]!.search, "");
   assert.deepEqual(Object.fromEntries(requests[1]!.searchParams), remote);
   assert.deepEqual(Object.fromEntries(requests[2]!.searchParams), local);
+  const external = { ...local, workspaceExternalRoot: local.workspaceRoot };
+  await client.directExecutionCapability(undefined, external);
+  assert.deepEqual(Object.fromEntries(requests[3]!.searchParams), external);
   const controller = new AbortController(); controller.abort();
   await assert.rejects(client.directExecutionCapability(controller.signal, remote), /abort/i);
-  assert.equal(requests.length, 3, "an aborted probe must not reach the target");
+  assert.equal(requests.length, 4, "an aborted probe must not reach the target");
 });
 
 test("RunnerClient authenticates health and learns the clock before later requests", async (context) => {

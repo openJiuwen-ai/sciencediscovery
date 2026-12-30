@@ -140,6 +140,7 @@ const SUBCOMMAND_DEPTH: Record<string, number> = {
  * authorize the same words on another Runner or target, account or workspace.
  */
 export interface DirectHostScope {
+  externalScopeId?: string;
   account: string;
   cwd: string;
   runnerId: string;
@@ -149,8 +150,11 @@ export interface DirectHostScope {
 
 /** The part of a direct-host grant that must not travel: where it runs. */
 export function directHostScopeKey(scope: DirectHostScope): string {
+  const fields = [scope.runnerId, scope.target, scope.account, scope.workspaceRoot, scope.cwd];
+  // Preserve existing managed grants. Replacing an external directory revokes its scope.
+  if (scope.externalScopeId) fields.push(scope.externalScopeId);
   return createHash("sha256")
-    .update(JSON.stringify([scope.runnerId, scope.target, scope.account, scope.workspaceRoot, scope.cwd]))
+    .update(JSON.stringify(fields))
     .digest("hex")
     .slice(0, 16);
 }

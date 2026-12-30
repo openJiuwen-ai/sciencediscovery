@@ -328,6 +328,8 @@ export const SYSTEM_SHELL_SEATBELT_ENVIRONMENT_REVISION_ID = "system-shell-seatb
 
 /** Explicit direct-path consent, carried only by the authenticated control plane. */
 export interface DirectExecutionAuthorization {
+  /** Runner identity of the external root and cwd, bound at consent. */
+  externalScopeId?: string;
   /** Logical remote workspace selected at consent; absent for local execution. */
   runnerWorkspaceKey?: string;
   authorizationId: string;
@@ -341,6 +343,8 @@ export interface DirectExecutionAuthorization {
 }
 
 export interface DirectExecutionCapability {
+  /** Runner identity of the external root and cwd, bound at consent. */
+  externalScopeId?: string;
   /** Target-validated scope, present when a workspace probe was requested. */
   workspaceRoot?: string;
   /** Workspace-relative directory; the workspace root is ".", never "". */
