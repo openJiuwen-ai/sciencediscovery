@@ -8458,12 +8458,31 @@ test("a run whose authorization wait expires fails with the question named inste
 
   // And the question itself is retired rather than withdrawn: the card stays in
   // the transcript as the record of what was asked, and refuses late answers.
-  const requests = await jsonRequest<Array<{ state: string }>>(
+  const requests = await jsonRequest<Array<{ id: string; state: string }>>(
     `${origin}/api/permission-requests?sessionId=${session.body.id}`,
     { headers: authorization },
   );
   assert.equal(requests.body.length, 1, `one authorization was asked — ${diagnostics}`);
   assert.equal(requests.body[0]?.state, "expired");
+
+  // #3157: a late decision on the expired request must answer with the store's
+  // own expired refusal, not the generic already-resolved conflict. The wait
+  // ran out; nobody answered, and the client has to be able to tell the two
+  // terminal states apart by the error code alone.
+  const lateDecision = await jsonRequest<{ code?: string; details?: { request?: { state?: string } }; error?: string }>(
+    `${origin}/api/permission-requests/${requests.body[0]!.id}/decision`,
+    {
+      body: JSON.stringify({ decision: "allow_once" }),
+      headers: { ...authorization, "content-type": "application/json" },
+      method: "POST",
+    },
+  );
+  assert.equal(lateDecision.response.status, 409);
+  assert.equal(lateDecision.body.code, "PERMISSION_REQUEST_EXPIRED");
+  assert.equal(lateDecision.body.details?.request?.state, "expired");
+  assert.match(lateDecision.body.error ?? "", /expired before it was answered/);
+  const grants = await jsonRequest<PermissionGrant[]>(`${origin}/api/permission-grants`, { headers: authorization });
+  assert.deepEqual(grants.body, [], "a late decision on an expired request must write no grant");
 });
 
 test("the JiuwenSwarm backend ends the run on an expired authorization too", { tags: ["swarm:required"] }, async (context) => {

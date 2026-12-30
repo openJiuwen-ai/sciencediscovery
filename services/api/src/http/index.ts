@@ -332,7 +332,7 @@ import {
   isIdeaTreeExecutorSkill,
 } from "@sciencediscovery/idea-tree";
 
-import { isDeliveredRun, SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
+import { isDeliveredRun, PermissionRequestExpiredError, SessionStoreHttpError, SessionEvidenceLockedError } from "../store.js";
 import { ExternalWorkspaceError } from "../store/external-workspace.js";
 import { providerBadgeLabel, type ExecutionBadge, type ExecutionCapability } from "@sciencediscovery/execution-router";
 import { validateLiveProvider } from "../store/providers.js";
@@ -5160,12 +5160,19 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         const outcome = await permissionDecisions.run(existingRequest.sessionId, async () => {
           const current = store.getPermissionRequest(permissionDecisionMatch[1]!);
           if (!current) return { kind: "not_found" as const };
+          // An expired question is terminal for a different reason than a
+          // decided one (#3157): its wait ran out, nobody answered it, and
+          // store.decidePermissionRequest refuses it with its own code. The
+          // route used to fold it into already_resolved before the store was
+          // ever called, so PERMISSION_REQUEST_EXPIRED was unreachable here.
+          if (current.state === "expired") return { kind: "expired" as const, request: current };
           if (current.state !== "pending") return { kind: "already_resolved" as const, request: current };
           const teardown = (await runnerClient.health().catch(() => undefined))?.scientificEnvs?.available
             ? await runnerClient.teardownKernels(existingRequest.sessionId!, "Permission decision changed; persistent memory was lost")
             : undefined;
           const latest = store.getPermissionRequest(permissionDecisionMatch[1]!);
           if (!latest) return { kind: "not_found" as const };
+          if (latest.state === "expired") return { kind: "expired" as const, request: latest };
           if (latest.state !== "pending") return { kind: "already_resolved" as const, request: latest };
           const decision = await store.decidePermissionRequest(
             permissionDecisionMatch[1]!,
@@ -5175,6 +5182,20 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           return { decision, kind: "decided" as const };
         });
         if (outcome.kind === "not_found") return sendError(response, 404, "Permission request not found");
+        if (outcome.kind === "expired") {
+          // The timeout path already published the `expired` resolution on the
+          // run stream (permissions/index.ts `expireAbandonedWait`), so this
+          // late decision must not replay a second one. Refuse it with the
+          // store's own code and wording, the same refusal a direct store call
+          // produces (`PermissionRequestExpiredError`, 409).
+          const expired = new PermissionRequestExpiredError(outcome.request.id);
+          sendJson(response, 409, {
+            code: expired.code,
+            details: { request: outcome.request },
+            error: expired.message,
+          });
+          return;
+        }
         if (outcome.kind === "already_resolved") {
           // A retry of a decision whose resolution never reached the run
           // stream (an artifact download answered before this endpoint wrote
