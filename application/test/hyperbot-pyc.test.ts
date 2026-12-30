@@ -38,6 +38,21 @@ function writeFixture(rootDir: string, relativePath: string, content = "x = 1\n"
   writeFileSync(full, content);
 }
 
+function bundledNodeExecutable(home: string, platform: NodeJS.Platform = process.platform) {
+  return join(home, "bin", platform === "win32" ? "node.exe" : "node");
+}
+
+async function writeBundledNodeFixture(home: string, platform: NodeJS.Platform = process.platform) {
+  const executable = bundledNodeExecutable(home, platform);
+  await mkdir(dirname(executable), { recursive: true });
+  if (platform === "win32") {
+    await copyFile(process.execPath, executable);
+  } else {
+    await symlink(process.execPath, executable, "file");
+  }
+  return executable;
+}
+
 test("worker pyc statistics classify startup and optional dependency packages", () => {
   const temp = mkdtempSync(join(tmpdir(), "sd-hyperbot-pyc-"));
   try {
@@ -426,6 +441,23 @@ test("packaging wiring applies the Worker timing patch and gates Worker bytecode
     /node scripts\/binary-release\/bundle-payload-hyperbot\.mjs/);
 });
 
+test("desktop launcher fixture creates the platform-specific node executable", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "sd-hyperbot-desktop-node-"));
+  try {
+    const winHome = join(temp, "win32");
+    const posixHome = join(temp, "posix");
+    const winNode = await writeBundledNodeFixture(winHome, "win32");
+    const posixNode = await writeBundledNodeFixture(posixHome, "linux");
+    assert.equal(winNode, join(winHome, "bin", "node.exe"));
+    assert.equal(posixNode, join(posixHome, "bin", "node"));
+    assert.ok(existsSync(winNode), "win32 fixture must provide bin/node.exe");
+    assert.ok(existsSync(posixNode), "POSIX fixture must provide bin/node");
+    assert.ok(!existsSync(join(winHome, "bin", "node")), "win32 fixture must not create extensionless bin/node");
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
 test("desktop launcher tracks Worker stages and includes them in early-exit errors", async () => {
   const temp = await mkdtemp(join(tmpdir(), "sd-hyperbot-desktop-"));
   try {
@@ -437,15 +469,11 @@ test("desktop launcher tracks Worker stages and includes them in early-exit erro
       appId: "app", userId: "user", botId: "bot", token: "token", gatewayToken: "gateway", ownerToken: "owner",
       bindingFile, database: join(dataDir, "hyperbot", "hyperbot.sqlite"),
     };
-    await mkdir(join(home, "bin"), { recursive: true });
     await mkdir(join(server, "dist"), { recursive: true });
     await mkdir(join(server, "node_modules", "@hyperbot", "persistence"), { recursive: true });
     await mkdir(join(dataDir, "hyperbot"), { recursive: true });
-    if (process.platform === "win32") {
-      await copyFile(process.execPath, join(home, "bin", "node.exe"));
-    } else {
-      await symlink(process.execPath, join(home, "bin", "node"));
-    }
+    const bundledNode = await writeBundledNodeFixture(home);
+    assert.ok(existsSync(bundledNode), `bundled launcher fixture missing ${bundledNode}`);
     await writeFile(bindingFile, JSON.stringify(binding));
     await writeFile(join(server, "package.json"), JSON.stringify({ name: "@hyperbot/server", type: "module" }));
     await writeFile(join(server, "node_modules", "@hyperbot", "persistence", "package.json"),
