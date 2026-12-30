@@ -1841,3 +1841,222 @@ test("a budget-named program field does not stop the design from starting", asyn
     await act(async () => { dialog!.unmount(); });
   }
 });
+
+test("a measured zero score is drawn as 0.0000, apart from unevaluated and failed nodes", () => {
+  // G-边-03: in the tree, the list and the inspector a genuine zero is a
+  // measurement (and can be the best node), not "—", "未评估" or "评估失败".
+  const candidates = [
+    candidate({ depth: 0, nodeIndex: 0, parentIndex: null, score: 0.4 }),
+    candidate({ gateScore: 0, nodeIndex: 1, parentIndex: 0, score: 0 }),
+    candidate({ category: "candidate-failed", nodeIndex: 2, parentIndex: 0, score: null, valid: false }),
+    candidate({ category: "cancelled", nodeIndex: 3, parentIndex: 0, score: null, valid: false }),
+  ];
+  const list = renderToStaticMarkup(
+    <EvolveNodeList bestIndex={1} candidates={candidates} onSelect={() => {}} />,
+  );
+  assert.match(list, /evolve-node-row is-best[\s\S]*?evolve-node-score">0\.0000</);
+  assert.match(list, /evolve-node-row is-failed[\s\S]*?evolve-node-score">-</);
+  assert.match(list, /evolve-node-row is-cancelled[\s\S]*?evolve-node-score">未评估</);
+
+  const tree = renderToStaticMarkup(
+    <EvolveTree bestIndex={1} candidates={candidates} onSelect={() => {}} />,
+  );
+  assert.match(tree, /aria-label="Node #1 0\.0000"/);
+  assert.match(tree, /evolve-tree-node is-best/);
+  assert.match(tree, /aria-label="Node #3 未评估（被停止）"/);
+
+  const zero = candidates[1]!;
+  const drawer = renderToStaticMarkup(
+    <CandidateInspector best candidate={zero} childCount={0} client={client} onClose={() => {}} runId="run-1" />,
+  );
+  assert.match(drawer, /evolve-drawer-tile-value">0\.0000</);
+  assert.match(drawer, />最佳</);
+  assert.doesNotMatch(drawer, /未评估|评估失败/);
+});
+
+test("an open create dialog degrades and recovers with the runtime without losing the form", async () => {
+  // G-态-02: the runtime dying while the dialog is already open must show the
+  // reason and block submit, and recovering must restore the filled task
+  // without reopening the dialog.
+  const props = (status: EvolveStatus) => ({
+    archived: false,
+    initialGoal: "让压缩比更高且完全无损",
+    initializing: false,
+    onClose: () => {},
+    onInitialize: () => {},
+    onSend: () => {},
+    running: false,
+    status,
+  });
+  let dialog: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    dialog = create(<EvolveCreateDialog {...props({ canInitialize: true, sandbox: "bwrap", state: "ready" })} />);
+  });
+  const submit = () => dialog!.root.findAll((node) =>
+    node.type === "button" && node.props.className === "evolve-create-submit")[0]!;
+  const runtimeBanner = () => dialog!.root.findAll((node) =>
+    node.props.className === "evolve-create-runtime")[0];
+  const task = () => dialog!.root.findAll((node) => node.props.className === "evolve-create-task-input")[0]!;
+  try {
+    assert.equal(submit().props.disabled, false);
+    assert.equal(runtimeBanner(), undefined);
+
+    await act(async () => {
+      dialog!.update(<EvolveCreateDialog {...props({ canInitialize: false, error: "sidecar exited", state: "error" })} />);
+    });
+    assert.ok(runtimeBanner(), "the runtime failure is visible while the dialog stays open");
+    assert.equal(submit().props.disabled, true);
+    assert.equal(task().props.value, "让压缩比更高且完全无损");
+
+    await act(async () => {
+      dialog!.update(<EvolveCreateDialog {...props({ canInitialize: true, sandbox: "direct", state: "ready" })} />);
+    });
+    assert.equal(runtimeBanner(), undefined, "recovery removes the warning");
+    assert.equal(submit().props.disabled, false);
+    assert.equal(task().props.value, "让压缩比更高且完全无损");
+  } finally {
+    await act(async () => { dialog!.unmount(); });
+  }
+});
+
+test("generating starting values is single-flight and an aborted response writes nothing", async () => {
+  // G-并-01: a double click or a dialog closed mid-request must not spend a
+  // second model call or write a stale draft over the user's choices.
+  let signal: AbortSignal | undefined;
+  let calls = 0;
+  let resolve!: (value: { baseline: string; editable: string[] }) => void;
+  const pending = new Promise<{ baseline: string; editable: string[] }>((done) => { resolve = done; });
+  const changed: Array<string | undefined> = [];
+  let panel: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    panel = create(
+      <DirectionInput
+        chinese
+        onChange={(direction) => changed.push(direction?.baseline)}
+        onGenerate={(issued) => {
+          calls += 1;
+          signal = issued;
+          return pending;
+        }}
+      />,
+    );
+  });
+  const generateButton = () => panel!.root.findAll((node) => node.type === "button")[0]!;
+  try {
+    await act(async () => { (generateButton().props.onClick as () => void)(); });
+    assert.equal(calls, 1);
+    assert.match(nodeText(generateButton()), /正在生成/);
+    assert.equal(generateButton().props.disabled, true);
+    // The handler still guards a second click that arrives before re-render.
+    await act(async () => { (generateButton().props.onClick as () => void)(); });
+    assert.equal(calls, 1, "a double click starts only one model request");
+  } finally {
+    await act(async () => { panel!.unmount(); });
+  }
+  assert.equal(signal?.aborted, true, "closing the dialog aborts the request");
+  await act(async () => {
+    resolve({ baseline: JSON.stringify({ window: 8 }), editable: ["window"] });
+    await pending;
+    await new Promise((done) => setTimeout(done, 0));
+  });
+  assert.deepEqual(changed, [], "a response arriving after close writes nothing");
+});
+
+test("a failed generation clears its busy state and stays retryable", async () => {
+  let calls = 0;
+  const changed: Array<string | undefined> = [];
+  let panel: ReturnType<typeof create> | undefined;
+  await act(async () => {
+    panel = create(
+      <DirectionInput
+        chinese
+        onChange={(direction) => changed.push(direction?.baseline)}
+        onGenerate={async () => {
+          calls += 1;
+          if (calls === 1) throw new Error("draft failed");
+          return { baseline: JSON.stringify({ window: 8 }), editable: ["window"] };
+        }}
+      />,
+    );
+  });
+  const generateButton = () => panel!.root.findAll((node) => node.type === "button")[0]!;
+  try {
+    await act(async () => { (generateButton().props.onClick as () => void)(); });
+    assert.equal(calls, 1);
+    assert.equal(generateButton().props.disabled, false);
+    assert.match(nodeText(panel!.toJSON()), /未能生成起始参数/);
+    await act(async () => { (generateButton().props.onClick as () => void)(); });
+    assert.equal(calls, 2);
+    assert.equal(changed.at(-1), JSON.stringify({ window: 8 }));
+  } finally {
+    await act(async () => { panel!.unmount(); });
+  }
+});
+
+test("retrying a failed search is single-flight and releases the card afterwards", async () => {
+  // G-并-04: a rapid second click must not send a second retry POST.
+  let retries = 0;
+  let resolve!: () => void;
+  const pending = new Promise<void>((done) => { resolve = done; });
+  let runs!: ReturnType<typeof create>;
+  await act(async () => {
+    runs = create(
+      <EvolveRuns
+        onOpen={() => {}}
+        onRetry={() => { retries += 1; return pending; }}
+        runs={[run({ id: "failed-1", status: "failed" })]}
+      />,
+    );
+  });
+  const retryButton = () => runs.root.findAll((node) =>
+    node.type === "button" && node.props.className === "evolve-run-retry")[0]!;
+  try {
+    assert.equal(retryButton().props.disabled, false);
+    await act(async () => { (retryButton().props.onClick as () => void)(); });
+    assert.equal(retries, 1);
+    assert.equal(retryButton().props.disabled, true);
+    assert.match(nodeText(retryButton()), /正在重试/);
+    await act(async () => { (retryButton().props.onClick as () => void)(); });
+    assert.equal(retries, 1, "the button ignores the second click while retrying");
+    resolve();
+    await act(async () => { await pending; });
+    assert.equal(retryButton().props.disabled, false);
+    assert.equal(nodeText(retryButton()).trim(), "重试");
+  } finally {
+    await act(async () => { runs.unmount(); });
+  }
+});
+
+test("double-clicking stop sends one stop request and the button stays busy", async () => {
+  // G-并-04: the UI layer is the only thing between a double click and two
+  // stop POSTs.
+  const body = new ReadableStream<Uint8Array>();
+  let stops = 0;
+  const stopped = new Promise<{ stopping: boolean }>((done) => {
+    // completes below once the test is done with the pending state
+    (globalThis as { __resolveStop?: (v: { stopping: boolean }) => void }).__resolveStop = done;
+  });
+  const streamed = {
+    fetchStream: () => Promise.resolve(new Response(body)),
+    request: () => { stops += 1; return stopped; },
+  } as unknown as ApiClient;
+  let detail!: ReturnType<typeof create>;
+  await act(async () => {
+    detail = create(<EvolveDetail
+      client={streamed}
+      onError={() => {}}
+      onRunChanged={() => {}}
+      run={run()}
+    />);
+  });
+  try {
+    await act(async () => { (stopButton(detail)!.props.onClick as () => void)(); });
+    assert.equal(stops, 1);
+    assert.equal(stopButton(detail)!.props.disabled, true);
+    await act(async () => { (stopButton(detail)!.props.onClick as () => void)(); });
+    assert.equal(stops, 1, "the second click while stopping is ignored");
+  } finally {
+    (globalThis as { __resolveStop?: (v: { stopping: boolean }) => void }).__resolveStop?.({ stopping: true });
+    await act(async () => { detail.unmount(); });
+  }
+});

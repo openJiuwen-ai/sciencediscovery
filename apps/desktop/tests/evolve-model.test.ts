@@ -529,3 +529,86 @@ test("a goal that begins with true or false survives the switch the dialog write
   );
   assert.equal(evolveCommandGoal(sent), "false positives must stay low");
 });
+
+test("OpenEvolve's island, cell, migration and inspiration fields survive the fold", () => {
+  // G-正-03: OpenEvolve emits `inserted` / `migrated` and fills island,
+  // promise and inspiration indexes on `expanded`; a dropped field is silent
+  // until a panel has to show it.
+  const view = [
+    record(1, { algorithm: "openevolve", scorecardHash: "sha256:card", type: "search_started" }),
+    record(2, { baselineScore: 0.3, codeHash: "sha256:root", nodeIndex: 0, type: "seeded" }),
+    record(3, {
+      changeSummary: "Moved a constant into a helper",
+      codeHash: "sha256:a",
+      depth: 1,
+      inspirationIndexes: [0, 2],
+      island: 1,
+      nodeIndex: 1,
+      parentIndex: 0,
+      promise: 7.5,
+      score: 0.55,
+      valid: true,
+      type: "expanded",
+    }),
+    record(4, { criteria: { f1: 0.6 }, gateScore: 0.6, nodeIndex: 1, reward: 0.6, type: "evaluated" }),
+    record(5, { complexityBin: 3, diversityBin: 2, island: 1, nodeIndex: 1, type: "inserted", via: "insert" }),
+    record(6, { fromIsland: 1, nodeIndex: 1, toIsland: 2, type: "migrated" }),
+    record(7, { accepted: true, nodeIndex: 1, reason: "became the best node", type: "merged" }),
+  ].reduce(reduceEvolveRecord, emptyRunView());
+
+  assert.equal(view.algorithm, "openevolve");
+  const winner = view.candidates.find((entry) => entry.nodeIndex === 1);
+  assert.equal(winner?.island, 1);
+  assert.equal(winner?.complexityBin, 3);
+  assert.equal(winner?.diversityBin, 2);
+  assert.equal(winner?.cellVia, "insert");
+  assert.equal(winner?.migratedToIsland, 2);
+  assert.equal(winner?.inspirationIndex, 0);
+  assert.equal(winner?.promise, 7.5);
+  assert.deepEqual(winner?.criteria, { f1: 0.6 });
+  assert.equal(winner?.gateScore, 0.6);
+  assert.equal(winner?.accepted, true);
+});
+
+test("a measured zero score is a score, not an absent or failed value", () => {
+  // G-边-03: 0.0 must render as 0.0000 and may win when nothing scores higher;
+  // failed (`null`, valid false) and cancelled stay visibly different.
+  const view = [
+    record(1, { depth: 0, nodeIndex: 0, parentIndex: null, score: 0.4, valid: true, type: "expanded" }),
+    record(2, {
+      depth: 1,
+      nodeIndex: 1,
+      parentIndex: 0,
+      score: 0.0,
+      valid: true,
+      type: "expanded",
+    }),
+    record(3, { criteria: { f1: 0.0 }, gateScore: 0.0, nodeIndex: 1, reward: 0.0, type: "evaluated" }),
+    record(4, { accepted: false, nodeIndex: 1, reason: "did not beat the best node", type: "merged" }),
+  ].reduce(reduceEvolveRecord, emptyRunView());
+  const zero = view.candidates.find((entry) => entry.nodeIndex === 1)!;
+  assert.equal(zero.valid, true);
+  assert.equal(zero.gateScore, 0);
+  assert.equal(zero.score, 0);
+  assert.equal(formatScore(zero.gateScore), "0.0000");
+  assert.equal(verdictOf(zero), "rejected");
+
+  // With nothing higher in the field, the zero is the best reading rather
+  // than falling back to "no measurement".
+  const zeroOnly = [
+    record(1, { depth: 1, nodeIndex: 1, parentIndex: null, score: 0, valid: true, type: "expanded" }),
+    record(2, { criteria: { f1: 0 }, gateScore: 0, nodeIndex: 1, reward: 0, type: "evaluated" }),
+    record(3, { accepted: true, nodeIndex: 1, reason: "became the best node", type: "merged" }),
+  ].reduce(reduceEvolveRecord, emptyRunView());
+  assert.equal(bestCandidate(zeroOnly)?.nodeIndex, 1);
+  assert.equal(headlineScore(zeroOnly), 0);
+  assert.equal(formatScore(headlineScore(zeroOnly)), "0.0000");
+  assert.equal(verdictOf(zeroOnly.candidates[0]!), "accepted");
+  assert.equal(formatScore(0), "0.0000");
+
+  const failed = { ...zero, gateScore: undefined, score: null, valid: false };
+  assert.equal(verdictOf(failed), "failed");
+  assert.equal(formatScore(failed.gateScore ?? failed.score), "—");
+  const cancelled = { ...failed, category: "cancelled" as const };
+  assert.equal(verdictOf(cancelled), "cancelled");
+});
