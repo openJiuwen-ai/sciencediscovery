@@ -22,7 +22,7 @@ import { matchesManualModelDestination } from "./manual-model-destination.js";
 import { testProxyConnectivity } from "../proxy-connectivity.js";
 import { createResearchSnapshots, type ImportedPackageSource } from "../research-snapshots.js";
 import { assertResearchPackageExportCapacity, assertResearchPackageResponseExportCapacity, assertResearchPackageRestoreCapacity, assertResearchPackageUploadCapacity, measureResearchPackageCapacity, researchPackageBudgetRefusal, researchPackageUnpackBudget, restoreSizeOf, type PackageCapacity } from "../research-package-preflight.js";
-import { isEvidenceSessionReadOnly, refusesMatchingGrant } from "@sciencediscovery/schema";
+import { isApprovalMode, isEvidenceSessionReadOnly, refusesMatchingGrant } from "@sciencediscovery/schema";
 import { handleExecutionReadiness } from "./execution-readiness.js";
 import { prepareSkillSandbox } from "../skill-sandbox.js";
 import { cancelGitSkillImportJob, getGitSkillImportJob, startGitSkillImportJob } from "../skill-import-jobs.js";
@@ -4862,10 +4862,20 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         if (requestedApprovalMode && hasRemainingChanges) {
           return sendError(response, 400, "approvalMode must be changed in a dedicated request");
         }
+        // Refuse an unknown mode before any side effect: the teardown below
+        // destroys the kernel's persistent memory, and a refused change must
+        // leave that memory in place (#3066). The accepted list lives in one
+        // place, shared with the store's own guard.
+        if (requestedApprovalMode !== undefined && !isApprovalMode(requestedApprovalMode)) {
+          return sendError(response, 400, "Invalid approval mode");
+        }
         // Read the mode in force before the switch: it is both the guard against
         // recording a no-op re-selection and the "from" side of the audit entry.
         const previousApprovalMode = requestedApprovalMode ? store.getSession(sessionId)?.approvalMode : undefined;
         if (requestedApprovalMode && previousApprovalMode !== requestedApprovalMode) {
+          // A Session that is archived or evidence-locked refuses the write;
+          // check writability before tearing the kernel down, not after.
+          store.assertSessionWritable(sessionId);
           const teardown = await teardownSessionKernels(sessionId, "Approval mode changed; persistent memory was lost");
           const modeChange = await store.setApprovalMode(
             sessionId,

@@ -203,6 +203,45 @@ test("archiving, deleting and switching approval mode tear kernels down even whe
   assert.match(reasons.get(deletedSessionId)!, /Session was deleted/);
 });
 
+test("a refused approval mode change leaves the kernel and its persistent memory in place", async (context) => {
+  const runner = await startRunnerStub(context);
+  const { origin } = await startApi(context, runner.origin);
+  const [sessionId, archivedSessionId] = await createSessions(origin, [
+    "Refused Approval Session", "Archived Approval Session",
+  ]) as [string, string];
+  const before = await jsonRequest<Session>(`${origin}/api/sessions/${sessionId}`, { headers: authorization });
+  assert.equal(before.response.status, 200);
+
+  const refused = await jsonRequest<{ error: string }>(`${origin}/api/sessions/${sessionId}`, {
+    body: JSON.stringify({ approvalMode: "not-a-mode" }),
+    headers: jsonHeaders,
+    method: "PATCH",
+  });
+  assert.equal(refused.response.status, 400);
+  assert.equal(refused.body.error, "Invalid approval mode");
+  const after = await jsonRequest<Session>(`${origin}/api/sessions/${sessionId}`, { headers: authorization });
+  assert.equal(after.body.approvalMode, before.body.approvalMode);
+  assert.equal(runner.teardowns.length, 0);
+
+  // An archived Session refuses the change with 409 before any teardown too.
+  const archived = await jsonRequest<Session>(`${origin}/api/sessions/${archivedSessionId}/archive`, {
+    headers: authorization,
+    method: "POST",
+  });
+  assert.equal(archived.response.status, 200);
+  const archivedTeardowns = runner.teardowns.filter((request) => request.sessionId === archivedSessionId).length;
+  const refusedArchived = await jsonRequest<{ error: string }>(`${origin}/api/sessions/${archivedSessionId}`, {
+    body: JSON.stringify({ approvalMode: before.body.approvalMode === "always_allow" ? "auto" : "always_allow" }),
+    headers: jsonHeaders,
+    method: "PATCH",
+  });
+  assert.equal(refusedArchived.response.status, 409);
+  assert.equal(
+    runner.teardowns.filter((request) => request.sessionId === archivedSessionId).length,
+    archivedTeardowns,
+  );
+});
+
 test("a failed kernel teardown keeps the route's success response and records a structured warn", async (context) => {
   const runner = await startRunnerStub(context, { healthStatus: 200, teardownStatus: 503 });
   const { origin, dataDir } = await startApi(context, runner.origin);
