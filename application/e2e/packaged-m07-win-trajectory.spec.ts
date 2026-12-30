@@ -1897,4 +1897,240 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
    */
 
 
+  /**
+   * E2E-META
+   * Purpose: Verify an imported research package's archived and historical trajectory in the installed client: the package index merges with the live index, archived input requests align, paging/search/timeline/sub-agent expansion work, the imported Session stays read-only and exportable, and no live or sibling records mix in (G-M07-19).
+   * Steps:
+   *   1. Seed an imported_snapshot Session and write its package trajectory with 22 main requests, a child Agent, untimed/historical records and warnings; launch the client.
+   *   2. Read the trajectory API and compare agents/entries/untimed records; open the board, load the earlier package page, search, inspect the untimed notice and expand the packaged child Agent.
+   *   3. Verify the Session stays read-only with no write requests, export the imported trajectory through the UI and compare the NDJSON entries/count with the API.
+   *   4. Reload and cold-restart the client on the same dataDir, verifying the same imported trajectory remains readable.
+   * Environment: Installed NSIS client + HyperBot; isolated userData/dataDir; local deterministic stub model.
+   * Type: mocked
+   * LLM: deterministic local OpenAI-compatible stub; no real model endpoint.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: none
+   * OtherExternal: loopback only.
+   * Credentials: generated local API token only.
+   * CostSideEffects: temporary userData/dataDir/exportDir removed in finally.
+   */
+  test("[windows-amd64] E2E-M07-GAP-19 imported research package trajectory is readable, searchable, paged, exported and read-only", async ({}, info) => {
+    requireInstalledWindows(info);
+    test.setTimeout(540_000);
+    const { workRoot, userDataDir, dataDir, exportDir } = winWorkRoot("m07-gap-19-");
+    const epoch = M07_WIN_EPOCHS[1];
+    const stub = await createStub({ replyText: "M07_GAP19_REPLY", apiToken: "m07-gap19-stub" });
+    let client: PackagedClientHandle | undefined;
+    try {
+      const seeded = runStoreScript<{ sessionId: string; siblingId: string }>(dataDir, `
+        const project = await store.createProject("M07 GAP-19 imported package");
+        const imported = await store.createSession(project.id, "导入研究包轨迹", {}, {}, { allowUnconfiguredModel: true });
+        await store.appendMessage(imported.id, "user", "导入的快照问题");
+        await store.appendMessage(imported.id, "assistant", "导入的快照回复。");
+        await store.setResearchSnapshots([{
+          sessionId: imported.id,
+          snapshot: {
+            operationId: "gap19-import", packageChecksum: "sha256:${"a".repeat(64)}",
+            role: "imported_snapshot", state: "ready", sessionIds: [imported.id],
+            createdAt: "2026-12-01T09:00:00.000Z", exportLevel: "complete", historyLimited: false,
+          },
+        }]);
+        const sibling = await store.createSession(project.id, "实时对照会话", {}, {}, { allowUnconfiguredModel: true });
+        await store.appendMessage(sibling.id, "user", "实时问题");
+        await store.appendMessage(sibling.id, "assistant", "实时回复。");
+        return { sessionId: imported.id, siblingId: sibling.id };
+      `);
+      const { sessionId: sid, siblingId } = seeded;
+      const main = `main:${sid}`;
+      const child = `subagent:${sid}:imported`;
+      const t = (seconds: number) => new Date(Date.UTC(2026, 11, 1, 10, 0, seconds)).toISOString();
+      const entries: Record<string, unknown>[] = [];
+      const details: Record<string, unknown>[] = [];
+      const history: Record<string, unknown>[] = [];
+      const requestCount = 22;
+      for (let index = 1; index <= requestCount; index += 1) {
+        const contextId = `context:imp${index}`;
+        const inputEntry = {
+          agentId: main, contextId, eventType: "context.captured", id: `imp-in-${index}`,
+          kind: "input", label: "context.captured", timestamp: t(index * 10), turn: 1,
+        };
+        const outputEntry = {
+          agentId: main, contextId, eventType: "model.completed", id: `imp-out-${index}`,
+          kind: "output", label: "model.completed", preview: `IMPORTED-REPLY-${index}`,
+          timestamp: t(index * 10 + 2), turn: 1, usage: { input: 5 + index, output: 6 + index },
+        };
+        history.push({ role: "user", content: `IMPORTED-Q-${index}` });
+        const snapshot = history.map((message) => ({ ...message }));
+        details.push({
+          context: { input: { history: snapshot, systemPrompt: "导入系统提示词", tools: [] }, blocks: [], assembly: {}, state: {} },
+          entry: inputEntry, value: {},
+        });
+        history.push({ role: "assistant", content: `IMPORTED-REPLY-${index}` });
+        details.push({
+          context: { input: { history: snapshot, systemPrompt: "导入系统提示词", tools: [] }, blocks: [], assembly: {}, state: {} },
+          entry: outputEntry, value: { assistantMessage: { role: "assistant", content: `IMPORTED-REPLY-${index}` } },
+        });
+        entries.push(inputEntry, outputEntry);
+      }
+      const taskEntry = {
+        agentId: main, callId: "task-imported", contextId: `context:imp${requestCount}`, eventType: "tool.started",
+        id: "imp-task", kind: "tool", label: "task", preview: 'task {"description":"导入子任务"}',
+        requestExecutionId: "run-imported", runId: "agent-run-imported", timestamp: t(230), turn: 1,
+      };
+      const taskResult = {
+        agentId: main, callId: "task-imported", contextId: `context:imp${requestCount}`, eventType: "tool.completed",
+        id: "imp-task-result", kind: "tool", label: "task", resultPreview: "导入子任务完成",
+        requestExecutionId: "run-imported", runId: "agent-run-imported", timestamp: t(240), turn: 1,
+      };
+      entries.push(taskEntry, taskResult);
+      details.push(
+        {
+          context: { input: { history: [], systemPrompt: "导入系统提示词", tools: [{ name: "task" }] }, blocks: [], assembly: {}, state: {} },
+          entry: taskEntry, value: { trace: { args: { description: "导入子任务" } } },
+        },
+        {
+          context: { input: { history: [], systemPrompt: "导入系统提示词", tools: [{ name: "task" }] }, blocks: [], assembly: {}, state: {} },
+          entry: taskResult, value: { trace: { details: { summary: { finalText: "导入子任务完成", status: "completed" } } } },
+        },
+      );
+      const subInput = {
+        agentId: child, contextId: "context:sub1", eventType: "context.captured", id: "imp-sub-in",
+        kind: "input", label: "context.captured", timestamp: t(231), turn: 1,
+      };
+      const subOutput = {
+        agentId: child, contextId: "context:sub1", eventType: "model.completed", id: "imp-sub-out",
+        kind: "output", label: "model.completed", preview: "导入子回答", timestamp: t(235), turn: 1,
+        usage: { input: 3, output: 4 },
+      };
+      entries.push(subInput, subOutput);
+      details.push(
+        {
+          context: { input: { history: [{ role: "user", content: "IMPORTED-SUB-Q" }], systemPrompt: "导入子系统提示词", tools: [] }, blocks: [], assembly: {}, state: {} },
+          entry: subInput, value: {},
+        },
+        {
+          context: { input: { history: [{ role: "user", content: "IMPORTED-SUB-Q" }], systemPrompt: "导入子系统提示词", tools: [] }, blocks: [], assembly: {}, state: {} },
+          entry: subOutput, value: { assistantMessage: { role: "assistant", content: "导入子回答" } },
+        },
+      );
+      const untimed = {
+        agentId: main, eventType: "model.completed", id: "imp-untimed", kind: "output",
+        label: "model.completed", preview: "IMPORTED-UNTIMED", timestamp: null, turn: 1,
+      };
+      details.push({
+        context: { input: {}, blocks: [], assembly: {}, state: {} },
+        entry: untimed, value: { assistantMessage: { role: "assistant", content: "IMPORTED-UNTIMED" } },
+      });
+      const packageDir = join(dataDir, "research-trajectories");
+      mkdirSync(packageDir, { recursive: true });
+      writeFileSync(join(packageDir, `${encodeURIComponent(sid)}.json`), JSON.stringify({
+        details,
+        index: {
+          agents: [
+            { id: main, label: "Main Agent" },
+            { id: child, label: "导入子任务", parentId: main, parentRunId: "run-imported", usage: { input: 3, output: 4 } },
+          ],
+          capturedAt: t(300),
+          entries,
+          historicalEntries: [untimed],
+          schemaVersion: 1,
+          sessionId: sid,
+          untimedEntries: [untimed],
+          warnings: ["导入包完整性说明"],
+        },
+        runIds: ["run-imported"],
+      }), "utf8");
+
+      let launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info, skipModelSetup: true });
+      client = launched.client;
+      let win = launched.win;
+      const apiIndex = await trajectoryIndex(client, sid);
+      const apiEntries = allTrajectoryEntries(apiIndex);
+      const apiIds = apiEntries.map((entry) => entry.id);
+      expect(apiIds).toContain("imp-in-1");
+      expect(apiIds).toContain("imp-out-22");
+      expect(apiIds).toContain("imp-sub-out");
+      expect(apiIds).toContain("imp-untimed");
+      expect(apiIndex.agents.find((agent) => agent.id === child)?.parentId).toBe(main);
+      const siblingIndex = await trajectoryIndex(client, siblingId);
+      expect(JSON.stringify(siblingIndex)).not.toContain("IMPORTED-");
+
+      const mutatingRequests: string[] = [];
+      win.on("request", (request) => {
+        const path = new URL(request.url()).pathname;
+        if (request.method() !== "GET" && /\/api\/sessions\/[^/]+\/(messages|runs|trajectory)/u.test(path)) mutatingRequests.push(path);
+      });
+      await selectSession(win, "导入研究包轨迹");
+      await openTrajectoryView(win);
+      const board = win.locator(".trajectory");
+      await expect(board).toBeVisible({ timeout: 60_000 });
+      expect(await win.locator("#composer-textarea").count(), "an imported snapshot Session is read-only").toBe(0);
+      await expectLedgerTail(board, "IMPORTED-REPLY-22");
+      await expectLedgerTail(board, "IMPORTED-Q-22");
+
+      // The archived package's earlier request page loads through the same gap control.
+      const gap = board.locator(".trajectory-gap");
+      await expect(gap).toBeVisible();
+      await gap.getByRole("button", { name: "加载更早的记录" }).click();
+      await expect(gap).toHaveCount(0, { timeout: 30_000 });
+      const loadedRows = await collectRowSnapshot(win);
+      expect(loadedRows.some((row) => row.text.includes("IMPORTED-Q-2"))).toBe(true);
+
+      // Search, warnings and untimed records read from the merged package index.
+      const search = board.getByRole("searchbox");
+      await search.fill("IMPORTED-UNTIMED");
+      await expectLedgerTail(board, "IMPORTED-UNTIMED");
+      await search.fill("IMPORTED-REPLY-22");
+      await expectLedgerTail(board, "IMPORTED-REPLY-22");
+      await search.fill("");
+      await expect(board).toContainText("这些记录没有可靠时间，按记录顺序显示。");
+      const warnings = board.locator(".trajectory-warnings");
+      await expect(warnings.locator("summary")).toContainText("记录完整性说明");
+      await warnings.locator("summary").click();
+      await expect(warnings).toContainText("导入包完整性说明");
+
+      // The packaged child Agent expands its own archived ledger.
+      await board.locator(".trajectory-list").evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+        element.dispatchEvent(new Event("scroll"));
+      });
+      await expect(board.locator(".trajectory-expand").first()).toBeVisible({ timeout: 30_000 });
+      await board.locator(".trajectory-expand").first().click();
+      await expect(board.locator(".trajectory-subagent-title").first()).toContainText("导入子任务");
+      await expect.poll(async () => (await collectRowSnapshot(win)).some((row) => row.text.includes("导入子回答")), { timeout: 30_000 }).toBe(true);
+      await expect(board.locator(".trajectory-timeline-label").first()).toContainText("主 Agent");
+
+      // Exporting the read-only imported Session stays complete and read-only.
+      const exportPath = join(exportDir, "imported-trajectory.ndjson");
+      await stubSaveDialog(client.app, exportPath);
+      await exportTrajectoryFrom(win, "导入研究包轨迹");
+      await expect(win.locator(".toast.toast-info").filter({ hasText: "已导出轨迹：" })).toBeVisible({ timeout: 60_000 });
+      const exported = parseNdjson(readFileSync(exportPath));
+      expect(exported.header.sessionId).toBe(sid);
+      expect(exported.entries.map((line) => (line.entry as { id: string }).id)).toEqual(apiIds);
+      expect(exported.footer.entries).toBe(apiIds.length);
+      expect(mutatingRequests, "viewing, searching, paging and exporting an imported snapshot must not write").toEqual([]);
+
+      // Reload and cold restart keep the same imported trajectory.
+      await win.reload({ waitUntil: "domcontentloaded" });
+      await expect(win.locator(".app-shell")).toBeVisible({ timeout: 60_000 });
+      await selectSession(win, "导入研究包轨迹");
+      await openTrajectoryView(win);
+      await expectLedgerTail(win.locator(".trajectory"), "IMPORTED-REPLY-22");
+      const beforeRestart = client;
+      await beforeRestart.close();
+      client = undefined;
+      client = await relaunchClient(beforeRestart, { dataDir, portEpoch: epoch, userDataDir });
+      win = await openLocaleWindow(client);
+      await selectSession(win, "导入研究包轨迹");
+      await openTrajectoryView(win);
+      await expectLedgerTail(win.locator(".trajectory"), "IMPORTED-REPLY-22");
+      expect(allTrajectoryEntries(await trajectoryIndex(client, sid)).map((entry) => entry.id)).toEqual(apiIds);
+    } finally {
+      try { await client?.close(); } catch { /* primary failure */ }
+      await stub.stop().catch(() => undefined);
+      removeWorkRoot(workRoot);
+    }
+  });
 // __M07_WIN_TRAJECTORY_MORE__
