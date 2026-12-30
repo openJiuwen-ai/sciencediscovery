@@ -102,6 +102,58 @@ function projectEnv(env,project){
   };
 }
 /**
+ * The scientific-skill-cli ST journey renders spreadsheets and reads parquet
+ * through duckdb/openpyxl, which are not part of the locked evolve closure.
+ * They are installed by ST prepare, after the locked sync that would remove
+ * them, so the journey hook starts from a prepared interpreter and never
+ * downloads them inside its 240 s command budget.
+ */
+export const ST_EVOLVE_REQUIREMENTS=Object.freeze(['duckdb==2.0.1','openpyxl==3.1.5']);
+const evolveSyncStep=()=>['uv',['sync','--project','services/evolve','--locked','--extra','test','--extra','candidates'],{UV_PROJECT_ENVIRONMENT:pythonVenv('evolve')}];
+/**
+ * The ordered preparation commands for a run. Extracted so the ST evolve
+ * provisioning and its order relative to the locked sync stay testable.
+ */
+export function prepareSteps({categories,light=false,coverage=false,pythonSuites=[]}){
+  const steps=[['pnpm',['install','--frozen-lockfile']],...(!light?[['pnpm',['build']]]:[])];
+  // The Electron shell is its own pnpm workspace. Its process STs build
+  // with that workspace's esbuild, without launching the Electron binary.
+  if(!light&&categories.includes('st'))steps.push(['pnpm',['--dir','application','install','--frozen-lockfile'],{ELECTRON_SKIP_BINARY_DOWNLOAD:'1'}]);
+  // A step may carry environment overrides as a third element; they merge
+  // over the run-wide `env`.
+  const synced=new Set();
+  for(const {project} of pythonSuites){
+    steps.push(project==='evolve'?evolveSyncStep():['uv',['sync','--project',`services/${project}`,'--locked',...(['memory-graph','adapter'].includes(project)?['--extra','test']:[])],{UV_PROJECT_ENVIRONMENT:pythonVenv(project)}]);
+    synced.add(project);
+  }
+  if(categories.includes('st')){
+    if(!synced.has('evolve'))steps.push(evolveSyncStep());
+    steps.push(['uv',['pip','install','--python',python('evolve'),...ST_EVOLVE_REQUIREMENTS]]);
+  }
+  // Into the project's own environment, after the locked sync, so the tests
+  // run on exactly the interpreter and packages they run on without it.
+  if(coverage)for(const {project} of pythonSuites)steps.push(['uv',['pip','install','--python',python(project),coverageRequirement]]);
+  // The research checks' evaluator checkout, interpreter and wheels, downloaded
+  // here rather than on a cold cache inside a UT case's own time budget.
+  if(!light&&categories.includes('ut'))steps.push(['bash',['.ci/run-research-python.sh','prepare']]);
+  // The same compiler over the same sources, with maps beside the output, so
+  // code a test reaches through `dist/` is credited to the file it came from.
+  if(coverage){const sourceMaps=coverageSourceMapStep();if(sourceMaps)steps.push(sourceMaps);}
+  return steps;
+}
+/**
+ * ST workers default their journey runtimes to the evolve interpreter prepared
+ * above, while preserving any explicit caller override.
+ */
+export function stPythonEnv(baseEnv=process.env,categories=[]){
+  if(!categories.includes('st'))return {};
+  const evolvePython=python('evolve');
+  return {
+    SCIENCE_ST_PYTHON:baseEnv.SCIENCE_ST_PYTHON||evolvePython,
+    SCIENCE_ST_EVOLVE_PYTHON:baseEnv.SCIENCE_ST_EVOLVE_PYTHON||evolvePython,
+  };
+}
+/**
  * Coverage is recorded by the run that gates, never by a second one: `--coverage`
  * instruments exactly this execution and changes nothing about what is selected.
  *
@@ -285,40 +337,25 @@ export async function main(args=process.argv.slice(2)) {
   // the sandbox network tests fail on the path length rather than on anything
   // they assert. The system temporary directory is what these suites used
   // before they were planned, and it is what they keep.
+  const light=slice==='l1'||profileName==='l1';
+  const categories=query.category??(light?['ut']:slice==='shared'?['ut','st']:[slice]);
   const env={...process.env,CI:'1',...sharedCacheEnv(process.env,root),CI_RESULTS_DIR:outputDir,
     // Gateway pins Python 3.12 and includes pytest for the tagged harness.
     // Benchmark checks select their own Python via SCIENCE_RESEARCH_PYTHON.
     SCIENCE_TEST_PYTHON:process.env.SCIENCE_TEST_PYTHON||python('gateway'),
+    ...stPythonEnv(process.env,categories),
     SCIENCE_DISCOVERY_DATA_DIR:join(outputDir,'runtime'),SCIENCE_AGENT_DATA_DIR:join(outputDir,'runtime')};
-  const light=slice==='l1'||profileName==='l1';
-  const categories=query.category??(light?['ut']:slice==='shared'?['ut','st']:[slice]);
   const stQuery=slice==='st'||(dimensions.length>0&&categories.length===1&&categories[0]==='st'&&!(query.fixture?.length===1&&query.fixture[0]==='privileged'));
   const stLimit=stQuery
     ?(query.status?.includes('external')?Math.min(stWorkers(process.env.CI_ST_WORKERS),4):stWorkers(process.env.CI_ST_WORKERS))
     :1;
   const workers=slice==='ut'?utWorkers(process.env.CI_UT_WORKERS):stQuery?stLimit:1;
-  const needUT=!light&&categories.includes('ut');
   const pythonSuites = light ? [] : pythonSourcesForCategories(categories);
   const prepareOnly=action==='prepare';
   // External ST still exports this flag after preparing dependencies on the host.
   const prepared=process.env.CI_E2E_PREPARED==='1';
   if(action!=='list' && !prepared) {
-    const steps=[['pnpm',['install','--frozen-lockfile']],...(!light?[['pnpm',['build']]]:[])];
-    // The Electron shell is its own pnpm workspace. Its process STs build
-    // with that workspace's esbuild, without launching the Electron binary.
-    if(!light&&categories.includes('st'))steps.push(['pnpm',['--dir','application','install','--frozen-lockfile'],{ELECTRON_SKIP_BINARY_DOWNLOAD:'1'}]);
-    // A step may carry environment overrides as a third element; they merge
-    // over the run-wide `env`.
-    for(const {project} of pythonSuites)steps.push(['uv',['sync','--project',`services/${project}`,'--locked',...(project==='evolve'?['--extra','test','--extra','candidates']:['memory-graph','adapter'].includes(project)?['--extra','test']:[])],{UV_PROJECT_ENVIRONMENT:pythonVenv(project)}]);
-    // Into the project's own environment, after the locked sync, so the tests
-    // run on exactly the interpreter and packages they run on without it.
-    if(coverage)for(const {project} of pythonSuites)steps.push(['uv',['pip','install','--python',python(project),coverageRequirement]]);
-    // The research checks' evaluator checkout, interpreter and wheels, downloaded
-    // here rather than on a cold cache inside a UT case's own time budget.
-    if(needUT)steps.push(['bash',['.ci/run-research-python.sh','prepare']]);
-    // The same compiler over the same sources, with maps beside the output, so
-    // code a test reaches through `dist/` is credited to the file it came from.
-    if(coverage){const sourceMaps=coverageSourceMapStep();if(sourceMaps)steps.push(sourceMaps);}
+    const steps=prepareSteps({categories,light,coverage,pythonSuites});
     for(let i=0;i<steps.length;i++){const [cmd,argv,stepEnv]=steps[i];console.log(`Prepare: ${cmd} ${argv.join(' ')}`);if(await run(cmd,argv,{...env,...stepEnv},join(outputDir,`prepare-${i}.log`)))throw new Error(`PREPARATION_FAILED: inspect ${join(outputDir,`prepare-${i}.log`)}`);}
   }
   if(prepareOnly){console.log(`Prepared ${slice}; no test was collected or executed here.`);return 0;}
