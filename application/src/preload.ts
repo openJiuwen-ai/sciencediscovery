@@ -878,10 +878,10 @@ contextBridge.exposeInMainWorld("sdShell", {
    * write replies with the re-read persisted value — a failed write shows up
    * as the toggle bouncing back rather than a stale switch. */
   directExecution: {
-    get: (): Promise<{ available: boolean; enabled: boolean }> =>
+    get: (): Promise<{ available: boolean; enabled: boolean; hostNetwork?: boolean }> =>
       ipcRenderer.invoke("sd-shell:direct-execution-get"),
-    set: (enabled: boolean): Promise<{ available: boolean; enabled: boolean }> =>
-      ipcRenderer.invoke("sd-shell:direct-execution-set", enabled),
+    set: (enabled: boolean, hostNetwork?: boolean): Promise<{ available: boolean; enabled: boolean; hostNetwork?: boolean }> =>
+      ipcRenderer.invoke("sd-shell:direct-execution-set", enabled, hostNetwork),
   },
   /** [U5c] This session's sandbox probe verdict, read by the settings row's
    *  status line — the one place sandbox health is surfaced (owner decision
@@ -892,7 +892,7 @@ contextBridge.exposeInMainWorld("sdShell", {
    *  A plain browser has no bridge at all. Pull on demand: the verdict is
    *  decided once in whenReady and never changes while the app runs. */
   seatbeltStatus: (): Promise<
-    | { kind: "ok"; platform: "darwin"; directActive: boolean; modeKnown: boolean }
+    | { kind: "ok"; platform: "darwin"; directActive: boolean; hostNetworkActive?: boolean; modeKnown: boolean }
     | {
       kind: "failed";
       platform: "darwin";
@@ -900,6 +900,7 @@ contextBridge.exposeInMainWorld("sdShell", {
       diagnostics: string[];
       detail: { failCode: "spawn-error" | "signal" | "exit-code"; signal?: string; exitCode?: number; spawnError?: string };
       directActive: boolean;
+      hostNetworkActive?: boolean;
       modeKnown: boolean;
     }
     | null

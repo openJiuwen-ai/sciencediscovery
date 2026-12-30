@@ -166,6 +166,8 @@ export interface ExecutorConfig extends SandboxRuntimeConfig {
    * fallbacks (#3160).
    */
   hostHome?: boolean;
+  /** Separate desktop opt-in for local ephemeral Shell and Python. */
+  hostNetwork?: boolean;
   /** Wall-clock limit for a single execution. */
   execTimeoutMs: number;
   /** Workspace total quota in bytes; 0 disables. */
@@ -250,6 +252,11 @@ export function executorSandboxKind(config: SandboxRuntimeConfig): SandboxKind {
   // Programmatic callers that predate multi-platform support keep the Linux
   // contract. The process entrypoint always resolves and sets the provider.
   return config.sandboxProvider ?? "bubblewrap";
+}
+
+export function usesHostNetwork(config: ExecutorConfig, runnerWorkspaceKey?: string): boolean {
+  return config.hostNetwork === true && config.hostHome === true && executorSandboxKind(config) === "none"
+    && process.platform !== "win32" && runnerWorkspaceKey === undefined;
 }
 
 export function executionTimeoutMs(value: number | undefined, fallback: number): number {
@@ -2345,9 +2352,10 @@ export async function executePython(
   if (!request.code.trim()) throw new Error(`${language === "python" ? "Python" : "R"} code is required`);
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
   if (kernelMode !== "ephemeral") throw new Error("Persistent execution requires the kernel manager");
+  const hostNetwork = usesHostNetwork(config, request.runnerWorkspaceKey);
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
   // One execution owns this gateway. A shared policy gateway cannot attribute denials.
-  const networkAccess = baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? baseNetworkAccess : {
+  const networkAccess = hostNetwork || (baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap") ? baseNetworkAccess : {
     ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
@@ -2407,7 +2415,7 @@ export async function executePython(
   const hostPython = !runtime && language === "python" ? await nativePythonPath(config, sandbox) : undefined;
   const npu = await resolveExecutionNpu(config, request.npuDevices,
     async () => await sandboxLaunchProfile(config.bwrapPath));
-  const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy);
+  const egress = hostNetwork ? undefined : await prepareSandboxEgress(config.dataDir, networkAccess, gateways, sandbox, request.sandboxEgressProxy);
   const externalRoots = runtime?.revision.provisioner === "external"
     ? externalRuntimeRoots(runtime.interpreterPath, runtime.prefixPath)
     : [];
@@ -2527,9 +2535,11 @@ export async function executePython(
     kernelId: `ephemeral:${request.executionId}`,
     kernelMode,
     language,
-    networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision),
-    networkAccessRevision: baseNetworkAccess.revision,
-    networkPolicy: networkAccess.mode,
+    ...(hostNetwork ? {} : {
+      networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision),
+      networkAccessRevision: baseNetworkAccess.revision,
+    }),
+    networkPolicy: hostNetwork ? "host" : networkAccess.mode,
     runnerVersion: RUNNER_VERSION,
     sandbox,
     startedAt,
@@ -2554,9 +2564,10 @@ export async function executeShell(
   if (request.workspaceExternalRoot) await assertExternalWorkspaceGrant(config.dataDir, request.workspaceExternalRoot);
   if (!request.code.trim()) throw new Error("Shell code is required");
   if (!request.executionId?.trim()) throw new Error("Execution ID is required");
+  const hostNetwork = usesHostNetwork(config, request.runnerWorkspaceKey);
   const baseNetworkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
   // One execution owns this gateway. A shared policy gateway cannot attribute denials.
-  const networkAccess = baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap" ? baseNetworkAccess : {
+  const networkAccess = hostNetwork || (baseNetworkAccess.mode === "none" && executorSandboxKind(config) === "bubblewrap") ? baseNetworkAccess : {
     ...baseNetworkAccess, revision: `${baseNetworkAccess.revision}:execution:${randomUUID()}`,
   };
   try {
@@ -2574,11 +2585,12 @@ export async function executeShell(
     // POSIX/darwin Provider A has no managed shell contract: it uses the host
     // /bin/bash, exactly as the Seatbelt path does, and only borrows a managed
     // environment's activation paths so its interpreter resolves.
-    const egress = await prepareSandboxEgress(config.dataDir, networkAccess, gateways, "none", request.sandboxEgressProxy);
+    const egress = hostNetwork ? undefined : await prepareSandboxEgress(config.dataDir, networkAccess, gateways, "none", request.sandboxEgressProxy);
     const ptc = await prepareSandboxPtc(config.dataDir, request.ptcBridge, "none");
     const result = await (process.platform === "win32"
       ? executeEnvironmentShell(config, request, signal, envProfile, egress, ptc, runtime, onOutput, environmentStore)
       : executeHostShell(config, request, signal, envProfile, egress, ptc, runtime, onOutput));
+    if (hostNetwork) return result;
     return { ...result, networkDeniedHosts: await gateways?.deniedHosts(networkAccess.revision) };
   }
 
@@ -3025,6 +3037,7 @@ async function runDirectShell(
   const before = await workspaceSnapshot(workspaceRoot);
   const startedAt = new Date().toISOString();
   const networkAccess = epochSandboxNetworkAccess(request.permissionEpoch);
+  const networkPolicy = usesHostNetwork(config, request.runnerWorkspaceKey) ? "host" : networkAccess.mode;
   let chdir = workspaceRoot;
   if (request.cwd !== undefined) {
     if (isAbsolute(request.cwd)) throw new Error("cwd must be workspace-relative");
@@ -3077,7 +3090,7 @@ async function runDirectShell(
     hostHome: source.home !== undefined,
     externalWorkspace: Boolean(request.workspaceExternalRoot),
     remoteRunner: Boolean(request.runnerWorkspaceKey),
-    networkPolicy: networkAccess.mode,
+    networkPolicy,
   });
 
   const after = await workspaceSnapshot(workspaceRoot);
@@ -3110,8 +3123,8 @@ async function runDirectShell(
     kernelMode: "ephemeral",
     language: "shell",
     modifiedFiles,
-    networkAccessRevision: networkAccess.revision,
-    networkPolicy: networkAccess.mode,
+    ...(networkPolicy === "host" ? {} : { networkAccessRevision: networkAccess.revision }),
+    networkPolicy,
     runnerVersion: RUNNER_VERSION,
     sandbox: "none",
     startedAt,

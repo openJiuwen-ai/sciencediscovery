@@ -65,8 +65,8 @@ interface SdShellJiuwen {
    *  answers `available: false` because it hard-sets the env flag this
    *  switch would imply. */
   directExecution?: {
-    get: () => Promise<{ available: boolean; enabled: boolean }>;
-    set: (enabled: boolean) => Promise<{ available: boolean; enabled: boolean }>;
+    get: () => Promise<{ available: boolean; enabled: boolean; hostNetwork?: boolean }>;
+    set: (enabled: boolean, hostNetwork?: boolean) => Promise<{ available: boolean; enabled: boolean; hostNetwork?: boolean }>;
   };
   /** [U5c] This session's sandbox probe verdict, pulled by the settings
    *  row's status line. `kind: "failed"` carries the failure's
@@ -142,7 +142,7 @@ export function delegateExternalToShell(url: string): boolean {
  *  describes the live stack even right after a mid-session switch toggle —
  *  the switch shows the desired state, the row the current one. */
 export type SeatbeltStatusPayload =
-  | { kind: "ok"; platform: "darwin"; directActive: boolean; modeKnown: boolean }
+  | { kind: "ok"; platform: "darwin"; directActive: boolean; hostNetworkActive?: boolean; modeKnown: boolean }
   | {
     kind: "failed";
     platform: "darwin";
@@ -150,6 +150,7 @@ export type SeatbeltStatusPayload =
     diagnostics: string[];
     detail: { failCode: "spawn-error" | "signal" | "exit-code"; signal?: string; exitCode?: number; spawnError?: string };
     directActive: boolean;
+    hostNetworkActive?: boolean;
     modeKnown: boolean;
   };
 
@@ -204,9 +205,11 @@ export function useSeatbeltStatus(): { status: SeatbeltStatusPayload | null } {
 export function useShellDirectExecution(): {
   available: boolean;
   enabled: boolean;
+  hostNetwork?: boolean;
+  setHostNetwork: (next: boolean) => void;
   setEnabled: (next: boolean) => void;
 } {
-  const [state, setState] = useState<{ available: boolean; enabled: boolean }>({ available: false, enabled: false });
+  const [state, setState] = useState<{ available: boolean; enabled: boolean; hostNetwork?: boolean }>({ available: false, enabled: false });
 
   // SSR/tests run this hook where `window` does not exist; a shell bridge is a
   // browser-only concept, so report "no switch" there (same guard shape as
@@ -227,14 +230,14 @@ export function useShellDirectExecution(): {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const setEnabled = (next: boolean) => {
-    void shell?.directExecution?.set(next).then((answer) => setState(answer)).catch(() => {
+  const setEnabled = (next: boolean, hostNetwork = false) => {
+    void shell?.directExecution?.set(next, hostNetwork).then((answer) => setState(answer)).catch(() => {
       // A failed write leaves the row where it was; the re-read on next
       // mount still tells the truth.
     });
   };
 
-  return { available: state.available, enabled: state.enabled, setEnabled };
+  return { ...state, setEnabled, setHostNetwork: (next) => setEnabled(state.enabled, next) };
 }
 
 /**

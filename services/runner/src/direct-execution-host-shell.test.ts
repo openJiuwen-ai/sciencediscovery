@@ -26,7 +26,7 @@ import { SYSTEM_SHELL_ENVIRONMENT_REVISION_ID, type PermissionEpoch, type Runner
 import { createCanonicalFolder } from "../../../test/support/external-workspace.fixture.js";
 import { EgressGatewayRegistry } from "./egress-gateway.js";
 import type { EnvironmentRuntime, EnvironmentStore } from "./environment-store.js";
-import { assertExternalWorkspaceGrant, effectiveWorkspaceQuota, EXTERNAL_WORKSPACE_QUOTA_BYTES, executePython, executeShell } from "./executor.js";
+import { assertExternalWorkspaceGrant, effectiveWorkspaceQuota, EXTERNAL_WORKSPACE_QUOTA_BYTES, executePython, executeShell, usesHostNetwork } from "./executor.js";
 import { condaActivationPaths } from "./platform/index.js";
 import { RunnerReadiness, hostShellCapability } from "./readiness.js";
 import { loadRunnerConfig, startRunnerServer } from "./server.js";
@@ -371,6 +371,7 @@ test("a none-provider Runner advertises the host Shell it will run", async (cont
   }).then(response => response.json()) as RunnerExecutionCapability;
   assert.equal(capability.sandbox, "none");
   assert.equal(capability.shellHome, "isolated");
+  assert.equal(capability.hostNetwork, false);
   // Before this probe the none provider reported no Shell field at all on
   // POSIX, so `check_runner` could not tell whether Shell routes worked.
   assert.equal(capability.shell?.name, "bash");
@@ -433,4 +434,30 @@ test("external host shell gh failures never recommend unavailable direct tools",
   }, undefined, undefined, gatewaysFor(context, dataDir));
   assert.equal(result.diagnostic?.code, "GITHUB_AUTH_REQUIRED");
   assert.doesNotMatch(result.diagnostic.instruction, /request_direct_execution|run_direct_shell/);
+});
+
+test("host networking skips the gateway for local ephemeral Shell and Python only after opt-in", async context => {
+  const { dataDir, workspaceRoot } = await workspace(context);
+  const config = { ...noneConfig(dataDir), hostHome: true, hostNetwork: true, pythonPath: "python3" };
+  const common = { agentId: "main", permissionEpoch: epoch(), workspaceRoot };
+  const shell = { ...common, code: 'printf "%s" "${HTTPS_PROXY-unset}"', executionId: "host-shell" };
+  assert.equal(usesHostNetwork(config, "remote"), false);
+  assert.equal(usesHostNetwork({ ...config, sandboxProvider: "seatbelt" }), false);
+  assert.equal(usesHostNetwork({ ...config, hostHome: false }), false);
+  const env = { SCIENCE_AGENT_HOST_HOME: "1", SCIENCE_AGENT_SANDBOX_PROVIDER: "none", SCIENCE_AGENT_HOST_NETWORK: "1" };
+  assert.equal(usesHostNetwork(loadRunnerConfig(env)), process.platform === "darwin");
+  const restricted = await executeShell({ ...config, hostNetwork: false }, { ...shell, executionId: "restricted" },
+    undefined, undefined, gatewaysFor(context, dataDir));
+  assert.equal(restricted.networkPolicy, "none");
+  assert.match(restricted.stdout, /^http:\/\/127\.0\.0\.1:/);
+  const result = await executeShell(config, shell);
+  const python = await executePython(config, { ...common, executionId: "host-python",
+    code: 'import os; print(os.getenv("HTTPS_PROXY", "unset"))' });
+  for (const run of [result, python]) {
+    assert.equal(run.exitCode, 0, run.stderr);
+    assert.equal(run.stdout.trim(), "unset");
+    assert.equal(run.networkPolicy, "host");
+    assert.equal(run.networkAccessRevision, undefined);
+    assert.equal(run.networkDeniedHosts, undefined);
+  }
 });

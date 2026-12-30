@@ -204,7 +204,10 @@ export function createWorkspaceExecutionBindings(
    * Spread into the recorder options, which keeps the field absent — rather
    * than explicitly undefined — for a sandbox with no network.
    */
-  const sandboxEgressProxy = (epoch = options.permission.getEpoch()): { sandboxEgressProxy?: ResolvedProxy } => {
+  const sandboxEgressProxy = (hostNetwork: boolean | undefined, epoch = options.permission.getEpoch()): { sandboxEgressProxy?: ResolvedProxy } => {
+    // Host networking never dials through the sandbox proxy. Do not decrypt
+    // its credentials or let a stale proxy configuration block this route.
+    if (hostNetwork) return {};
     const resolved = options.store.resolveSandboxEgressProxy(epoch);
     return resolved ? { sandboxEgressProxy: resolved } : {};
   };
@@ -250,6 +253,7 @@ export function createWorkspaceExecutionBindings(
     runnerId: string;
     runnerClient: RunnerClient;
     runnerWorkspaceKey?: string;
+    hostNetwork?: boolean;
     skillPackagesRoot?: string;
   } => {
     const requested = machine?.trim();
@@ -504,6 +508,8 @@ export function createWorkspaceExecutionBindings(
     }
     options.store.assertSessionWritable(options.sessionId);
     signal?.throwIfAborted();
+    target.hostNetwork = target.runnerId === "local" && runner.capability?.sandbox === "none"
+      && runner.capability.hostNetwork === true;
     return target;
   };
   const networkConsent = createSandboxNetworkConsent({ ...options,
@@ -716,7 +722,7 @@ export function createWorkspaceExecutionBindings(
         ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
         ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}),
         ...(!target.runnerWorkspaceKey && options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
-        ...sandboxEgressProxy(permissionEpoch),
+        ...sandboxEgressProxy(target.hostNetwork, permissionEpoch),
         ...(environment?.skipGithubReadToken ? {} : await githubReadToken(target.runnerId)),
         sessionId: options.sessionId,
         signal,
@@ -1128,7 +1134,7 @@ export function createWorkspaceExecutionBindings(
         ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
         ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}),
         ...(!target.runnerWorkspaceKey && options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
-        ...sandboxEgressProxy(),
+        ...sandboxEgressProxy(target.hostNetwork),
         sessionId: options.sessionId,
         signal,
         ...(toolCallId ? { toolCallId } : {}),
@@ -1355,7 +1361,7 @@ export function createWorkspaceExecutionBindings(
           ...(target.remoteHostAlias ? { remoteHostAlias: target.remoteHostAlias } : {}),
           ...(target.runnerWorkspaceKey ? { runnerWorkspaceKey: target.runnerWorkspaceKey } : {}),
           ...(!target.runnerWorkspaceKey && options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
-          ...sandboxEgressProxy(),
+          ...sandboxEgressProxy(target.hostNetwork),
           sessionId: options.sessionId,
           signal,
           ...(toolCallId ? { toolCallId } : {}),

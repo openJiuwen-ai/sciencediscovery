@@ -22,7 +22,7 @@ export function githubGuidance(github: GithubShell, tools: GithubTools): string 
   const status = github.status();
   if (!status) return "";
   const read = status.tokenConfigured
-    ? status.apiAllowed ? "Settings read token configured, API network allowed." : "Settings read token configured, API network restricted."
+    ? status.apiAllowed ? "Settings read token configured, API network allowed by sandbox policy." : "Settings read token configured, API network restricted by sandbox policy unless host networking is active."
     : "No Settings read token.";
   return ` Local gh: ${read} Use run_shell for available reads. Settings credentials are for reads only.`
     + (tools.direct ? " For writes or missing credentials, prefer request_direct_execution then run_direct_shell after approval unless run_shell already uses host credentials." : "");
@@ -55,7 +55,8 @@ export async function planGithubShell(github: GithubShell, tools: GithubTools, c
     return blocked("GITHUB_AUTH_REQUIRED", direct && !settings ? HOST
       : "Configure read-only GitHub access in Settings on the local machine. Never paste a token in chat.");
   }
-  if (!networkTicket && !status.apiAllowed) {
+  const hostNetwork = capability.sandbox === "none" && capability.hostNetwork === true;
+  if (!hostNetwork && !networkTicket && !status.apiAllowed) {
     const recovery = tools.network ? NETWORK : "Allow api.github.com in the sandbox network settings.";
     return blocked("GITHUB_NETWORK_REQUIRED", recovery + (direct && !settings ? " " + HOST : ""));
   }
@@ -80,8 +81,9 @@ export function githubFailure(
   const reason = code === "GITHUB_TOKEN_PERMISSION_DENIED" ? "GitHub denied this credential access to the requested resource."
     : code === "GITHUB_CREDENTIAL_INVALID" ? "GitHub rejected the current credential." : "gh requires authentication.";
   const recovery = result.githubCredentialSource === "host" || result.directAuthorization
-    || result.networkPolicy === "host" || (runnerId && runnerId !== "local")
+    || (!result.githubCredentialSource && result.networkPolicy === "host") || (runnerId && runnerId !== "local")
     ? "Check gh auth status and repository access on the same Runner account."
-    : "Check GitHub access in Settings." + (direct ? " " + HOST : "");
+    : "Check GitHub access in Settings." + (result.networkPolicy === "host"
+      ? " Omit github_credentials to use the Runner account's gh login." : direct ? " " + HOST : "");
   return { code, command: "gh", instruction: `${reason} Verify any write's outcome before trying again. ${recovery}` };
 }

@@ -765,6 +765,8 @@ export interface SandboxNetworkCapability {
 export interface RunnerExecutionCapability {
   /** Effective HOME of ordinary ephemeral POSIX shells. Absent on older Runners. */
   shellHome?: "host" | "isolated";
+  /** Local ephemeral Shell and Python bypass sandbox egress policy. */
+  hostNetwork?: boolean;
   instanceId: string;
   checkedAt: string;
   sandbox: SandboxKind;
@@ -882,11 +884,8 @@ export interface RunnerHealth {
   availableCpuCores: number;
   /** CPU core IDs this Runner may bind processes to, sorted. */
   allowedCpuIds: number[];
-  /**
-   * Default sandbox network mode: an execution only leaves this mode when its
-   * Permission Epoch carries a `domain-allowlist` or `open` policy snapshot.
-   */
-  networkPolicy: "none";
+  /** Default before per-execution sandbox policy, or explicit host networking. */
+  networkPolicy: "none" | "host";
   /** Linux Bubblewrap sets no-new-privileges; Seatbelt reports false. */
   noNewPrivileges: boolean;
   npuBroker: NpuBrokerCapability;

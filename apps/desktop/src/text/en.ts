@@ -2195,7 +2195,7 @@ export const EN: Text = {
         /** [mac-direct] Installation-level opt-in. With it on, local code
          *  execution leaves the sandbox: the full local execution stack is
          *  affected — the Agent's own ephemeral Shell/Python and evolution
-         *  candidates run with your own file, network and environment access;
+         *  candidates run with your own file and environment access;
          *  persistent shell sessions and persistent kernels are offered only
          *  when a sandbox is available, so they are unavailable without one;
          *  evolution runs still ask to confirm each time. macOS shell only.
@@ -2211,11 +2211,14 @@ export const EN: Text = {
          *  is the only thing that explains the window right after the flip —
          *  the one moment it matters, it must be always visible. */
         directExecution: {
+          hostNetwork: "Use host networking",
+          hostNetworkActive: "Local ephemeral Shell and Python currently use host networking. Restart after switching it off to restore sandbox network policy.",
+          hostNetworkHint: "Local ephemeral Shell and Python in all workspaces can reach localhost, private networks and the internet without the sandbox proxy or domain restrictions. Applies after a restart.",
           heading: "Sandbox",
           field: "Run local code without a sandbox",
           hint: "With this on, local code execution leaves the sandbox. Applies after a restart.",
           hintDetails: [
-            "Code runs with your own file, network and environment access (including the Agent's own ephemeral Shell/Python and evolution candidates)",
+            "Code runs with your own file and environment access (including the Agent's own ephemeral Shell/Python and evolution candidates)",
             "Persistent shell sessions and persistent kernels need a sandbox, so they are unavailable",
             "R execution needs a sandbox and is unavailable while this is on (the direct channel supports Python only)",
             "Evolution runs still ask to confirm each time",
