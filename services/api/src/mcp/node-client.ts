@@ -22,7 +22,7 @@
  * timeout / response-size policy contract the governance broker already
  * speaks (`McpInvokeRequest` / `McpInvokeResponse`).
  *
- * Sessions are cached per server and rebuilt when the config file content or
+ * Sessions are cached per server and rebuilt when their connection settings or
  * the server's resolved proxy changes. The bundled biomed/uniprot servers are
  * Python modules from the gateway environment, so a bare `python` command is
  * resolved to that interpreter.
@@ -589,10 +589,15 @@ export class ToolReportedError extends Error {
   }
 }
 
-interface ServerSession {
-  client: Client;
+interface ConnectionBinding {
+  proxy?: ResolvedProxy;
   proxySignature: string;
   configSignature: string;
+}
+
+interface ServerSession {
+  client: Client;
+  binding: ConnectionBinding;
   stderrTail?: StderrTail;
 }
 
@@ -604,8 +609,10 @@ export interface McpNodeClientOptions {
 }
 
 export class McpNodeClient {
+  private closed = false;
+  private readonly bindings = new Map<string, ConnectionBinding>();
   private readonly sessions = new Map<string, ServerSession>();
-  private readonly connecting = new Map<string, Promise<Client>>();
+  private readonly connecting = new Map<string, { binding: ConnectionBinding; connection: Promise<Client> }>();
   private proxies: Record<string, ResolvedProxy> = {};
 
   constructor(
@@ -632,18 +639,36 @@ export class McpNodeClient {
     return this.loadConfig();
   }
 
-  private proxySignature(serverId: string): string {
-    return JSON.stringify(this.proxies[serverId] ?? null);
+  // Capture once at admission. A replaced binding also fences old retries and
+  // handshakes, even if the server is removed and re-added with identical settings.
+  private binding(serverId: string, server: McpServerEntry): ConnectionBinding {
+    if (this.closed) throw new Error("MCP client closed");
+    const proxy = this.proxies[serverId];
+    const proxySignature = JSON.stringify(proxy ?? null);
+    // Display and deadline edits do not change an existing wire connection.
+    const fields = Object.entries(server).filter(([field]) =>
+      !["name", "description", "timeoutSeconds", "toolCallTimeoutSeconds"].includes(field));
+    const credentials = "authMode" in server && server.authMode === "oauth" ? this.oauth?.credentialScope(serverId) : undefined;
+    const configSignature = JSON.stringify([fields, credentials]);
+    const previous = this.bindings.get(serverId);
+    if (previous?.proxySignature === proxySignature && previous.configSignature === configSignature) return previous;
+    const binding = { proxy, proxySignature, configSignature };
+    this.bindings.set(serverId, binding);
+    return binding;
+  }
+
+  private assertCurrent(serverId: string, binding: ConnectionBinding): void {
+    if (this.bindings.get(serverId) !== binding) throw new Error("MCP server configuration changed");
   }
 
   private async closeAll(reason: string): Promise<void> {
-    await Promise.allSettled([...this.connecting.values()]);
+    await Promise.allSettled([...this.connecting.values()].map(item => item.connection));
     await Promise.allSettled([...this.sessions.keys()].map((serverId) => this.closeSession(serverId, reason)));
   }
 
-  private async closeSession(serverId: string, reason: string): Promise<void> {
+  private async closeSession(serverId: string, reason: string, expected?: Client): Promise<void> {
     const session = this.sessions.get(serverId);
-    if (!session) return;
+    if (!session || (expected && session.client !== expected)) return;
     this.sessions.delete(serverId);
     try {
       await session.client.close();
@@ -658,31 +683,29 @@ export class McpNodeClient {
     }
   }
 
-  private async session(serverId: string, server: McpServerEntry): Promise<Client> {
+  private async session(serverId: string, server: McpServerEntry, binding: ConnectionBinding): Promise<Client> {
+    this.assertCurrent(serverId, binding);
     const pending = this.connecting.get(serverId);
     if (pending) {
-      await pending;
-      return this.session(serverId, server);
+      if (pending.binding === binding) return pending.connection;
+      // A replacement must wait for the obsolete handshake to release its
+      // transport, but must not inherit its failure.
+      await pending.connection.catch(() => undefined);
+      return this.session(serverId, server, binding);
     }
     const existing = this.sessions.get(serverId);
-    const proxySignature = this.proxySignature(serverId);
-    // Display and per-call deadline edits do not alter a wire connection or
-    // justify aborting requests already admitted with their own deadlines.
-    // Retain every other field, including authentication extensions.
-    const configSignature = JSON.stringify(Object.fromEntries(Object.entries(server).filter(([field]) => !["name", "description", "timeoutSeconds", "toolCallTimeoutSeconds"].includes(field))));
-    if (existing && existing.proxySignature === proxySignature && existing.configSignature === configSignature) return existing.client;
-    const connection = this.connectSession(serverId, server, proxySignature, configSignature);
-    this.connecting.set(serverId, connection);
+    if (existing?.binding === binding) return existing.client;
+    const connection = this.connectSession(serverId, server, binding);
+    this.connecting.set(serverId, { binding, connection });
     try { return await connection; }
     finally { this.connecting.delete(serverId); }
   }
 
-  private async connectSession(serverId: string, server: McpServerEntry, proxySignature: string, configSignature: string): Promise<Client> {
+  private async connectSession(serverId: string, server: McpServerEntry, binding: ConnectionBinding): Promise<Client> {
     const existing = this.sessions.get(serverId);
-    if (existing && existing.proxySignature === proxySignature && existing.configSignature === configSignature) return existing.client;
     const reason = !existing
       ? "initial"
-      : existing.proxySignature !== proxySignature
+      : existing.binding.proxySignature !== binding.proxySignature
         ? "proxy_changed"
         : "configuration_changed";
     if (existing) await this.closeSession(serverId, reason);
@@ -707,8 +730,8 @@ export class McpNodeClient {
       reason,
       serverId,
       transport: server.transport,
-      ...proxyFields(this.proxies[serverId]),
-      proxyApplied: proxyApplied(server, this.proxies[serverId]),
+      ...proxyFields(binding.proxy),
+      proxyApplied: proxyApplied(server, binding.proxy),
       ...(server.transport === "stdio"
         ? {
           command: server.command ? resolve(server.command).split(/[\\/]/).at(-1) : "",
@@ -735,13 +758,14 @@ export class McpNodeClient {
       } finally { if (timer) clearTimeout(timer); }
     };
     try {
-      await this.oauth?.prepare(serverId, undefined, this.proxies[serverId]);
-      const authorizedFetch = this.oauth?.fetchFor(serverId, this.proxies[serverId]);
+      await this.oauth?.prepare(serverId, undefined, binding.proxy);
+      this.assertCurrent(serverId, binding);
+      const authorizedFetch = this.oauth?.fetchFor(serverId, binding.proxy);
       if (server.transport === "stdio") {
         if (!server.command) throw new Error(`MCP server '${serverId}' with stdio transport requires 'command'`);
         if (pythonFailure) throw pythonFailure;
         const command = bundledPython ? (resolvedPython ?? server.command) : server.command;
-        const overlay = proxyEnvOverlay(this.proxies[serverId]);
+        const overlay = proxyEnvOverlay(binding.proxy);
         const env: Record<string, string> = { ...getDefaultEnvironment() };
         for (const [key, value] of Object.entries(server.env)) {
           if (!PROXY_ENV_VARS.includes(key as (typeof PROXY_ENV_VARS)[number])) env[key] = value;
@@ -781,15 +805,16 @@ export class McpNodeClient {
         if (!server.url) throw new Error(`MCP server '${serverId}' with sse transport requires 'url'`);
         await connect(new SSEClientTransport(new URL(server.url), {
           requestInit: { headers: server.headers },
-          fetch: authorizedFetch ?? configuredMcpFetch(server.url, this.proxies[serverId]),
+          fetch: authorizedFetch ?? configuredMcpFetch(server.url, binding.proxy),
         }));
       } else {
         if (!server.url) throw new Error(`MCP server '${serverId}' with http transport requires 'url'`);
         await connect(new StreamableHTTPClientTransport(new URL(server.url), {
           requestInit: { headers: server.headers },
-          fetch: authorizedFetch ?? configuredMcpFetch(server.url, this.proxies[serverId]),
+          fetch: authorizedFetch ?? configuredMcpFetch(server.url, binding.proxy),
         }));
       }
+      this.assertCurrent(serverId, binding);
     } catch (error) {
       await client.close().catch(() => undefined);
       this.logger.error("mcp_connection_failed", {
@@ -800,7 +825,7 @@ export class McpNodeClient {
       });
       throw error;
     }
-    this.sessions.set(serverId, { client, configSignature, proxySignature, ...(stderrTail ? { stderrTail } : {}) });
+    this.sessions.set(serverId, { client, binding, ...(stderrTail ? { stderrTail } : {}) });
     this.logger.info("mcp_connection_succeeded", {
       ...connectionFields,
       durationMs: Date.now() - started,
@@ -808,13 +833,14 @@ export class McpNodeClient {
     return client;
   }
 
-  private async serverTools(serverId: string, server: McpServerEntry): Promise<McpCatalogTool[]> {
+  private async serverTools(serverId: string, server: McpServerEntry, binding: ConnectionBinding): Promise<Pick<McpCatalogServer, "tools" | "error">> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const client = await this.session(serverId, server);
+      let client: Client | undefined;
       const tools: McpCatalogTool[] = [];
       let cursor: string | undefined;
       const seen = new Set<string>();
       try {
+        client = await this.session(serverId, server, binding);
         do {
           const page = await client.listTools(cursor ? { cursor } : {}, { timeout: 10_000 });
           for (const tool of page.tools) {
@@ -833,15 +859,26 @@ export class McpNodeClient {
           if (cursor) seen.add(cursor);
         } while (cursor);
         tools.sort((a, b) => a.name.localeCompare(b.name));
-        return tools;
+        return { tools };
       } catch (error) {
         const retryable = server.transport === "http" && attempt === 0 && error instanceof Error
           && ((error as Error & { code?: number }).code === ErrorCode.RequestTimeout || /timed out|timeout/i.test(error.message));
-        if (!retryable) throw error;
+        if (!client || !retryable) {
+          const session = this.sessions.get(serverId);
+          const stderrTail = session && session.client === client ? session.stderrTail?.read() : undefined;
+          this.logger.warn("mcp_catalog_server_failed", {
+            errorMessage: shortErrorMessage(error),
+            serverId,
+            ...(stderrTail ? { stderrTail } : {}),
+            transport: server.transport,
+          });
+          if (client) await this.closeSession(serverId, "catalog_failed", client);
+          return { tools: [], error: error instanceof Error ? error.message : "MCP connection failed" };
+        }
         // A stateless streamable HTTP endpoint can time out on its first
         // post-initialize request after a successful handshake. Rebuild the
         // transport once; the second request is idempotent tools/list.
-        await this.closeSession(serverId, "tools_list_timeout_retry");
+        await this.closeSession(serverId, "tools_list_timeout_retry", client);
       }
     }
     throw new Error("MCP tool catalog retry failed");
@@ -851,8 +888,13 @@ export class McpNodeClient {
     if (proxies) this.proxies = { ...proxies };
     const started = Date.now();
     const config = this.currentConfig();
-    for (const id of this.sessions.keys()) {
-      if (!config.servers[id]?.enabled) await this.closeSession(id, "disabled_or_removed");
+    const closing: Promise<void>[] = [];
+    for (const id of this.bindings.keys()) {
+      if (config.servers[id]?.enabled) continue;
+      this.bindings.delete(id);
+      closing.push(this.closeSession(id, "disabled_or_removed"));
+      const pending = this.connecting.get(id);
+      if (pending) closing.push(pending.connection.then(() => undefined, () => undefined));
     }
     // connect to every enabled server concurrently — stdio spawns take
     // 1-2s each, and a serial loop made startup pay their sum. Per-server
@@ -861,32 +903,18 @@ export class McpNodeClient {
     const collected: Array<McpCatalogServer | undefined> = await Promise.all(
       entries.map(async ([serverId, server]): Promise<McpCatalogServer | undefined> => {
         if (!server.enabled) return undefined;
-      let tools: McpCatalogTool[] = [];
-      let error: string | undefined;
-      try {
-        tools = await this.serverTools(serverId, server);
-      } catch (cause) {
-        error = cause instanceof Error ? cause.message : "MCP connection failed";
-        const stderrTail = this.sessions.get(serverId)?.stderrTail?.read();
-        this.logger.warn("mcp_catalog_server_failed", {
-          errorMessage: shortErrorMessage(cause),
-          serverId,
-          ...(stderrTail ? { stderrTail } : {}),
+        const { tools, error } = await this.serverTools(serverId, server, this.binding(serverId, server));
+        return {
+          ...(error ? { error } : {}),
+          ...(server.description ? { description: server.description } : {}),
+          enabled: true,
+          id: serverId,
+          tools,
           transport: server.transport,
-        });
-        // One broken server must not prevent healthy servers from
-        // contributing; drop its session so the next catalog reconnects.
-        await this.closeSession(serverId, "catalog_failed");
-      }
-      return {
-        ...(error ? { error } : {}),
-        ...(server.description ? { description: server.description } : {}),
-        enabled: true,
-        id: serverId,
-        tools,
-        transport: server.transport,
-      };
-    }));
+        };
+      }),
+    );
+    await Promise.all(closing);
     const servers: McpCatalogServer[] = collected.filter(
       (server): server is McpCatalogServer => server !== undefined,
     );
@@ -902,7 +930,6 @@ export class McpNodeClient {
 
   async reload(proxies?: Record<string, ResolvedProxy>): Promise<McpCatalog> {
     if (proxies) {
-      this.proxies = { ...proxies };
       this.logger.info("mcp_proxy_configuration_loaded", {
         directCount: Object.values(proxies).filter((proxy) => proxy.mode === "direct").length,
         environmentCount: Object.values(proxies).filter((proxy) => proxy.mode === "environment").length,
@@ -910,8 +937,8 @@ export class McpNodeClient {
         urlCount: Object.values(proxies).filter((proxy) => proxy.mode === "url").length,
       });
     }
-    await this.closeAll("catalog_reload");
-    return this.catalog();
+    // catalog reconciles each server without interrupting unrelated calls.
+    return this.catalog(undefined, proxies);
   }
 
   async invoke(request: McpInvokeRequest, signal?: AbortSignal, onProgress?: (chunk: string) => void): Promise<McpInvokeResponse> {
@@ -927,7 +954,6 @@ export class McpNodeClient {
           serverId: request.serverId,
           ...proxyFields(request.proxy),
         });
-        await this.closeSession(request.serverId, "proxy_changed");
       }
     }
     const config = this.currentConfig();
@@ -936,6 +962,7 @@ export class McpNodeClient {
       throw Object.assign(new Error(`Unknown MCP server: ${request.serverId}`), { statusCode: 404 });
     }
 
+    const binding = this.binding(request.serverId, server);
     const policy = request.execution.retryPolicy;
     const maxResponseBytes = request.execution.maxResponseBytes ?? 5_000_000;
     const deadline = started + request.execution.timeoutMs;
@@ -965,8 +992,9 @@ export class McpNodeClient {
         finalStatus = "timeout";
         finalError = "MCP invocation deadline exceeded (timeout)";
       } else {
+        let client: Client | undefined;
         try {
-          const client = await this.session(request.serverId, server);
+          client = await this.session(request.serverId, server, binding);
           const budget = mcpTimeoutBudgetMs({
             attemptNumber,
             executionTimeoutMs: request.execution.timeoutMs,
@@ -1066,7 +1094,8 @@ export class McpNodeClient {
           finalBlocks = reported ? reported.blocks : undefined;
           finalStructured = reported?.structured;
           onProgress?.(`Error: ${finalError}\n`);
-          const stderrTail = this.sessions.get(request.serverId)?.stderrTail?.read();
+          const session = this.sessions.get(request.serverId);
+          const stderrTail = session && session.client === client ? session.stderrTail?.read() : undefined;
           const level = finalStatus === "semantic-error" ? "debug" : "warn";
           this.logger[level]("mcp_invocation_attempt_failed", {
             attempt: attemptNumber,
@@ -1081,12 +1110,12 @@ export class McpNodeClient {
             ...(stderrTail ? { stderrTail } : {}),
             toolName: request.toolName,
           });
-          if (finalStatus === "transport-error" && !reported) {
+          if (client && finalStatus === "transport-error" && !reported) {
             // A dead stdio subprocess or dropped connection: reconnect on retry.
             // A transport envelope the server itself reported (its upstream is
             // unreachable) comes from a healthy session; closing it would respawn
             // the bridge on every poll of a waiting source.
-            await this.closeSession(request.serverId, "transport_error");
+            await this.closeSession(request.serverId, "transport_error", client);
           }
         }
       }
@@ -1136,6 +1165,8 @@ export class McpNodeClient {
 
   /** Close every cached session (shutdown hook). */
   async close(): Promise<void> {
+    this.closed = true;
+    this.bindings.clear();
     await this.closeAll("shutdown");
   }
 }
