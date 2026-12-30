@@ -11,7 +11,7 @@ import { route } from './tier-policy.mjs';
 const { test } = createTest(import.meta.url, { tags: ['category:ut', 'os:linux', 'arch:amd64', 'arch:arm64'] });
 const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-const LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
+const LIGHT_RUNNER = Object.freeze(['Linux', 'X64', 'sciencediscovery-light']);
 const NON_MERGE_QUEUE_EVENTS = Object.freeze(['pull_request', 'workflow_dispatch', 'schedule', 'push']);
 
 function readJobs(workflowFile) {
@@ -185,16 +185,19 @@ test('light slots stay credential-free and isolated from every other job across 
     assert.doesNotMatch(block, /\bsecrets\./, `${key} must not inject secrets onto light self-hosted slots`);
   }
 
-  // policy always runs on GitHub-hosted ubuntu-latest so it can probe self-hosted
-  // runner availability without getting stuck when no self-hosted runner exists.
+  // policy runs on this fork's self-hosted light pool; the availability probe is
+  // disabled repo-wide, so routing is by label only. Its runs-on is static, so it
+  // is asserted here instead of joining the dynamic `expectedLightKeys` set, and
+  // it stays credential-free now that the unused probe token env is gone.
   const policyJob = jobsByKey.get('ci.yml:policy');
-  assert.match(policyJob.block, /^    runs-on: ubuntu-latest$/m);
-  assert.match(policyJob.block, /CI_PROBE_SELF_HOSTED: 'true'/);
+  assert.match(policyJob.block, /^    runs-on: \[Linux, X64, sciencediscovery-light\]$/m);
+  assert.match(policyJob.block, /CI_PROBE_SELF_HOSTED: 'false'/);
+  assert.doesNotMatch(policyJob.block, /\bsecrets\./, 'ci.yml:policy must not inject secrets onto light self-hosted slots');
 
   // Derive the full complement dynamically from every parsed job with runs-on
   // so any newly added heavy/desktop/distribution/real job is checked too.
   const nonLightWithRunsOn = allParsedJobs.filter(
-    ({ key, block }) => !expectedLightKeys.has(key) && /^    runs-on:/m.test(block),
+    ({ key, block }) => !expectedLightKeys.has(key) && key !== 'ci.yml:policy' && /^    runs-on:/m.test(block),
   );
   assert.ok(
     nonLightWithRunsOn.length >= 10,

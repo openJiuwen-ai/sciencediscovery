@@ -24,9 +24,10 @@ permissions:
 jobs:
   policy:
     name: Select CI policy
-    # Always run the router on a GitHub-hosted runner so deleting or taking
-    # self-hosted runners offline never strands the pipeline in Queued.
-    runs-on: ubuntu-latest
+    # The router runs on this fork's self-hosted light pool; the platform scales
+    # the pool on demand, so a queued policy job brings a runner up. A pool that
+    # is unavailable therefore holds the pipeline in Queued instead of falling back.
+    runs-on: [Linux, X64, sciencediscovery-light]
     timeout-minutes: 10
     outputs:
       profile: ${{ steps.policy.outputs.profile }}

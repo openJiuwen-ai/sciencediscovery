@@ -6,7 +6,7 @@ const MAX_PAGES = 5;
 const REQUEST_TIMEOUT_MS = 10_000;
 
 export const POOL_LABELS = Object.freeze({
-  pr: 'sciencediscovery-pr',
+  pr: 'sciencediscovery-light',
   light: 'sciencediscovery-light',
   heavy: 'sciencediscovery',
 });
@@ -24,7 +24,6 @@ function hasLabel(runner, target) {
 export function pickRunnerArch(runners, poolLabel) {
   const matching = (Array.isArray(runners) ? runners : []).filter(runner =>
     runner?.status === 'online'
-    && hasLabel(runner, 'self-hosted')
     && hasLabel(runner, 'Linux')
     && hasLabel(runner, poolLabel));
   if (matching.some(runner => hasLabel(runner, 'X64'))) return 'X64';
