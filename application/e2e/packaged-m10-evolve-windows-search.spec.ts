@@ -368,7 +368,7 @@ test.describe("packaged-m10-evolve-windows-search zero-score (windows-amd64)", {
       baselineText: constantCandidate(0.4, "M10_GAP_EDGE03_ROOT"),
       checkpointMode: "auto",
       evaluatorSource: liveEvaluatorSource(),
-      expansions: 2,
+      expansions: 4,
       statement: "M10 GAP-EDGE-03 零分候选",
       workers: 1,
     });
