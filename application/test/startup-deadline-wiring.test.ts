@@ -69,7 +69,11 @@ test("[3175] ensureBackend bounds bootstrapPackaged with the shared deadline and
   assert.ok(ensure, "ensureBackend must exist");
   assert.match(ensure, /attempt: number,\s*deadline: StartupDeadline/);
   assert.match(ensure, /await deadline\.run\("ensureBackend-precheck",\s*waitHealthy\(endpoints\.health, 250, fetch\)\)/);
-  assert.match(ensure, /await deadline\.run\("bootstrapPackaged",\s*bootstrapPackaged\(packaged, dataDir, stageAwareLog\)\)/);
+  assert.match(
+    ensure,
+    /const bootstrapLog = guardedStageLog\(\s*\(\) => startupAttempts\.isCurrent\(attempt\) && !deadline\.expired\(\),\s*\)/,
+  );
+  assert.match(ensure, /await deadline\.run\("bootstrapPackaged",\s*bootstrapPackaged\(packaged, dataDir, bootstrapLog\)\)/);
   assert.match(ensure, /deadline\.run\("waitHealthyOrExited",\s*waitHealthyOrExited\(handle, endpoints\.health, budgetMs, fetch\)\)/);
   assert.match(ensure, /err instanceof DeadlineExceededError/);
   assert.match(ensure, /pushStage\("slow"/);
@@ -119,12 +123,30 @@ test("[3175] recovery and retry share the generation guard without bare finally 
 test("[3175] wizard bootstrapPackaged is bounded and settles failure on timeout", () => {
   const wizard = extractFunction(code, "async function startWizardBackend(");
   assert.ok(wizard, "startWizardBackend must exist");
+  assert.match(wizard, /const bootstrapDeadline = new StartupDeadline\("wizard",\s*startupBudgetMs\(provisioningThisRun\)\)/);
   assert.match(
     wizard,
-    /await withDeadline\(\s*"wizard:bootstrapPackaged",\s*startupBudgetMs\(provisioningThisRun\),\s*bootstrapPackaged\(packaged, dataDir, stageAwareLog\),\s*\)/,
+    /const bootstrapLog = guardedStageLog\(\s*\(\) => run === wizardEnsureRun && !bootstrapDeadline\.expired\(\),\s*\)/,
   );
+  assert.match(wizard, /await bootstrapDeadline\.run\("bootstrapPackaged",\s*bootstrapPackaged\(packaged, dataDir, bootstrapLog\)\)/);
   assert.match(wizard, /if \(run !== wizardEnsureRun\) return;/);
   assert.match(wizard, /settle\("failed", null, String\(\(err as Error\)\?\.message \?\? err\)\)/);
+});
+
+test("[3175] stage pushes gate terminal errors and guarded bootstrap logs stop stale stages", () => {
+  const push = extractFunction(code, "function pushStage(");
+  assert.ok(push, "pushStage must exist");
+  assert.match(push, /if \(!acceptLoadingStage\(loadingStageGate, stage\)\) return;/);
+
+  const show = extractFunction(code, "function showLoading(");
+  assert.ok(show, "showLoading must exist");
+  assert.match(show, /resetLoadingStageGate\(loadingStageGate\)/);
+
+  const guarded = extractFunction(code, "function guardedStageLog(");
+  assert.ok(guarded, "guardedStageLog must exist");
+  assert.match(guarded, /log\(line\)/);
+  assert.match(guarded, /if \(!isActive\(\)\) return;/);
+  assert.match(guarded, /forwardStageLine\(line\)/);
 });
 
 test("[3175] timeout failure still surfaces retry state and handles the single-instance lock", () => {
