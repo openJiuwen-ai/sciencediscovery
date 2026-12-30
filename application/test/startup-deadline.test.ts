@@ -12,6 +12,12 @@ import {
   StartupDeadline,
   withDeadline,
 } from "../src/startup-deadline.ts";
+import {
+  acceptLoadingStage,
+  createLoadingStageGate,
+  lineToLoadingStage,
+  resetLoadingStageGate,
+} from "../src/loading-stage.ts";
 
 test("[3175] a hung promise fails at the deadline", async () => {
   const started = Date.now();
@@ -94,4 +100,59 @@ test("[3175] AttemptGuard ignores late completion and never clears a retry", () 
 
   assert.equal(guard.finish(retry), true);
   assert.equal(guard.inFlight, false);
+});
+
+test("[3175] a timed-out bootstrap's late progress line cannot overwrite error/Retry", async () => {
+  const gate = createLoadingStageGate();
+  const pushed: string[] = [];
+  const logs: string[] = [];
+  const push = (stage: string, _text?: string): void => {
+    if (acceptLoadingStage(gate, stage)) pushed.push(stage);
+  };
+  const forwardLine = (line: string): void => {
+    const next = lineToLoadingStage(line);
+    if (next) push(next.stage, next.text);
+  };
+  const guard = new AttemptGuard();
+  const attempt = guard.begin();
+  const deadline = new StartupDeadline("startup", 20);
+  // Mirrors main.ts guardedStageLog: always log, only forward stages while
+  // the attempt is current and its deadline has not expired.
+  const guardedLog = (line: string): void => {
+    logs.push(line);
+    if (!guard.isCurrent(attempt) || deadline.expired()) return;
+    forwardLine(line);
+  };
+
+  guardedLog("[sd-shell] first run: unpack 10% (1/10 files)");
+  await assert.rejects(
+    deadline.run("bootstrapPackaged", new Promise<never>(() => {})),
+    DeadlineExceededError,
+  );
+  guard.expire(attempt);
+  // surfaceStartupFailure resets the loading page gate, then pushes error.
+  resetLoadingStageGate(gate);
+  push("error", "启动失败：超时。可点「重试」重新启动。");
+
+  const late = "[sd-shell] first run: unpack 80% (8/10 files)";
+  guardedLog(late); // timed-out bootstrap keeps running and logging
+  // Even a late line that bypasses the logger is rejected by the terminal gate.
+  forwardLine(late);
+
+  assert.deepEqual(pushed, ["unpack", "error"], "late progress must not replace error/Retry");
+  assert.ok(logs.includes(late), "shell.log still receives the late bootstrap line");
+  assert.equal(gate.errorShown, true);
+
+  // A user retry loads a fresh loading page (showLoading resets the gate).
+  resetLoadingStageGate(gate);
+  push("connect");
+  assert.deepEqual(pushed, ["unpack", "error", "connect"]);
+});
+
+test("[3175] slow is not terminal so background-watch updates still reach the page", () => {
+  const gate = createLoadingStageGate();
+  assert.equal(acceptLoadingStage(gate, "slow"), true);
+  assert.equal(acceptLoadingStage(gate, "stack"), true);
+  assert.equal(acceptLoadingStage(gate, "error"), true);
+  assert.equal(acceptLoadingStage(gate, "adapter"), false, "error remains terminal");
 });

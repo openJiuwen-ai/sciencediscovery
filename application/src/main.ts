@@ -16,12 +16,12 @@ import { parseEnv } from "node:util";
 import { bootstrapPackaged, buildIdentity, needsUnpack, packagedEnv, packagedPaths, readBuildManifest, type PackagedPaths } from "./bootstrap.ts";
 import { healthUrl, resolveDataDir, resolveRepoRoot, tokenFilePath, uiUrl, usesJiuwenAdapter } from "./config.ts";
 import { startupFailureLogLines, startupFailureText } from "./startup-failure.ts";
-import { AttemptGuard, DeadlineExceededError, StartupDeadline, withDeadline } from "./startup-deadline.ts";
+import { AttemptGuard, DeadlineExceededError, StartupDeadline } from "./startup-deadline.ts";
 import {
   darwinRoleMenu, IS_DARWIN, shellLogDirFor, shouldInstallRoleMenu, shouldQuitOnAllWindowsClosed, wantsTray,
 } from "./shell-platform.ts";
 import { FIRST_CHAT_WARMUP_PATH, runFirstChatWarmup } from "./first-chat-warmup.ts";
-import { loadingCopy, provisioningLineToStage, STAGE_TEXTS, stackLineToStage, stageProgress, startupStageOrder } from "./loading-stage.ts";
+import { acceptLoadingStage, createLoadingStageGate, lineToLoadingStage, loadingCopy, resetLoadingStageGate, STAGE_TEXTS, stageProgress } from "./loading-stage.ts";
 import {
   epochFromEnv, firstFreeEpoch, healthUrlForPorts, MAX_PORT_EPOCH,
   portsForEpoch, probeHealthyEpoch, stackEnvForPorts, uiUrlForPorts, type StackPorts,
@@ -668,8 +668,8 @@ function showLoading(uiUnavailable = false): Promise<void> {
   if (!mainWindow) return Promise.resolve();
   resetUiLoadRetries();
   // Each loading page is a fresh progress session — reset the monotonic
-  // stage guard (see pushStage).
-  latestStartupStage = -1;
+  // stage gate and its terminal-error latch (see pushStage).
+  resetLoadingStageGate(loadingStageGate);
   return mainWindow.loadFile(join(distDir, "loading.html"), uiUnavailable ? { query: { uiUnavailable: "1" } } : undefined);
 }
 
@@ -697,8 +697,9 @@ function loadingCopyThisRun() {
 /** start-stack's jiuwenswarm sub-step lines (workspace init, patch verify…)
  * can arrive AFTER the api/agent lines when the workspace is slow, bouncing
  * the loading page from 10/10 back to 7/10. Within one loading session
- * stages only move forward. */
-let latestStartupStage = -1;
+ * stages only move forward; an error stage is terminal until the next
+ * showLoading() resets the gate. */
+const loadingStageGate = createLoadingStageGate();
 
 /** Last stderr lines from the stack this shell spawned. start-stack's
  * fail() prints its reason to stderr, so this tail is what turns a dead
@@ -710,13 +711,11 @@ const STACK_ERR_TAIL_MAX = 12;
 /** Push a startup stage to the loading page (no-op once the UI took over).
  * `text` overrides the default stage text (live provisioning sub-progress). */
 function pushStage(stage: string, text?: string): void {
-  const order = startupStageOrder(stage);
-  // Unnumbered provisioning updates follow the same order as numbered
-  // steps. Status messages such as error and slow can interrupt any stage.
-  if (order >= 0) {
-    if (order < latestStartupStage) return;
-    latestStartupStage = order;
-  }
+  // Numbered/provisioning stages only move forward; an error stage is terminal
+  // until showLoading() resets the gate, so a late progress line cannot clear
+  // the visible error state/Retry. "slow" stays interruptible for the
+  // background watch.
+  if (!acceptLoadingStage(loadingStageGate, stage)) return;
   const { current, total, estimateSec } = stageProgress(stage, provisioningThisRun, lazyJiuwenThisRun);
   mainWindow?.webContents.send("sd-shell:loading-stage", {
     stage, text: text ?? STAGE_TEXTS[stage] ?? stage,
@@ -794,6 +793,16 @@ function runStartupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
     });
 }
 
+/** Forward one log line's parsed loading stage (if any). */
+function forwardStageLine(line: string): void {
+  // Provisioning sub-progress wins over stackLineToStage's
+  // "first run: precompiled bytecode" catch-all (encapsulated in the parser).
+  const next = lineToLoadingStage(line);
+  // next.text enables live sub-progress; for static stack lines it is the
+  // same STAGE_TEXTS[next.stage] pushStage defaults to.
+  if (next) pushStage(next.stage, next.text);
+}
+
 /**
  * Wrap a log sink so stack/bootstrap output lines both log (console) and drive
  * the loading page's stage text. Pure parsing lives in loading-stage.ts.
@@ -806,17 +815,22 @@ function stageAwareLog(line: string): void {
     stackErrTail.push(msg);
     if (stackErrTail.length > STACK_ERR_TAIL_MAX) stackErrTail.shift();
   }
-  // Provisioning sub-progress first: its patterns are stricter than
-  // stackLineToStage's "first run: precompiled bytecode" catch-all.
-  const provisioning = provisioningLineToStage(line);
-  if (provisioning) {
-    pushStage(provisioning.stage, provisioning.text);
-    return;
-  }
-  const stage = stackLineToStage(line);
-  // stage.text enables live sub-progress (e.g. the jiuwenswarm wait-loop lines);
-  // for static stack lines it is the same STAGE_TEXTS[stage] pushStage defaults to.
-  if (stage) pushStage(stage.stage, stage.text);
+  forwardStageLine(line);
+}
+
+/**
+ * [3175] A bootstrap log sink that always writes shell.log but stops pushing
+ * loading stages once its attempt is no longer current or its deadline has
+ * expired. The losing promise of a timed-out bootstrapPackaged keeps running;
+ * its late provisioning progress lines must not overwrite the error/Retry
+ * stage that surfaceStartupFailure already rendered.
+ */
+function guardedStageLog(isActive: () => boolean): (line: string) => void {
+  return (line: string): void => {
+    log(line);
+    if (!isActive()) return;
+    forwardStageLine(line);
+  };
 }
 
 // --- thin IO (decisions live in ports.ts / proxy.ts) -------------------------
@@ -1137,7 +1151,12 @@ async function ensureBackend(
       // [3175] The in-place venv repair and unpack have no internal timeout;
       // bound them by the attempt's overall deadline so a hung fs await falls
       // into the visible error/retry state instead of freezing "connecting".
-      await deadline.run("bootstrapPackaged", bootstrapPackaged(packaged, dataDir, stageAwareLog));
+      // The guarded logger keeps shell.log complete while stopping late
+      // provisioning progress from overwriting the surfaced error/Retry.
+      const bootstrapLog = guardedStageLog(
+        () => startupAttempts.isCurrent(attempt) && !deadline.expired(),
+      );
+      await deadline.run("bootstrapPackaged", bootstrapPackaged(packaged, dataDir, bootstrapLog));
       // A timeout or newer retry retired this attempt: do not spawn a stack
       // from the late continuation.
       if (!startupAttempts.isCurrent(attempt)) return false;
@@ -1585,11 +1604,13 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
       // [3175] The wizard bootstrap has the same unbounded fs awaits as the
       // shared startup path; a deadline timeout rejects into the catch below
       // and settles the wizard's visible failed/retry state instead of hanging.
-      await withDeadline(
-        "wizard:bootstrapPackaged",
-        startupBudgetMs(provisioningThisRun),
-        bootstrapPackaged(packaged, dataDir, stageAwareLog),
+      // Its guarded logger keeps shell.log complete while stopping late
+      // progress from a timed-out/superseded ensure run from updating stages.
+      const bootstrapDeadline = new StartupDeadline("wizard", startupBudgetMs(provisioningThisRun));
+      const bootstrapLog = guardedStageLog(
+        () => run === wizardEnsureRun && !bootstrapDeadline.expired(),
       );
+      await bootstrapDeadline.run("bootstrapPackaged", bootstrapPackaged(packaged, dataDir, bootstrapLog));
       if (run !== wizardEnsureRun) return; // superseded while bootstrapping
       Object.assign(extraEnv, packagedEnv(packaged, dataDir));
     }
