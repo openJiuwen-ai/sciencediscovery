@@ -135,3 +135,70 @@ test("schedule binding errors carry the service code and foreign owners cannot m
   await assert.rejects(async () => foreign.edit({ id: created.id, action: "pause" }), /SCHEDULE_NOT_FOUND:/);
   assert.equal((await binding.view(created.id) as { schedule: { state: string } }).schedule.state, "active");
 });
+
+
+// M14 gap scan 2026-12-30: A2 sub-agent schedule ownership, visibility and quota.
+test("A2: a sub-agent only sees and manages its own scheduled tasks with an independent quota", async (t) => {
+  const { schedules, permissionCalls, binding } = fixture(t);
+  const childCalls: string[] = [];
+  const mainTask = await binding.create({
+    title: "Main task", prompt: "Main owned", target: "this_session", timing: { kind: "every", seconds: 60 },
+  }) as { id: string };
+  const subagent = async (agentId: string) => createWorkspaceExecutionBindings({
+    store: {
+      assertSessionWritable: () => ({ id: "session", projectId: "project" }),
+      getSession: () => ({ id: "session", projectId: "project" }),
+      schedules,
+    } as unknown as SessionStore,
+    agentId, sessionId: "session", executionId: "turn",
+    workspaceRoot: "/workspace", permissionScopeLabel: "test",
+    runnerClient: {} as RunnerClient, provenanceRecorder: {} as ProvenanceRecorder,
+    permission: {
+      getEpoch: () => ({ id: "epoch" }) as PermissionEpoch,
+      requirePrivilege: async (request) => {
+        childCalls.push(`${agentId}:${request.resource}`);
+        return { id: "auth", action: request.action, resource: request.resource, source: "user_once" } as PermissionAuthorization;
+      },
+    },
+  }).schedules!;
+  const child = await subagent("subagent:child-a");
+  const sibling = await subagent("subagent:child-b");
+  const callsBefore = permissionCalls.length;
+  assert.deepEqual(child.list({}), { schedules: [], total: 0 }, "the child does not see the main Agent's plans");
+  await assert.rejects(async () => child.view(mainTask.id), /SCHEDULE_NOT_FOUND:/);
+  await assert.rejects(async () => child.edit({ id: mainTask.id, action: "pause" }), /SCHEDULE_NOT_FOUND:/);
+  await assert.rejects(async () => child.edit({ id: mainTask.id, action: "delete" }), /SCHEDULE_NOT_FOUND:/);
+  assert.equal(schedules.get({ sessionId: "session", agentId: "main" }, mainTask.id).state, "active");
+
+  const childTask = await child.create({
+    title: "Child task", prompt: "Child owned", target: "this_session", timing: { kind: "every", seconds: 120 },
+  }) as { id: string };
+  assert.notEqual(childTask.id, mainTask.id);
+  assert.equal((child.list({}) as { total: number }).total, 1);
+  assert.equal((binding.list({}) as { total: number }).total, 1, "the main tool list stays scoped to main");
+  await assert.rejects(async () => binding.view(childTask.id), /SCHEDULE_NOT_FOUND:/);
+  await assert.rejects(async () => sibling.edit({ id: childTask.id, action: "pause" }), /SCHEDULE_NOT_FOUND:/);
+  assert.equal(permissionCalls.length, callsBefore, "main's permission ledger is not touched by a child creation");
+  assert.equal(childCalls.length, 1, "the child creation prompted exactly once under the child owner");
+  // The session-scoped panel view can list both owners, while each tool stays isolated.
+  const sessionTasks = schedules.listSession("session");
+  assert.equal(sessionTasks.total, 2);
+  assert.deepEqual(sessionTasks.schedules.map((task) => task.id).sort(), [mainTask.id, childTask.id].sort());
+  assert.deepEqual(sessionTasks.schedules.map((task) => task.agentId).sort(), ["main", "subagent:child-a"].sort());
+
+  // Quota is counted per owner: filling the child quota leaves main unaffected.
+  for (let index = 1; index < 10; index += 1) {
+    await child.create({
+      title: `Child ${index}`, prompt: "Child owned", target: "this_session", timing: { kind: "every", seconds: 600 },
+    });
+  }
+  await assert.rejects(child.create({
+    title: "Child overflow", prompt: "Child owned", target: "this_session", timing: { kind: "every", seconds: 60 },
+  }), /SCHEDULE_QUOTA_EXCEEDED/);
+  assert.equal((binding.list({}) as { total: number }).total, 1);
+  const mainSecond = await binding.create({
+    title: "Main second", prompt: "Main owned", target: "this_session", timing: { kind: "every", seconds: 60 },
+  }) as { id: string };
+  assert.notEqual(mainSecond.id, childTask.id);
+  assert.equal((binding.list({}) as { total: number }).total, 2);
+});
