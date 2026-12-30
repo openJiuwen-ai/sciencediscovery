@@ -221,7 +221,7 @@ function isEmpty(value: string | undefined): boolean {
   return value === undefined || value.trim() === "";
 }
 
-/** The Docker launcher provides a complete, read-only bundled connection. */
+/** Bundled Hyperbot launchers provide a complete, read-only bundled connection. */
 export function isManagedHyperbotConnection(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.SCIENCE_AGENT_HYPERBOT_CONNECTION_MANAGED === "1";
 }

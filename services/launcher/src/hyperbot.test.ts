@@ -216,6 +216,7 @@ describe("bundled Hyperbot payload helpers", () => {
       const runtime = await startBundledHyperbot(options);
       try {
         assert.equal(runtime.env.SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN, ownerToken);
+        assert.equal(runtime.env.SCIENCE_AGENT_HYPERBOT_CONNECTION_MANAGED, "1");
         assert.equal(runtime.env.SCIENCE_AGENT_HYPERBOT_TOKEN, binding.token);
       } finally {
         await runtime.stop();

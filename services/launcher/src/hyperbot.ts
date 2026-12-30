@@ -184,6 +184,7 @@ export async function startBundledHyperbot(options: BundledHyperbotOptions): Pro
     const env: NodeJS.ProcessEnv = {
       ...bridge,
       SCIENCE_AGENT_HYPERBOT_URL: address,
+      SCIENCE_AGENT_HYPERBOT_CONNECTION_MANAGED: "1",
       SCIENCE_AGENT_HYPERBOT_TOKEN: token,
       SCIENCE_AGENT_HYPERBOT_OWNER_TOKEN: ownerToken,
       SCIENCE_AGENT_HYPERBOT_BOT_ID: botId,

@@ -462,7 +462,8 @@ test("desktop launcher tracks Worker stages and includes them in early-exit erro
     ].join("\n"));
     const runtime = await startBundledHyperbot(options);
     try {
-      await runtime.ready;
+      const env = await runtime.ready;
+      assert.equal(env.SCIENCE_AGENT_HYPERBOT_CONNECTION_MANAGED, "1");
       assert.deepEqual(runtime.workerStages.map((stage) => stage.event), [
         "hyperbot-worker-boot", "hyperbot-worker-imports", "hyperbot-worker-runtime-init", "hyperbot-worker-listen",
       ]);
