@@ -74,7 +74,17 @@ import { ensureSeccompFilter, type SeccompVariant } from "./seccomp.js";
 import { resolveRunnerCpuAffinity, resolveTasksetExecutable } from "./cpu-affinity.js";
 import { profileKeyAllowed, sedimentableCwd, type SessionEnvProfile } from "./session-env-profile.js";
 import type { EnvironmentStore } from "./environment-store.js";
-import { buildSeatbeltProfile, canonicalPath, seatbeltHostCwd, shimsCacheFromHost } from "./seatbelt.js";
+import { buildSeatbeltProfile, canonicalPath, SEATBELT_EXECUTABLE_SUBPATHS, seatbeltHostCwd, shimsCacheFromHost } from "./seatbelt.js";
+import {
+  directShellPathEntries,
+  hostShellPathEntries,
+  joinPathEntries,
+  LINUX_MINIMAL_SYSTEM_PATHS,
+  MACOS_CORE_SYSTEM_PATHS,
+  readMacosExtraPathEntries,
+  shouldDiscoverMacosPaths,
+  type PathDiscoveryOptions,
+} from "./system-path.js";
 // [windows-desktop] Windows has no SIGKILL/process-group semantics; child
 // termination goes through the platform facade (posix: child.kill passthrough,
 // win32: taskkill /T /F). See #482.
@@ -1188,19 +1198,27 @@ async function shellPythonDirectory(
 /**
  * The system entries every sandboxed `PATH` ends with, in resolution order.
  *
- * macOS keeps `md5` and the other BSD checksum tools in `/sbin`, and the
- * Seatbelt profile already allows reading and executing that subtree
- * (`seatbelt.ts`), so leaving it off `PATH` protected nothing: it turned a
- * working binary into `command not found` (#2072). Only resolution changes:
- * a tool there that needs what the sandbox withholds still fails, as `ping`
- * does without network access. `/usr/sbin`, where `sysctl` lives, stays off
- * `PATH`. The Linux sandbox keeps the two-entry set, because `/sbin` there
- * holds almost nothing the workspace needs and the documented contract stays
- * as it was. The asymmetry is deliberate and asserted in
- * `shell-python-path.test.ts`.
+ * On macOS Seatbelt, core POSIX/BSD directories come first
+ * (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) so third-party tools never
+ * shadow system commands (`python3`, `git`, `bash`). Existing entries from
+ * `/etc/paths`, `/etc/paths.d/*` (e.g. `/Library/TeX/texbin`), and Homebrew
+ * (`/opt/homebrew/{bin,sbin}`, `/usr/local/{bin,sbin}`) are appended only
+ * when both the entry and its real target sit inside
+ * `SEATBELT_EXECUTABLE_SUBPATHS`, so `PATH` stays aligned with the profile's
+ * read/execute scope without widening it (#2072, #2969).
+ *
+ * The Linux sandbox keeps `/usr/bin:/bin` unchanged; its documented contract
+ * stays as it was and is asserted in `shell-python-path.test.ts`.
  */
-export function sandboxPathEntries(sandbox: SandboxKind): readonly string[] {
-  return sandbox === "seatbelt" ? ["/usr/bin", "/bin", "/sbin"] : ["/usr/bin", "/bin"];
+export function sandboxPathEntries(
+  sandbox: SandboxKind,
+  options: PathDiscoveryOptions = {},
+): readonly string[] {
+  if (sandbox !== "seatbelt") return LINUX_MINIMAL_SYSTEM_PATHS;
+  const extra = shouldDiscoverMacosPaths(options)
+    ? readMacosExtraPathEntries({ ...options, allowedSubpaths: SEATBELT_EXECUTABLE_SUBPATHS })
+    : [];
+  return [...MACOS_CORE_SYSTEM_PATHS, ...extra];
 }
 
 /**
@@ -1210,10 +1228,12 @@ export function sandboxPathEntries(sandbox: SandboxKind): readonly string[] {
  * directory into a template literal produces the truthy string "undefined",
  * which `filter(Boolean)` then keeps as a relative entry ahead of `/usr/bin`.
  */
-export function shellPathEnv(directory: string | undefined, sandbox: SandboxKind): string {
-  return [directory, ...sandboxPathEntries(sandbox)]
-    .filter((entry): entry is string => Boolean(entry))
-    .join(":");
+export function shellPathEnv(
+  directory: string | undefined,
+  sandbox: SandboxKind,
+  options: PathDiscoveryOptions = {},
+): string {
+  return joinPathEntries([directory, ...sandboxPathEntries(sandbox, options)]);
 }
 
 
@@ -2440,7 +2460,7 @@ export async function executePython(
     language,
     pathEnv: runtime
       ? (sandbox === "seatbelt"
-        ? [resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+        ? joinPathEntries([resolve(runtime.prefixPath, "bin"), ...sandboxPathEntries(sandbox)])
         : "/opt/science-env/bin:/usr/bin")
       : sandboxPathEntries(sandbox).join(":"),
     pythonPathEnv: localPythonPackages
@@ -2655,12 +2675,12 @@ export async function executeShell(
       language: "shell",
       pathEnv: runtime
         ? (sandbox === "seatbelt"
-          ? [resolve(runtime.prefixPath, "bin"), ...(shellAliases ? [shellAliases.pathEntry] : []), ...sandboxPathEntries(sandbox)].join(":")
+          ? joinPathEntries([resolve(runtime.prefixPath, "bin"), shellAliases?.pathEntry, ...sandboxPathEntries(sandbox)])
           : `/opt/science-env/bin${shellAliases ? `:${shellAliases.pathEntry}` : ""}:/usr/bin:/bin`)
         // A managed environment owns the interpreter; without one the shell gets
         // the host's, and on macOS that must not be the Xcode shim (#1799). The
         // directory is only prepended when it holds a real binary, so a host
-        // without Command Line Tools keeps the previous single-entry PATH.
+        // without Command Line Tools keeps the system/Homebrew PATH.
         // Filter the value, not its string form: `${undefined}` is "undefined",
         // which is truthy and would survive the filter as a relative entry.
         : shellPathEnv(shellPythonDirectoryPath, sandbox),
@@ -2821,7 +2841,7 @@ export async function executeDirectShell(
   const startedAt = new Date().toISOString();
   // Do not inject Runner service credentials into the process environment. Host
   // filesystem/network access is still unrestricted and is disclosed at consent.
-  const env = { PATH: "/usr/bin:/bin", HOME: userInfo().homedir, LANG: "C.UTF-8", PYTHONUNBUFFERED: "1" };
+  const env = { PATH: joinPathEntries(directShellPathEntries()), HOME: userInfo().homedir, LANG: "C.UTF-8", PYTHONUNBUFFERED: "1" };
   const launch: SandboxLaunch = {
     args: [],
     chdir: cwd,
@@ -2971,10 +2991,10 @@ async function executeHostShell(
   return await runDirectShell(config, request, signal, envProfile, egress, ptc, onOutput, {
     environmentRevisionId: runtime?.revision.id ?? SYSTEM_SHELL_ENVIRONMENT_REVISION_ID,
     executable,
-    pathEnv: [
+    pathEnv: joinPathEntries([
       ...(runtime ? condaActivationPaths(runtime.prefixPath) : []),
-      process.env.PATH ?? "",
-    ].filter(Boolean).join(delimiter),
+      ...hostShellPathEntries(process.env.PATH),
+    ], delimiter),
   });
 }
 

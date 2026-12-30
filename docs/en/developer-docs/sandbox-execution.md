@@ -64,7 +64,7 @@ bind Agent×Runner Workspace read-write at /workspace
 
 Legacy synchronous requests abort on disconnect. Managed Shell Executions survive a client waiting deadline or disconnect; cancellation is explicit through the Execution management endpoint.
 
-The macOS Seatbelt backend has no mount step at all: it denies by default and grants read/execute on the system trees instead. Its Shell `PATH` ends with `/usr/bin:/bin:/sbin`, assembled by `sandboxPathEntries` (`services/runner/src/executor.ts`); the Command Line Tools directory, or a selected environment's `bin`, comes before those entries when present. `/sbin` is included because macOS keeps `md5` and the other BSD checksum tools there and the profile already allows executing that subtree, so omitting it only turned a working binary into `command not found` (#2072). Only name resolution changes: an `/sbin` tool that needs something the sandbox blocks still fails, as `ping` does with `ping: sendto: Operation not permitted`. `/usr/sbin`, where `sysctl` lives, stays off `PATH`. The Linux sandbox keeps `/usr/bin:/bin`, so a command that depends on an `/sbin` tool is not portable between the two; use `cksum`, `shasum` or `python3 -c 'import hashlib …'` when it must run on both.
+The macOS Seatbelt backend has no mount step at all: it denies by default and grants read/execute on the system trees instead. Its Shell `PATH` is assembled by `sandboxPathEntries` (`services/runner/src/executor.ts`) and `services/runner/src/system-path.ts`: the Command Line Tools directory or a selected environment's `bin` comes first when present, followed by core system directories (`/usr/bin:/bin:/usr/sbin:/sbin`), and then existing directories from `/etc/paths`, `/etc/paths.d/*` (for example `/Library/TeX/texbin`), and Homebrew (`/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `/usr/local/sbin`) whose real paths fall inside `SEATBELT_EXECUTABLE_SUBPATHS` (`services/runner/src/seatbelt.ts`). Keeping core system directories ahead of third-party paths prevents Homebrew from silently shadowing system `python3`, `git`, or `bash`, and filtering against `SEATBELT_EXECUTABLE_SUBPATHS` keeps `PATH` aligned with the sandbox profile without widening it (#2072, #2969). Only name resolution changes: a tool that needs something the sandbox blocks still fails, as `ping` does with `ping: sendto: Operation not permitted`, and user-home toolchains (for example `~/.local/bin` or `~/.cargo/bin`) stay outside the sandbox read scope. The Linux sandbox keeps `/usr/bin:/bin`, so a command that depends on a macOS-only utility is not portable between the two; use `cksum`, `shasum` or `python3 -c 'import hashlib …'` when it must run on both.
 
 The Seatbelt profile also lets a command use its own file descriptors. `/dev/fd/N` is readable and writable, which is where `/dev/stdin`, `/dev/stdout` and `/dev/stderr` resolve, and `/dev/zero` is readable, so process substitution (`cat <(…)`), a redirect to `/dev/stdout` and `dd if=/dev/zero` work inside the sandbox. Nothing else under `/dev` is granted and `/dev/zero` stays read-only (#2280). `node test/api/sandbox-shell-idioms-journey.mjs` runs these idioms against a production Runner on a Mac.
 
@@ -451,15 +451,22 @@ workspace, command and loss of isolation. Declining executes nothing. Approval
 returns a decision only: the Agent must confirm the returned scope in a new
 `run_direct_shell` call. Python is available through the system shell.
 
-The direct shell starts with `PATH=/usr/bin:/bin` and does not load shell startup
-profiles or inherit an activated conda environment. For Homebrew or conda Python,
-include the installed interpreter's absolute path in the command submitted for
-consent, for example `/opt/homebrew/bin/python3 -c 'print(42)'` or
+The direct shell does not load shell startup profiles or inherit an activated
+conda environment. On Linux it starts with `PATH=/usr/bin:/bin`. On macOS it
+starts with `/usr/bin:/bin:/usr/sbin:/sbin` followed by existing directories
+from `/etc/paths`, `/etc/paths.d/*`, and Homebrew (`/opt/homebrew/{bin,sbin}`,
+`/usr/local/{bin,sbin}`), without Seatbelt filtering because the execution is
+already unrestricted and user-consented (#2969). System directories stay first,
+so bare `python3` still resolves to `/usr/bin/python3` rather than Homebrew or
+conda Python. For Homebrew or conda Python, include the installed interpreter's
+absolute path in the command submitted for consent, for example
+`/opt/homebrew/bin/python3 -c 'print(42)'` or
 `/usr/local/bin/python3 -c 'print(42)'` when that interpreter exists on the target.
 For conda, use the absolute path to the intended environment's `bin/python`.
-Bare `python3` only searches the minimal PATH; on macOS it may select the system
-stub or fail instead of using the intended installation. Changing the interpreter
-changes the command and requires matching direct-execution consent.
+User-home tools such as `~/.local/bin` or `~/.cargo/bin` are not added to the
+direct shell `PATH`; call them by absolute path if needed. Changing the
+interpreter or path changes the command and requires matching direct-execution
+consent.
 
 Always Allow authorizes host execution like any other action, and switching to it
 settles a host request that is already waiting. Allow matching keeps a

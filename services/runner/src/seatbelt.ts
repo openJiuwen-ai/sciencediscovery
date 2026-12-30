@@ -15,6 +15,26 @@
 import { realpath } from "node:fs/promises";
 import { basename, dirname, relative, resolve, sep } from "node:path";
 
+/**
+ * OS trees where Seatbelt permits reading and executing system/toolchain
+ * binaries. Single source of truth shared with `system-path.ts` so Seatbelt's
+ * `PATH` never advertises a directory the profile refuses to execute.
+ */
+export const SEATBELT_EXECUTABLE_SUBPATHS = [
+  "/System",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/Library",
+  "/opt/homebrew",
+  "/usr/local",
+] as const;
+
+export const SEATBELT_READ_SUBPATHS = [
+  ...SEATBELT_EXECUTABLE_SUBPATHS,
+  "/private/etc",
+] as const;
+
 /** Escape a value embedded in a Seatbelt Scheme string literal. */
 export function seatbeltString(value: string): string {
   return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
@@ -176,14 +196,7 @@ export async function buildSeatbeltProfile(options: SeatbeltProfileOptions): Pro
 ; Stable operating-system and toolchain files. Workload-specific paths follow.
 (allow file-read*
   (literal "/")
-  (subpath "/System")
-  (subpath "/usr")
-  (subpath "/bin")
-  (subpath "/sbin")
-  (subpath "/Library")
-  (subpath "/opt/homebrew")
-  (subpath "/usr/local")
-  (subpath "/private/etc")
+${SEATBELT_READ_SUBPATHS.map((subpath) => `  (subpath ${seatbeltString(subpath)})`).join("\n")}
   (literal "/dev/null")
   (literal "/dev/random")
   (literal "/dev/urandom"))
