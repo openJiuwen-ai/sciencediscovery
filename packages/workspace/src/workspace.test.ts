@@ -4352,9 +4352,10 @@ test("gh status reports terminal credential failures without suggesting replays 
   let state: "completed" | "unknown" = "completed";
   let stderr = "GraphQL: Resource not accessible by personal access token (repository)";
   let githubCredentialSource: "host" | "settings" = "settings";
+  let networkPolicy: "host" | "none" = "none";
   let denied: string[] = [];
   const current = () => ({ id: "job", state, runnerId: "local", result: {
-    exitCode: 1, stderr, githubCredentialSource, networkDeniedHosts: denied,
+    exitCode: 1, stderr, githubCredentialSource, networkPolicy, networkDeniedHosts: denied,
   } }) as import("@sciencediscovery/schema").AgentShellExecution;
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [], executePython: async () => { throw new Error("unexpected"); },
@@ -4377,6 +4378,8 @@ test("gh status reports terminal credential failures without suggesting replays 
   assert.doesNotMatch(await status(), /GITHUB_/);
   stderr = "HTTP 401: Bad credentials";
   assert.match(await status(), /GITHUB_CREDENTIAL_INVALID/);
+  networkPolicy = "host";
+  assert.match(await status(), /Check GitHub access in Settings.*Omit github_credentials/);
   githubCredentialSource = "host";
   assert.doesNotMatch(await status(), /request_direct_execution|run_direct_shell/);
   stderr = "You are not logged into any GitHub hosts.";

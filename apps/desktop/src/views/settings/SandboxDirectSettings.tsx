@@ -155,6 +155,28 @@ export function SandboxDirectSettings() {
           ))}
         </ul>
       </details>
+      {sandbox?.hostNetworkActive && (
+        <Row
+          title={TEXT.settings.network.sandbox.directExecution.hostNetwork}
+          hint={TEXT.settings.network.sandbox.directExecution.hostNetworkActive}
+          tone="status"
+        >
+          <span className="sandbox-status-dot" data-kind="opted-out" aria-hidden="true" />
+        </Row>
+      )}
+      {direct.enabled && direct.hostNetwork !== undefined && (
+        <Row
+          title={TEXT.settings.network.sandbox.directExecution.hostNetwork}
+          hint={TEXT.settings.network.sandbox.directExecution.hostNetworkHint}
+          hintVisible
+        >
+          <Switch
+            label={TEXT.settings.network.sandbox.directExecution.hostNetwork}
+            value={direct.hostNetwork}
+            onChange={direct.setHostNetwork}
+          />
+        </Row>
+      )}
     </Group>
   ) : null;
 }

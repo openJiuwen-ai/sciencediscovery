@@ -37,6 +37,7 @@ async function githubTokenBindings(t: TestContext, options: {
   token?: () => Promise<string | undefined>;
   remote?: boolean;
   hostHome?: boolean;
+  hostNetwork?: boolean;
   domains?: string[];
   configured?: boolean;
 } = {}) {
@@ -48,7 +49,7 @@ async function githubTokenBindings(t: TestContext, options: {
   const contexts: Array<Record<string, unknown>> = [];
   const runnerClient = {
     executionCapability: async () => ({ ready: true, reason: "ready", platform: "macos",
-      sandbox: options.hostHome ? "none" : "seatbelt", shellHome: options.hostHome ? "host" : "isolated" }),
+      hostNetwork: options.hostNetwork, sandbox: options.hostHome ? "none" : "seatbelt", shellHome: options.hostHome ? "host" : "isolated" }),
   } as unknown as RunnerClient;
   const store = {
     dataDir: root,
@@ -58,7 +59,10 @@ async function githubTokenBindings(t: TestContext, options: {
     assertSessionAllowsRunner() {},
     effectiveRunnerIds: () => ["local"],
     npuDeviceSelection: () => [],
-    resolveSandboxEgressProxy: () => undefined,
+    resolveSandboxEgressProxy: () => {
+      if (options.hostNetwork) throw new Error("Unused sandbox proxy must not be resolved");
+      return undefined;
+    },
     workspaceIdentity: () => ({ id: "workspace" }),
     notifications: { markRead() {} },
     getGithubAccessSettings: () => ({ tokenConfigured: options.configured ?? Boolean(options.token) }),
@@ -192,6 +196,21 @@ test("gh host mode leaves the host login unshadowed and supports explicit Settin
   await tool.execute("settings", { command: "gh pr list", github_credentials: "settings" });
   await tool.execute("local", { command: "gh --version" });
   assert.deepEqual(f.shellDispatches.map(row => Boolean(row.githubReadToken)), [false, false, true, false]);
+});
+
+test("gh respects the effective network even with an empty sandbox allowlist", async t => {
+  for (const hostNetwork of [false, true]) {
+    const f = await githubTokenBindings(t, { hostHome: true, hostNetwork, domains: [], token: async () => TOKEN });
+    const tool = f.shell();
+    const result = await tool.execute("write", { command: "gh issue create --title test" });
+    await tool.execute("settings", { command: "gh pr list", github_credentials: "settings" });
+    if (!hostNetwork) assert.match(JSON.stringify(result.details), /GITHUB_NETWORK_REQUIRED/);
+    else {
+      await f.bindings.executePython!("print(1)");
+      assert.equal(f.pythonDispatches.length, 1);
+    }
+    assert.deepEqual(f.shellDispatches.map(row => Boolean(row.githubReadToken)), hostNetwork ? [false, true] : []);
+  }
 });
 
 test("gh preflight respects hidden tools and preserves existing remote and script routes", async t => {

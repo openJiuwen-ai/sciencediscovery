@@ -62,6 +62,7 @@ import {
   executePython,
   executeShell,
   executorSandboxKind,
+  usesHostNetwork,
   MAX_RUNNER_FILE_BYTES,
   RESOURCE_LIMIT_MODE,
   RUNNER_VERSION,
@@ -404,6 +405,7 @@ export function loadRunnerConfig(env: NodeJS.ProcessEnv = process.env, cwd = rep
       return roots.length ? { extraWorkspaceRoots: roots } : {};
     })()),
     execTimeoutMs,
+    hostNetwork: process.platform === "darwin" && env.SCIENCE_AGENT_HOST_NETWORK === "1",
     hostHome: /^(?:1|true|yes)$/i.test(env.SCIENCE_AGENT_HOST_HOME?.trim() || "0"),
     maxOutputBytes: parseByteQuota("SCIENCE_AGENT_MAX_OUTPUT_BYTES", DEFAULT_MAX_OUTPUT_BYTES),
     maxWorkspaceBytes: parseByteQuota("SCIENCE_AGENT_MAX_WORKSPACE_BYTES", DEFAULT_MAX_WORKSPACE_BYTES),
@@ -687,7 +689,7 @@ export function createRunnerServer(
           cpuCoreIds: config.cpuCoreIds ?? [],
           availableCpuCores: cpuCapacity.availableCpuCores,
           allowedCpuIds: cpuCapacity.allowedCpuIds,
-          networkPolicy: "none",
+          networkPolicy: usesHostNetwork(config) ? "host" : "none",
           noNewPrivileges: executorSandboxKind(config) === "bubblewrap",
           npuBroker: npuBroker.capability(),
           platform: process.platform,
@@ -722,6 +724,7 @@ export function createRunnerServer(
         const capability = await readiness.get(request.method === "POST");
         sendJson(response, 200, {
           ...capability,
+          hostNetwork: usesHostNetwork(config),
           shellHome: capability.sandbox === "none" && process.platform !== "win32" && config.hostHome ? "host" : "isolated",
         } satisfies import("@sciencediscovery/schema").RunnerExecutionCapability);
         return;

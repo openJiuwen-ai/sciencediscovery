@@ -634,7 +634,7 @@ describe("[U5c] the sandbox status row (settings-only surface)", () => {
     const previousWindow = (globalThis as { window?: unknown }).window;
     (globalThis as { window?: unknown }).window = {
       sdShell: {
-        directExecution: { get: async () => ({ available: true, enabled }) },
+        directExecution: { get: async () => ({ available: true, enabled, hostNetwork: false }) },
         seatbeltStatus: async () => answer,
       },
     };
@@ -648,6 +648,17 @@ describe("[U5c] the sandbox status row (settings-only surface)", () => {
       (globalThis as { window?: unknown }).window = previousWindow;
     }
   }
+
+  it("offers host networking with the workspace warning only for explicit direct mode", async () => {
+    const status = { kind: "failed", platform: "darwin", reason: "failed", diagnostics: [], directActive: true, detail: { failCode: "exit-code", exitCode: 71 } };
+    const copy = TEXT.settings.network.sandbox.directExecution;
+    assert.ok(!(await renderedStatus(status)).includes(copy.hostNetwork));
+    const enabled = await renderedStatus(status, true);
+    assert.ok(enabled.includes(copy.hostNetwork));
+    assert.ok(enabled.includes(copy.hostNetworkHint));
+    const pendingRestart = await renderedStatus({ kind: "ok", platform: "darwin", directActive: true, hostNetworkActive: true });
+    assert.ok(pendingRestart.includes(copy.hostNetworkActive));
+  });
 
   it("shows the amber failure line (with the localized cause) when the probe failed and the stack runs direct", async () => {
     const json = await renderedStatus({

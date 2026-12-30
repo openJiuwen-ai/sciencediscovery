@@ -23,7 +23,7 @@
  * pre-flight and needs no shell support.
  *
  * Storage follows the shell-locale precedent: one tiny file under userData
- * ("direct-execution", contents "1" for on, anything else/missing for off),
+ * ("direct-execution", contents "1" for direct, "host-network" for direct with host networking),
  * best-effort reads and writes, no schema. It is a shell-owned preference, so
  * the service never sees the file — only the env flag it implies. A change
  * applies on the NEXT stack spawn: the running stack keeps its provider until
@@ -43,24 +43,30 @@ import { join } from "node:path";
 /** The userData-relative file name. Sits beside the `locale` file. */
 export const DIRECT_EXECUTION_FILE = "direct-execution";
 
-/** Pure parse: file contents → the switch state. Anything but an exact "1"
- *  is OFF — a truncated or hand-edited file must never read as opted-in. */
+const HOST_NETWORK = "host-network";
 export function parseDirectExecutionFlag(raw: string | null): boolean {
-  return raw === "1";
+  return raw === "1" || raw === HOST_NETWORK;
 }
 
 /** Pure render: the switch state → what the file holds. */
-export function renderDirectExecutionFlag(on: boolean): string {
-  return on ? "1" : "";
+export function renderDirectExecutionFlag(on: boolean, hostNetwork = false): string {
+  if (!on) return "";
+  return hostNetwork ? HOST_NETWORK : "1";
 }
 
 /** Read the persisted switch. Missing/unreadable file = OFF (fail-closed:
  *  the sandboxed default never depends on a file we failed to read). */
 export function readDirectExecution(userDataDir: string): boolean {
+  return readDirectSettings(userDataDir).enabled;
+}
+
+// One record keeps disabling direct mode and revoking network access inseparable.
+export function readDirectSettings(userDataDir: string) {
   try {
-    return parseDirectExecutionFlag(readFileSync(join(userDataDir, DIRECT_EXECUTION_FILE), "utf8").trim());
+    const raw = readFileSync(join(userDataDir, DIRECT_EXECUTION_FILE), "utf8");
+    return { enabled: parseDirectExecutionFlag(raw.trim()), hostNetwork: raw === HOST_NETWORK };
   } catch {
-    return false;
+    return { enabled: false, hostNetwork: false };
   }
 }
 
@@ -73,12 +79,13 @@ export function readDirectExecution(userDataDir: string): boolean {
  * (`~/.config/gh`, `~/.gitconfig`, etc.) without exposing it during an
  * unexpected fallback (#3160).
  */
-export function darwinDirectSpawnEnv(explicitOptIn: boolean, probeFailed: boolean): NodeJS.ProcessEnv {
+export function darwinDirectSpawnEnv(explicitOptIn: boolean, probeFailed: boolean, hostNetwork = false): NodeJS.ProcessEnv {
   // Override inherited values and prevent the stack dotenv loader from filling the key.
-  if (!explicitOptIn && !probeFailed) return { SCIENCE_AGENT_HOST_HOME: "0" };
+  if (!explicitOptIn && !probeFailed) return { SCIENCE_AGENT_HOST_HOME: "0", SCIENCE_AGENT_HOST_NETWORK: "0" };
   return {
     SCIENCE_AGENT_SANDBOX_PROVIDER: "none",
     SCIENCE_AGENT_EVOLVE_UNISOLATED: "1",
+    SCIENCE_AGENT_HOST_NETWORK: explicitOptIn && hostNetwork ? "1" : "0",
     SCIENCE_AGENT_HOST_HOME: explicitOptIn ? "1" : "0",
   };
 }
@@ -87,9 +94,9 @@ export function darwinDirectSpawnEnv(explicitOptIn: boolean, probeFailed: boolea
  *  caller re-reads to confirm, and the IPC reply carries the observed value
  *  so a silent write failure surfaces as "the toggle bounced back" rather
  *  than a stale switch the next spawn does not honour. */
-export function writeDirectExecution(userDataDir: string, on: boolean): boolean {
+export function writeDirectExecution(userDataDir: string, on: boolean, hostNetwork = false): boolean {
   try {
-    writeFileSync(join(userDataDir, DIRECT_EXECUTION_FILE), renderDirectExecutionFlag(on), "utf8");
+    writeFileSync(join(userDataDir, DIRECT_EXECUTION_FILE), renderDirectExecutionFlag(on, hostNetwork), "utf8");
   } catch {
     // fall through: the re-read below reports the truth
   }
