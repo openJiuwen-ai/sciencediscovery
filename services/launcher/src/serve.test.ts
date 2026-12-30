@@ -264,6 +264,26 @@ describe("serve topology", () => {
     assert.equal(runner?.env.SCIENCE_AGENT_BWRAP_PATH, "/usr/local/bin/bwrap");
   });
 
+  test("forwards the resolved sdbox path to the runner without pinning a provider", () => {
+    // Windows 原生沙箱（issue #1690，层 1 inert 口径）：launcher 只负责把
+    // 已解析的 sdbox 绝对路径转交 runner（SCIENCE_AGENT_SDBOX_PATH），
+    // provider 值本身仍四选一（appcontainer 的 opt-in 在 cli-options 被拒，
+    // 留给层 2 issue #2885 接入）。路径转发与 provider 互不干涉：设了路径
+    // 的计划不因此多转发 provider，不设路径的计划不残留旧值。
+    const context = contextFor();
+    context.settings.sandboxProvider = "none";
+    context.settings.sdboxPath = "/opt/sciencediscovery/sdbox.exe";
+    const [runner] = planServices(context);
+    assert.equal(runner?.env.SCIENCE_AGENT_SANDBOX_PROVIDER, "none");
+    assert.equal(runner?.env.SCIENCE_AGENT_SDBOX_PATH, "/opt/sciencediscovery/sdbox.exe");
+    // A plan without an sdbox path must not pin the runner to a stale value.
+    const bare = contextFor();
+    bare.settings.sdboxPath = undefined;
+    const [bareRunner] = planServices(bare);
+    assert.equal(bareRunner?.env.SCIENCE_AGENT_SANDBOX_PROVIDER, "auto");
+    assert.equal(bareRunner?.env.SCIENCE_AGENT_SDBOX_PATH, undefined);
+  });
+
   test("disables scientific environments when the operator asked", () => {
     const context = contextFor();
     context.settings.scientificEnvironments = false;
