@@ -2732,6 +2732,8 @@ export async function executeShell(
     command: request.code,
     cwd: launch.hostCwd ?? launch.chdir,
     platform: process.platform,
+    externalWorkspace: Boolean(request.workspaceExternalRoot),
+    remoteRunner: Boolean(request.runnerWorkspaceKey),
     networkPolicy: networkAccess.mode,
     ...(launch.writableRoots ? { writableRoots: launch.writableRoots } : {}),
   });
@@ -2852,7 +2854,7 @@ export async function executeDirectShell(
       signal.throwIfAborted();
       return await spawnSandboxProcess(config, launch, ["--noprofile", "--norc", "-euo", "pipefail", "-s"], "baseline");
     }));
-  const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none");
+  const diagnostic = shellFailureDiagnostic(result.exitCode, result.stderr, "none", { hostHome: true });
   const after = request.explicitHandoff ? new Map<string, string>() : await workspaceSnapshot(workspaceRoot);
   const allPaths = [...after.keys()];
   const relatedPaths = [...new Set([...before.keys(), ...allPaths])];
@@ -3072,6 +3074,9 @@ async function runDirectShell(
   ));
   const diagnostic = shellFailureDiagnostic(processResult.exitCode, processResult.stderr, "none", {
     ...directShellFailureContext(request.code, chdir, process.platform, source.pathEnv),
+    hostHome: source.home !== undefined,
+    externalWorkspace: Boolean(request.workspaceExternalRoot),
+    remoteRunner: Boolean(request.runnerWorkspaceKey),
     networkPolicy: networkAccess.mode,
   });
 
