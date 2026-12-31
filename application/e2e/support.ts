@@ -389,7 +389,7 @@ export async function launchPackagedClient(options: {
         mainWindow.center();
       }, options.windowSize);
       await window.waitForFunction(
-        minWidth => window.innerWidth >= minWidth,
+        minWidth => globalThis.innerWidth >= minWidth,
         Math.min(options.windowSize.width - 80, 1_280),
         { timeout: 30_000 },
       ).catch(async (error) => {
@@ -398,10 +398,10 @@ export async function launchPackagedClient(options: {
           const display = current ? screen.getDisplayMatching(current.getBounds()).workArea : null;
           return { bounds: current?.getBounds(), maximized: current?.isMaximized(), workArea: display };
         }).catch(() => null);
-        const viewport = await window.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })).catch(() => null);
+        const viewport = await window.evaluate(() => ({ width: globalThis.innerWidth, height: globalThis.innerHeight })).catch(() => null);
         throw new Error(`Packaged client viewport did not reach ${Math.min(options.windowSize!.width - 80, 1_280)}px; viewport=${JSON.stringify(viewport)} window=${JSON.stringify(diagnostics)}: ${String(error)}`);
       });
-      const viewport = await window.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+      const viewport = await window.evaluate(() => ({ width: globalThis.innerWidth, height: globalThis.innerHeight }));
       const windowMetrics = await app.evaluate(({ BrowserWindow, screen }) => {
         const current = BrowserWindow.getAllWindows()[0];
         return current ? { bounds: current.getBounds(), workArea: screen.getDisplayMatching(current.getBounds()).workArea } : null;
