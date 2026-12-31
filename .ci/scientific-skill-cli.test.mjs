@@ -46,6 +46,7 @@ const cases = {
   'R2-PY-027': 'existing executables only produce a discoverability marker',
   'R2-PY-028': 'managed dependency entry refuses sourcing host environment',
   'R2-PY-029': 'environment preflight requires hmmscan only with MSA',
+  'R2-PY-030': 'ligand matching ignores ATOM protein residues and accepts HETATM free amino acids',
 };
 for (const [id, purpose] of Object.entries(cases)) {
   test(`${id} ${purpose}`, { timeout: 120_000 }, async () => {
