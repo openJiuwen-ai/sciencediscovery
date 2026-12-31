@@ -41,6 +41,8 @@ test.describe("P1-A landing scientific scenarios on Hyperbot", { tag: [...P0_TAG
       await prepareDesktopPage(page, product);
 
       await page.getByRole("button", { name: "新建会话", exact: true }).click();
+      await expect(page.locator("main.main-area")).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+      await expect(page.locator(".landing")).toBeVisible({ timeout: 30_000 });
       await page.locator(".landing-pill", { hasText: "文献调研" }).click();
       await page.locator(".landing-pill.is-topic", { hasText: item.topic }).click();
 
@@ -48,10 +50,19 @@ test.describe("P1-A landing scientific scenarios on Hyperbot", { tag: [...P0_TAG
       await expect.poll(async () => (await composer.inputValue()).trim().length, { timeout: 10_000 }).toBeGreaterThan(10);
       const seeded = await composer.inputValue();
       await composer.fill(`${seeded}\n请用2句话简要回答。\n[${item.id}]`);
-      await page.getByRole("button", { name: "发送", exact: true }).click();
+      const sendBtn = page.getByRole("button", { name: "发送", exact: true });
+      await expect(sendBtn).toBeEnabled({ timeout: 30_000 });
+      await sendBtn.click();
 
       await expect(page.locator(".message.user").last()).toContainText(item.id, { timeout: 30_000 });
-      await expect(page.locator(".message.assistant").last()).not.toContainText(/正在规划|排队中/, { timeout: 120_000 });
+      await expect.poll(async () => {
+        const sid = await page.locator("main.main-area").getAttribute("data-session-id");
+        if (!sid) return false;
+        const runs = await product.api(`/api/sessions/${sid}/runs`) as Array<{ status: string }>;
+        return runs.some((r) => ["completed", "succeeded"].includes(r.status));
+      }, { timeout: 120_000 }).toBe(true);
+      await expect(page.getByRole("button", { name: "停止", exact: true })).toHaveCount(0, { timeout: 30_000 });
+      await expect(page.locator(".message.assistant").last()).toBeVisible({ timeout: 30_000 });
     });
   }
 
@@ -61,6 +72,8 @@ test.describe("P1-A landing scientific scenarios on Hyperbot", { tag: [...P0_TAG
       await prepareDesktopPage(page, product);
 
       await page.getByRole("button", { name: "新建会话", exact: true }).click();
+      await expect(page.locator("main.main-area")).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
+      await expect(page.locator(".landing")).toBeVisible({ timeout: 30_000 });
       await page.locator(".landing-pill", { hasText: item.category }).click();
       await page.locator(".landing-pill.is-topic", { hasText: item.topic }).click();
 
@@ -68,10 +81,19 @@ test.describe("P1-A landing scientific scenarios on Hyperbot", { tag: [...P0_TAG
       await expect.poll(async () => (await composer.inputValue()).trim().length, { timeout: 10_000 }).toBeGreaterThan(10);
       const seeded = await composer.inputValue();
       await composer.fill(`${seeded}\n请用2句话简要回答。\n[${item.id}]`);
-      await page.getByRole("button", { name: "发送", exact: true }).click();
+      const sendBtn = page.getByRole("button", { name: "发送", exact: true });
+      await expect(sendBtn).toBeEnabled({ timeout: 30_000 });
+      await sendBtn.click();
 
       await expect(page.locator(".message.user").last()).toContainText(item.id, { timeout: 30_000 });
-      await expect(page.locator(".message.assistant").last()).not.toContainText(/正在规划|排队中/, { timeout: 120_000 });
+      await expect.poll(async () => {
+        const sid = await page.locator("main.main-area").getAttribute("data-session-id");
+        if (!sid) return false;
+        const runs = await product.api(`/api/sessions/${sid}/runs`) as Array<{ status: string }>;
+        return runs.some((r) => ["completed", "succeeded"].includes(r.status));
+      }, { timeout: 120_000 }).toBe(true);
+      await expect(page.getByRole("button", { name: "停止", exact: true })).toHaveCount(0, { timeout: 30_000 });
+      await expect(page.locator(".message.assistant").last()).toBeVisible({ timeout: 30_000 });
     });
   }
 });

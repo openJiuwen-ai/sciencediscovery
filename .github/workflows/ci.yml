@@ -2209,6 +2209,19 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  windows-desktop-e2e-p0-p24:
+    name: Windows Installed E2E (P0-P24)
+    needs: [policy, windows-desktop]
+    # Informational full-suite coverage on daily/release. The existing
+    # windows-installed-e2e job remains the required Windows installer gate.
+    if: ${{ needs.policy.outputs.test_layers == 'true' && (needs.policy.outputs.profile == 'daily' || needs.policy.outputs.profile == 'release') && needs.windows-desktop.result == 'success' }}
+    uses: ./.github/workflows/windows-desktop-e2e-p0-p24.yml
+    permissions:
+      actions: read
+      contents: read
+    secrets:
+      E2E_LLM_TOKEN: ${{ secrets.E2E_LLM_TOKEN }}
+
   windows-installed-e2e:
     name: Windows installed client E2E
     needs: [policy, windows-desktop]

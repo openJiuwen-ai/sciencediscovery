@@ -287,6 +287,8 @@ export function gate(profile, needs) {
   // Linux and Docker distributions run on PRs and nightly/release. Both
   // desktop installers are required for nightly and release gates.
   if (distributionProfiles.includes(profile)) required.push('binary', 'docker');
+  // windows-desktop-e2e-p0-p24 is an informational daily/release job outside
+  // merge-gate.needs. windows-installed-e2e owns the required Windows checks.
   if (scheduled) required.push('windows-desktop', 'windows-installed-e2e', 'macos-desktop');
   const problems = required.filter(name => needs[name]?.result !== 'success').map(name => `${name}: ${needs[name]?.result ?? 'missing'}`);
   // A scheduled job may not quietly run (or fail) outside the selected policy.

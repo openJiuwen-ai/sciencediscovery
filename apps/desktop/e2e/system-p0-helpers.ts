@@ -78,6 +78,7 @@ export async function openSession(page: Page, product: Product, session: Session
   await expect.poll(async () => await isTarget() || await row.isVisible(), { timeout: 60_000 }).toBe(true);
   if (!await isTarget()) await row.click();
   await expect(main).toHaveAttribute("data-session-id", session.id, { timeout: 60_000 });
+  await expect(main).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
 }
 
 /** Open 设置 dialog and navigate to a named settings tab or rail group. */

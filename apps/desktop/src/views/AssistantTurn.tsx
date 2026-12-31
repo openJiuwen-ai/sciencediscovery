@@ -133,7 +133,7 @@ function AnswerTools({ content, onBranch, usage }: { content: string; onBranch?:
   return (
     <div className="answer-tools">
       <CopyButton content={content} label={TEXT.conversation.copyAnswer} />
-      {onBranch ? <button className="answer-tool" aria-label={TEXT.researchPackage.messageMenu} aria-haspopup="menu" type="button" onClick={event => setMenu({ x: event.clientX, y: event.clientY, items: [{ label: TEXT.researchPackage.branch, onSelect: onBranch }] })}>⋯</button> : null}
+      {onBranch ? <button className="answer-tool" aria-label={TEXT.researchPackage.messageMenu} aria-haspopup="menu" type="button" onClick={event => setMenu({ anchor: event.currentTarget, x: event.clientX, y: event.clientY, items: [{ label: TEXT.researchPackage.branch, onSelect: onBranch }] })}>⋯</button> : null}
       {usage}
       <RowMenu menu={menu} onClose={() => setMenu(undefined)} />
     </div>

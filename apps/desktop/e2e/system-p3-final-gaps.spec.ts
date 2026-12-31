@@ -100,6 +100,7 @@ test.describe("P3 final gap cases on installed client", { tag: [...P0_TAGS] }, (
       await expect(sendBtn).toBeEnabled({ timeout: 30_000 });
       await sendBtn.click();
       await expect(page.locator(".message.assistant").last()).toContainText(marker, { timeout: 60_000 });
+      await expect(page.getByRole("button", { name: "停止", exact: true })).toHaveCount(0, { timeout: 30_000 });
 
       // E2E-TURN-01-02: user message copy button
       const copyPrompt = page.getByRole("button", { name: "复制提问", exact: true }).last();

@@ -287,6 +287,19 @@ test('Nightly requires installed Windows L4 and L5 using the existing installer'
   assert.match(call, /uses: \.\/\.github\/workflows\/windows-installed-e2e\.yml/);
   assert.match(job(ci, 'merge-gate'), /needs: \[[^\]]*\bwindows-installed-e2e\b/);
 
+  const supplemental = job(ci, 'windows-desktop-e2e-p0-p24');
+  const fullSuite = read('windows-desktop-e2e-p0-p24.yml');
+  assert.match(supplemental, /needs: \[policy, windows-desktop\]/);
+  assert.match(supplemental, /if: .*test_layers == 'true'.*profile == 'daily'.*profile == 'release'.*windows-desktop\.result == 'success'/);
+  assert.match(supplemental, /uses: \.\/\.github\/workflows\/windows-desktop-e2e-p0-p24\.yml/);
+  assert.match(supplemental, /\n    secrets:\n      E2E_LLM_TOKEN: \$\{\{ secrets\.E2E_LLM_TOKEN \}\}\n?$/);
+  assert.doesNotMatch(job(ci, 'merge-gate'), /windows-desktop-e2e-p0-p24/);
+  assert.match(fullSuite, /\n  workflow_call:\n    secrets:\n      E2E_LLM_TOKEN:/);
+  assert.match(fullSuite, /E2E_LLM_BASE_URL: \$\{\{ vars\.E2E_LLM_BASE_URL \}\}/);
+  assert.match(fullSuite, /E2E_LLM_MODEL: \$\{\{ vars\.E2E_LLM_MODEL \}\}/);
+  assert.match(fullSuite, /E2E_LLM_TOKEN: \$\{\{ secrets\.E2E_LLM_TOKEN \}\}/);
+  assert.match(fullSuite, /playwright[^"\n]*cli\.js" test -c apps\/desktop\/e2e\/installed\.config\.ts/);
+
   const l4 = job(installed, 'windows-l4');
   const l5 = job(installed, 'windows-l5');
   for (const suite of [l4, l5]) {
