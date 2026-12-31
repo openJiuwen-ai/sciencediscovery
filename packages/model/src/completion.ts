@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import type { RuntimeMessage } from "@sciencediscovery/runtime-core";
-import { classifyModelWireError, createModelRequest, normalizeUsage, proxyDispatcher, resolveModelClientPolicy, streamModelTurn, modelWireDiagnosticsOf, ModelResponseSizeError, ModelRequestError, ModelJsonResponse, type ModelEndpoint, type ModelStreamCallbacks } from "./client.js";
+import { classifyModelWireError, createModelRequest, normalizeUsage, proxyDispatcher, resolveModelClientPolicy, streamModelTurn, modelWireDiagnosticsOf, ModelResponseSizeError, ModelRequestError, ModelJsonResponse, type ModelEndpoint, type ModelStreamCallbacks, type ModelRequestPurpose } from "./client.js";
 import { request } from "undici";
 import { Readable } from "node:stream";
 
@@ -76,7 +76,13 @@ export async function completeChatRequest(
   maxResponseBytes = 4 * 1024 * 1024,
   streamUpstream = false,
   maxEventStreamBytes = maxResponseBytes,
-  streamControls?: Pick<ModelStreamCallbacks, "onWireDiagnostics"> & { preserveThinkingControl?: boolean },
+  streamControls?: Pick<ModelStreamCallbacks, "onWireDiagnostics"> & {
+    preserveThinkingControl?: boolean;
+    /** #3170: what this completion is for; `title` for session naming, `probe` for a connectivity check. */
+    requestPurpose?: ModelRequestPurpose;
+    /** #3170: send the purpose header only, without `metadata` in an OpenAI-compatible body (strict-gateway fallback). */
+    omitPurposeMetadata?: boolean;
+  },
 ): Promise<Response> {
   const unsupported = Object.keys(body).filter(k => !["messages", "model", "max_tokens", "temperature", "top_p", "thinking", "tools", "stream"].includes(k));
   if (unsupported.length) throw new Error(`Unsupported model parameters: ${unsupported.join(", ")}`);
@@ -99,6 +105,8 @@ export async function completeChatRequest(
         maxRetries: 0, requestTimeoutMs: 20 * 60_000, maxResponseBytes, maxEventStreamBytes, fetchImpl, acceptJsonResponse: true,
         temperature: body.temperature, topP: body.top_p, thinking: body.thinking,
         preserveThinkingControl: streamControls?.preserveThinkingControl,
+        ...(streamControls?.requestPurpose ? { requestPurpose: streamControls.requestPurpose } : {}),
+        ...(streamControls?.omitPurposeMetadata ? { omitPurposeMetadata: true } : {}),
       }, signal, { onWireDiagnostics: streamControls?.onWireDiagnostics });
       if (!turn.completionObserved) throw new ModelStreamTruncatedError("Model stream ended without a completion marker");
       const usage = turn.usage;
@@ -144,7 +152,9 @@ export async function completeChatRequest(
     }
   }
   const probe = createModelRequest(selected, systemPrompt, body.messages.filter(m => m.role !== "system"), tools,
-    { maxTokens: body.max_tokens ?? resolveModelClientPolicy().maxTokens, maxRetries: 0, requestTimeoutMs: 90_000, temperature: body.temperature, topP: body.top_p, thinking: body.thinking }, false);
+    { maxTokens: body.max_tokens ?? resolveModelClientPolicy().maxTokens, maxRetries: 0, requestTimeoutMs: 90_000, temperature: body.temperature, topP: body.top_p, thinking: body.thinking,
+      ...(streamControls?.requestPurpose ? { requestPurpose: streamControls.requestPurpose } : {}),
+      ...(streamControls?.omitPurposeMetadata ? { omitPurposeMetadata: true } : {}) }, false);
   const dispatcher = proxyDispatcher(endpoint.proxy, probe.url);
   try {
     let response: Response;

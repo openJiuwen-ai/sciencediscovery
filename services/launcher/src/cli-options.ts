@@ -23,6 +23,11 @@ import type { ServeSettings } from "./serve.js";
 
 export type Command = "serve" | "version" | "help" | "extract" | "run" | "update";
 
+/** Upper bound for `--model-retries`, mirroring `MAX_RUN_MODEL_RETRIES` in
+ *  `@sciencediscovery/schema`. The launcher is bundled without that package
+ *  (see `control-plane-client.ts`), and the API rejects a larger value anyway. */
+export const MAX_RUN_MODEL_RETRIES = 5;
+
 export const UPDATE_CHANNELS = ["release", "daily"] as const;
 export type UpdateChannel = typeof UPDATE_CHANNELS[number];
 /** The channel used until `--channel` saves another one in the data directory. */
@@ -55,6 +60,10 @@ export interface RunSettings {
   token?: string;
   output?: string;
   timeout?: number;
+  /** `--no-auxiliary-calls`: skip title generation and context compaction (#3170). */
+  noAuxiliaryCalls?: boolean;
+  /** `--model-retries <n>`: resend budget per model turn, shared by every retry layer; 0 fails fast (#3170). */
+  modelRetries?: number;
 }
 
 /** Options specific to `update`; `--channel` and `--check` are rejected elsewhere. */
@@ -132,6 +141,12 @@ run options:
   --token <token>          Override the token read from the data directory
   --output <jsonl|text>    Output format, default jsonl (no TTY) / text (TTY)
   --timeout <ms>           Wall-clock timeout for the run
+  --no-auxiliary-calls     Skip title generation and context compaction for
+                           this run, so a training gateway sees only the
+                           agent's own turns (#3170)
+  --model-retries <n>      Resends per model turn, 0..5, counted across every
+                           retry layer; 0 fails fast instead of re-sending
+                           a turn (#3170)
 
 update options:
   --channel <name>         Update channel: release (default) or daily. The
@@ -225,6 +240,7 @@ const OPTIONS_WITH_VALUE = new Set([
   "--bwrap", "--sandbox-provider", "--seatbelt", "--data-dir", "--env-file", "--gateway-port",
   "--host", "--port", "--runner-port", "--to", "--content", "--session", "--project", "--model",
   "--skills", "--connectors", "--approval", "--review", "--effort", "--thinking", "--token", "--output", "--timeout",
+  "--model-retries",
   "--channel",
 ]);
 
@@ -378,6 +394,16 @@ export function parseInvocation(
           throw new Error(`${argument} must be a positive number`);
         }
         runOpts(argument).timeout = value;
+        break;
+      }
+      case "--no-auxiliary-calls": runOpts(argument).noAuxiliaryCalls = true; break;
+      case "--model-retries": {
+        const raw = next();
+        const value = Number(raw);
+        if (!Number.isInteger(value) || value < 0 || value > MAX_RUN_MODEL_RETRIES) {
+          throw new Error(`${argument} must be an integer between 0 and ${MAX_RUN_MODEL_RETRIES}`);
+        }
+        runOpts(argument).modelRetries = value;
         break;
       }
       default:

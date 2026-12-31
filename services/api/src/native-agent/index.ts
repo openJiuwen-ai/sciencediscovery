@@ -59,6 +59,7 @@ import {
   resolveModelClientPolicy,
   ProviderModelClient,
   streamModelTurn,
+  withRunModelRetries,
   type ModelInput,
   type ModelClientPolicy,
   type ModelEndpoint,
@@ -78,6 +79,7 @@ import {
   type RunEvent,
   type RuntimeToolCall,
 } from "@sciencediscovery/runtime-core";
+import type { RunModelCallPolicy } from "@sciencediscovery/schema";
 import {
   createToolOutputTools,
   resolveToolOutputSettings,
@@ -154,6 +156,10 @@ export interface NativeAgentOptions extends WorkspaceAgentOptions {
    *  clamped to it; the effective bound is what the loop enforces and what the
    *  handoff reports (#1106). */
   maxModelTurns?: number;
+  /** #3170: the run's model-call policy. `modelRequestRetries` bounds the
+   *  automatic resend of a request; `disableAuxiliaryCalls` keeps context
+   *  compaction from making a summary request of the model. */
+  modelCallPolicy?: RunModelCallPolicy;
   /** Hard deadline for one complete run, including streamed output. */
   runTimeoutMs?: number;
   /** Maximum time without model-stream progress (tool waits pause it via beginExternalWait). */
@@ -593,7 +599,10 @@ class NativeAgent implements NativeAgentHandle {
     // reasoning is what makes it work. This belongs on the model profile
     // eventually; until then it is one switch for the deployment.
     this.endpoint = modelEndpointFor(options);
-    this.policy = resolveModelClientPolicy();
+    // #3170: a run's own retry bound replaces the deployment default for that
+    // run alone. The value was validated at enqueue (0..MAX_RUN_MODEL_RETRIES),
+    // so `0` here means the caller asked to fail fast rather than resend.
+    this.policy = withRunModelRetries(resolveModelClientPolicy(), options.modelCallPolicy?.modelRequestRetries);
   }
 
   subscribe(listener: Listener): () => void {
@@ -796,13 +805,23 @@ class NativeAgent implements NativeAgentHandle {
           subagent: this.options.subagent ?? null,
         }, this.history));
       }
+      const auxiliaryCallsDisabled = this.options.modelCallPolicy?.disableAuxiliaryCalls === true;
       const compactor = new HistoryCompactor<WireMessage>(async (prompt, signal, onProgress) => {
+        // #3170: a run that may not make auxiliary model calls does not ask the
+        // model for a summary. An empty summary is what the compactor already
+        // treats as "no checkpoint": it keeps the preserved messages and prunes
+        // tool results instead, exactly as it does when the model's summary is
+        // rejected for not shrinking the context.
+        if (auxiliaryCallsDisabled) return "";
+        // Each summary attempt is a new request with a different prompt, so it
+        // gets its own request id (the turn client assigns one per invoke); the
+        // purpose is what lets a gateway exclude it from a rollout.
         const summaryTurn = await withWireSummary(modelTurnStreamer, "compaction")(
           this.currentModelEndpoint(),
           "You compact conversation history into dense, factual summaries.",
           [{ role: "user", content: prompt }],
           [],
-          this.policy,
+          { ...this.policy, requestPurpose: "compaction" },
           signal,
           { onProgress },
         );

@@ -37,7 +37,7 @@ import { RunDeadlines } from "./run-deadlines.js";
 import { UsageReporter } from "./usage-reporter.js";
 import { jiuwenSwarmWebResult } from "./jiuwenswarm-web-settings.js";
 
-import { resolveModelClientPolicy, type ModelUsage, type streamModelTurn } from "@sciencediscovery/model";
+import { resolveModelClientPolicy, withRunModelCallPolicy, type ModelUsage, type streamModelTurn } from "@sciencediscovery/model";
 import { BUNDLED_SKILL_IDS, DEFAULT_DISABLED_BUNDLED_SKILL_IDS, subagentCapableParentRunTimeoutMs } from "@sciencediscovery/specialist";
 
 import {
@@ -583,7 +583,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         this.controller.abort();
       });
     // JiuwenSwarm only speaks OpenAI chat completions; the model itself may not (see the gateway).
-    const policy = resolveModelClientPolicy();
+    const policy = withRunModelCallPolicy(resolveModelClientPolicy(), this.options.modelCallPolicy);
     // Resolve one authoritative input budget from the model facts upstream
     // already selected (AgentConfig.contextWindow) and the output reserve.
     // Read the effective window first (env override > AgentConfig > default) so a

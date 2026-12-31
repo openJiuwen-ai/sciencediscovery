@@ -118,6 +118,29 @@ test("Session title refinement uses an OpenAI-compatible model and records provi
   });
 });
 
+test("#3170 Session title refinement marks the call as title and keeps working on a gateway that rejects metadata", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const purposes: (string | null)[] = [];
+  // A strict gateway: it refuses any body that carries `metadata`, and accepts everything else.
+  const strict = async (_input: unknown, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    bodies.push(body);
+    purposes.push(new Headers(init?.headers).get("x-sd-request-purpose"));
+    if ("metadata" in body) {
+      return new Response(JSON.stringify({ error: { message: "Unrecognized request argument supplied: metadata", type: "invalid_request_error" } }), { status: 400, headers: { "content-type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: "A strict gateway title" } }] }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const refined = await generateRefinedSessionTitle({ apiToken: "secret", fetchImpl: strict, firstMessage: "name this", model });
+
+  assert.equal(refined.title, "A strict gateway title");
+  // Every attempt is marked as a title call on the header; the last one drops the body field the gateway refused.
+  assert.ok(purposes.length >= 2, `the metadata rejection must trigger a retry, attempts=${purposes.length}`);
+  assert.ok(purposes.every((purpose) => purpose === "title"), `every attempt carries the purpose header: ${JSON.stringify(purposes)}`);
+  assert.ok(bodies.slice(0, -1).some((body) => "metadata" in body), "the first attempts carry metadata.sd_purpose");
+  assert.equal("metadata" in bodies.at(-1)!, false, "the final retry omits metadata");
+});
+
 test("Session title refinement retries once when the account token was renewed after a 401", async () => {
   const authorization: Array<string | undefined> = [];
   const refined = await generateRefinedSessionTitle({

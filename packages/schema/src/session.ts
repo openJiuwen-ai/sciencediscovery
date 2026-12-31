@@ -612,9 +612,34 @@ export interface SessionRunWorkflowDiagnostics {
   requestedSkillIds: string[];
 }
 
+/**
+ * #3170: how one run's main Agent calls the model. An RL training gateway
+ * needs to tell the Agent's own reasoning apart from auxiliary model calls
+ * (a session title, a context-compaction summary), and must never be handed
+ * a second answer for a request it already answered. Both are per-run, so a
+ * bounded rollout and a normal run can share one Session.
+ */
+export interface RunModelCallPolicy {
+  /** Skip auxiliary model calls: the session keeps its provisional title and
+   *  context compaction prunes instead of summarizing. The Agent's own turns
+   *  are unaffected. */
+  disableAuxiliaryCalls?: boolean;
+  /** Automatic resends per model request after a connection error, 429 or
+   *  5xx, from 0 to {@link MAX_RUN_MODEL_RETRIES}. `0` fails fast instead of
+   *  resending, which is what a rollout wants when its gateway cannot
+   *  deduplicate by request id. Absent: the environment default applies. */
+  modelRequestRetries?: number;
+}
+
+/** Upper bound for {@link RunModelCallPolicy.modelRequestRetries}. */
+export const MAX_RUN_MODEL_RETRIES = 5;
+
 export interface SessionRun {
   /** Host-validated, request-scoped workflow stages, retained across continuations. */
   workflowSelection?: { skillId: string; skillHash: string; profiles: string[] };
+  /** #3170: the per-run model-call policy this run was created with, frozen at
+   *  creation so a settings change cannot alter a run already queued. */
+  modelCallPolicy?: RunModelCallPolicy;
   /** Snapshot of available, missing, invalid and requested workflow profiles. */
   workflowDiagnostics?: SessionRunWorkflowDiagnostics;
   /** Trusted notification context, never accepted from SendMessageRequest. */
@@ -1139,6 +1164,8 @@ export interface SendMessageRequest {
    *  sent on its own, and which ending sent it. See `ClientTurnOrigin`. */
   clientOrigin?: ClientTurnOrigin;
   content: string;
+  /** #3170: per-run model-call policy for the run this message creates. */
+  modelCallPolicy?: RunModelCallPolicy;
   references?: ComposerReference[];
   /** Version-pinned skill libraries the application used to assemble this prompt. */
   skillLibraryRefs?: PromptSkillLibraryRef[];

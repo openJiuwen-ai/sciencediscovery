@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
+import { getEventListeners } from "node:events";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -27,7 +28,9 @@ import { disabledMcpToolResultFeedback, isSwarmCompaction, MODEL_RESPONSE_ID_HEA
 import { registerVisionImage } from "@sciencediscovery/workspace";
 import { createServer } from "node:http";
 
-const POLICY = { maxRetries: 0, maxTokens: 1000, requestTimeoutMs: 1000 };
+// A retry budget that lets the mid-stream replay mechanism be exercised; a test that
+// pins the budget (#3170 fail-fast) overrides it explicitly.
+const POLICY = { maxRetries: 4, maxTokens: 1000, requestTimeoutMs: 1000 };
 
 test("task admission counts plain replies and rejects excess calls before upstream; auxiliary calls do not consume turns", async () => {
   const controller = new AbortController();
@@ -128,9 +131,9 @@ const answer = (extra: Partial<ModelTurn> = {}): ModelTurn => ({
   usage: { inputTokens: 20, outputTokens: 8, totalTokens: 28 }, ...extra,
 });
 
-async function gateway(streamer: typeof streamModelTurn) {
+async function gateway(streamer: typeof streamModelTurn, policy: ModelClientPolicy = POLICY) {
   const controller = new AbortController();
-  const started = await startModelGateway(ENDPOINT, POLICY, controller.signal, streamer);
+  const started = await startModelGateway(ENDPOINT, policy, controller.signal, streamer);
   return { ...started, controller };
 }
 
@@ -679,11 +682,13 @@ test("the provider's HTTP status reaches JiuwenSwarm as that status, so a 429 is
   }
 });
 
-test("a failure that is not an HTTP status is a 502", async () => {
+test("a failure that is not an HTTP status is reported as a 400 once the budget is spent (#3170), not a 5xx the client would retry", async () => {
   const { streamer } = fakeStreamer(new Error("socket hang up"));
   const g = await gateway(streamer);
   try {
-    assert.equal((await post(g, { stream: true, messages: [{ role: "user", content: "hi" }] })).status, 502);
+    const response = await post(g, { stream: true, messages: [{ role: "user", content: "hi" }] });
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /socket hang up/);
   } finally {
     await g.close();
   }
@@ -1526,7 +1531,8 @@ test("gateway rejects a completed empty terminal turn and preserves its framing 
   const g = await gateway(streamer);
   try {
     const response = await post(g, { messages: [], stream: false });
-    assert.equal(response.status, 502);
+    // The replay of an empty turn is exhausted, so the answer is non-retryable (#3170).
+    assert.equal(response.status, 400);
     const message = await response.text();
     assert.match(message, /empty terminal turn/i);
     assert.match(message, /requestId=model-abc/);
@@ -1550,7 +1556,8 @@ test("an empty terminal turn's summary line carries its empty_completion classif
   const g = await gateway(streamer);
   try {
     const response = await post(g, { messages: [], stream: false });
-    assert.equal(response.status, 502);
+    // The replay of an empty turn is exhausted, so the answer is non-retryable (#3170).
+    assert.equal(response.status, 400);
     const summaries = lines.filter(line => line.startsWith("[model-sse-summary] "))
       .map(line => JSON.parse(line.slice("[model-sse-summary] ".length)));
     assert.equal(summaries.length, 1, "one summary line per request");
@@ -1575,7 +1582,8 @@ test("gateway classifies a custom streamer's reasoning-only empty turn as reason
   const { streamer } = fakeStreamer(emptyTurn, [["thinking", "weighing the options"]], reasoningOnlyWire);
   const g = await gateway(streamer);
   try {
-    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    // An exhausted empty-turn replay is non-retryable (#3170).
+    assert.equal((await post(g, { messages: [], stream: false })).status, 400);
     const summaries = lines.filter(line => line.startsWith("[model-sse-summary] "))
       .map(line => JSON.parse(line.slice("[model-sse-summary] ".length)));
     assert.equal(summaries.length, 1, "one summary line per request");
@@ -1650,7 +1658,8 @@ test("gateway stops retrying an empty terminal turn at the bound and reports a r
   const g = await startModelGateway({ baseUrl: `http://127.0.0.1:${(server.address() as any).port}`, model: 'synthetic', proxy: { mode: 'direct' } }, POLICY, AbortSignal.timeout(5000));
   try {
     const response = await fetch(g.url + '/chat/completions', { method: 'POST', headers: { authorization: `Bearer ${g.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ messages: [{ role: 'user', content: 'synthetic' }] }) });
-    assert.equal(response.status, 502);
+    // The replay stopped at its bound, so the answer is non-retryable (#3170).
+    assert.equal(response.status, 400);
     const body = await response.text();
     assert.equal(requests, 3, "two retries plus the initial request");
     assert.match(body, /returned no answer for this step after 2 retries/i);
@@ -1758,10 +1767,13 @@ test("gateway stops replaying after the bounded stream retry budget", async (t) 
     callbacks?.onThinkingDelta?.("partial reasoning");
     throw new Error("terminated");
   }) as typeof streamModelTurn;
+  // The mid-stream replay budget is the run's retry budget, capped at the gateway's fixed ceiling.
   const g = await gateway(streamer);
   try {
     const response = await post(g, { stream: false, messages: [] });
-    assert.equal(response.status, 502);
+    // Once that budget is spent the turn is answered 400 (#3170) so the Swarm-side client
+    // does not start a fresh request with a fresh budget.
+    assert.equal(response.status, 400);
     assert.match(await response.text(), /terminated/);
     assert.equal(calls, 5, "four retries plus the initial request");
     const summary = lines.find((line) => line.startsWith("[model-sse-summary] "));
@@ -1773,18 +1785,228 @@ test("gateway stops replaying after the bounded stream retry budget", async (t) 
   } finally { await g.close(); }
 });
 
-test("gateway does not replay a non-streaming turn after visible output", async () => {
+test("#3170 a run with modelRequestRetries 0 gets no mid-stream replay, so an interrupted turn is not resent", async (t) => {
+  const lines: string[] = [];
+  t.mock.method(console, "info", (line: string) => lines.push(String(line)));
+  let calls = 0;
+  const streamer = (async () => {
+    calls += 1;
+    throw new Error("terminated");
+  }) as typeof streamModelTurn;
+  const g = await gateway(streamer, { ...POLICY, maxRetries: 0 });
+  try {
+    const response = await post(g, { stream: false, messages: [] });
+    // A 4xx is what keeps the Swarm-side OpenAI client from retrying the turn
+    // on its own after the run's zero budget was spent.
+    assert.equal(response.status, 400);
+    const body = await response.json() as { error?: { code?: string } };
+    assert.equal(body.error?.code, "retry-budget-exhausted", "the status names why it is not a 502");
+    assert.equal(calls, 1, "a zero retry budget must stop the gateway from replaying the turn");
+    const summary = lines.find((line) => line.startsWith("[model-sse-summary] "));
+    assert.ok(summary);
+    const record = JSON.parse(summary.slice("[model-sse-summary] ".length)) as { retryErrors?: string[] };
+    assert.equal(record.retryErrors?.length ?? 0, 0, "no replay is recorded");
+  } finally { await g.close(); }
+});
+
+// No fake streamer for the budget tests below: the gateway runs the real model
+// client against a real HTTP upstream whose transport performs the inner retries,
+// so the count is the number of sends that actually reached the wire.
+async function exhaustedUpstream(maxRetries: number, respond: (res: import("node:http").ServerResponse) => void) {
+  const { createServer } = await import("node:http");
+  let sends = 0;
+  const server = createServer((_req, res) => { sends += 1; respond(res); });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as { port: number };
+  const gateway = await startModelGateway(
+    { baseUrl: `http://127.0.0.1:${address.port}`, model: "synthetic", proxy: { mode: "direct" } },
+    { ...POLICY, maxRetries },
+    AbortSignal.timeout(20_000),
+  );
+  return {
+    gateway,
+    sends: () => sends,
+    close: async () => {
+      await gateway.close();
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    },
+  };
+}
+
+for (const maxRetries of [0, 1, 4, 5]) {
+  test(`#3170 a run with modelRequestRetries ${maxRetries} sends the turn at most ${maxRetries + 1} times in total when the provider answers 5xx`, async () => {
+    // `retry-after: 0` keeps the transport's backoff at zero so the test measures sends, not sleeps.
+    const upstream = await exhaustedUpstream(maxRetries, (res) => {
+      res.writeHead(503, { "content-type": "application/json", "retry-after": "0" });
+      res.end(JSON.stringify({ error: { message: "overloaded" } }));
+    });
+    try {
+      const response = await fetch(`${upstream.gateway.url}/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${upstream.gateway.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ stream: false, messages: [{ role: "user", content: "hi" }] }),
+      });
+      assert.equal(upstream.sends(), maxRetries + 1, "the transport retries, the gateway replay and the budget share one allowance");
+      // A 4xx keeps the Swarm-side OpenAI client from retrying on its own and
+      // minting a fresh gateway request with a fresh budget.
+      assert.equal(response.status, 400);
+      const body = await response.json() as { error?: { code?: string } };
+      assert.equal(body.error?.code, "retry-budget-exhausted");
+    } finally { await upstream.close(); }
+  });
+}
+
+// The empty-turn replay is also bounded by its own cap (MAX_EMPTY_TURN_RETRIES = 2),
+// so a budget above 2 stops at the cap; the point is that no budget lets the client
+// restart the turn with a fresh allowance afterwards.
+for (const [maxRetries, expectedSends] of [[0, 1], [2, 3], [5, 3]] as const) {
+  test(`#3170 a run with modelRequestRetries ${maxRetries} gets at most ${maxRetries + 1} sends for a repeated empty terminal turn, then a non-retryable 400`, async () => {
+    // A 200 whose completion carries neither text nor a tool call: the transport
+    // classifies it as an empty terminal turn, which the replay would resend.
+    const upstream = await exhaustedUpstream(maxRetries, (res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(`data: ${JSON.stringify({ id: "chatcmpl-empty", choices: [{ delta: { reasoning_content: "thinking only" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+    });
+    try {
+      const response = await fetch(`${upstream.gateway.url}/chat/completions`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${upstream.gateway.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ stream: false, messages: [{ role: "user", content: "hi" }] }),
+      });
+      assert.equal(upstream.sends(), expectedSends, "the empty-turn replay spends from the run's budget and never exceeds it");
+      // Whether the shared budget or the replay's own bound ended the replay, the
+      // answer is non-retryable so the Swarm-side client cannot restart the turn.
+      assert.equal(response.status, 400);
+      const body = await response.json() as { error?: { code?: string } };
+      assert.equal(body.error?.code, "retry-budget-exhausted");
+    } finally { await upstream.close(); }
+  });
+}
+
+test("#3170 every attempt of a gateway request carries one stable x-request-id", async () => {
+  const ids: (string | undefined)[] = [];
+  const streamer = (async (_endpoint, _systemPrompt, _history, _tools, policy, _signal, callbacks) => {
+    ids.push(policy.requestId);
+    if (ids.length === 1) { callbacks?.onThinkingDelta?.("partial reasoning"); throw new Error("terminated"); }
+    return answer({ assistantMessage: { role: "assistant", content: "done" }, toolCalls: [], completionObserved: true });
+  }) as typeof streamModelTurn;
+  const g = await gateway(streamer, { ...POLICY, maxRetries: 1 });
+  try {
+    const response = await post(g, { stream: false, messages: [] });
+    assert.equal(response.status, 200);
+    assert.equal(ids.length, 2, "one replay after the interrupted first attempt");
+    assert.ok(ids[0], "the gateway mints a request id for the turn");
+    assert.equal(ids[0], ids[1], "the replay reuses the first attempt's id so an upstream can deduplicate it");
+  } finally { await g.close(); }
+});
+
+test("#3170 a compaction request reaches the upstream wire labelled as auxiliary, a main turn as main", async () => {
+  // No fake streamer: the gateway runs the real model client against a real
+  // HTTP upstream, so the assertions read what an RL training gateway would see.
+  const { createServer } = await import("node:http");
+  const seen: Array<{ purpose: string | undefined; metadata: unknown; hasRequestId: boolean }> = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { metadata?: { sd_purpose?: string } };
+    seen.push({ purpose: req.headers["x-sd-request-purpose"] as string | undefined, metadata: body.metadata ?? null, hasRequestId: Boolean(req.headers["x-request-id"]) });
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.end(`data: ${JSON.stringify({ id: "chatcmpl-synthetic", choices: [{ delta: { content: "OK" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address() as { port: number };
+  const gateway = await startModelGateway({ baseUrl: `http://127.0.0.1:${address.port}`, model: "synthetic", proxy: { mode: "direct" } }, POLICY, AbortSignal.timeout(10_000));
+  const headers = { authorization: `Bearer ${gateway.token}`, "content-type": "application/json" };
+  const compaction = { messages: [{ role: "user", content: "## NON-NEGOTIABLE OUTPUT RULES\nDo NOT call any tools.\nYou are an Execution State Compression Assistant.\n<coverage_check>\n<state_snapshot>" }] };
+  try {
+    assert.equal((await fetch(`${gateway.url}/chat/completions`, { method: "POST", headers, body: JSON.stringify(compaction) })).status, 200);
+    assert.equal((await fetch(`${gateway.url}/chat/completions`, { method: "POST", headers, body: JSON.stringify({ messages: [{ role: "user", content: "hello" }] }) })).status, 200);
+    assert.equal(seen.length, 2, "one upstream request per gateway request");
+    assert.equal(seen[0]!.purpose, "compaction", "a compaction request carries the auxiliary purpose on the wire");
+    assert.deepEqual(seen[0]!.metadata, { sd_purpose: "compaction" }, "and names it in the OpenAI-compatible body metadata too");
+    assert.equal(seen[1]!.purpose, "main", "a task turn is labelled main");
+    assert.equal(seen[1]!.metadata, null, "the main purpose is not repeated in the body");
+    assert.equal(seen[1]!.hasRequestId, true, "the task turn carries its request id");
+  } finally {
+    await gateway.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test("#3170 a run that disabled auxiliary calls gets a local empty answer for housekeeping and compaction", async () => {
+  const { calls, streamer } = fakeStreamer(answer());
+  const runSignal = new AbortController().signal;
+  const g = await startModelGateway(ENDPOINT, { ...POLICY, disableAuxiliaryCalls: true }, runSignal, streamer);
+  const headers = { authorization: `Bearer ${g.token}`, "content-type": "application/json", "x-sciencediscovery-model-purpose": "housekeeping" };
+  try {
+    const listenersBefore = getEventListeners(runSignal, "abort").length;
+    for (const stream of [false, true]) {
+      const response = await fetch(`${g.url}/chat/completions`, { method: "POST", headers, body: JSON.stringify({ messages: [], stream }) });
+      assert.equal(response.status, 200);
+      assert.match(response.headers.get("content-type") ?? "", stream ? /text\/event-stream/ : /application\/json/);
+      await response.text();
+    }
+    assert.equal(calls.length, 0, "no upstream request is made for an auxiliary call when the run disabled them");
+    // A suppressed request is answered before any per-request controller exists,
+    // so it must not leave an abort listener behind on the run's signal.
+    assert.equal(getEventListeners(runSignal, "abort").length, listenersBefore, "a suppressed auxiliary call attaches nothing to the run signal");
+    // The flag leaves main turns alone.
+    const main = await fetch(`${g.url}/chat/completions`, { method: "POST", headers: { ...headers, "x-sciencediscovery-model-purpose": "" }, body: JSON.stringify({ messages: [], stream: false }) });
+    assert.equal(main.status, 200);
+    assert.equal(calls.length, 1, "the main turn still reaches the model");
+  } finally { await g.close(); }
+});
+
+test("#3170 a failure after visible output is not replayed and is answered as non-retryable for a non-stream and a stream request", async () => {
+  // The policy default leaves room in the budget (4), so this is the case the
+  // budget alone cannot see: the gateway declines the replay because the turn
+  // already exposed text, not because the allowance is spent, and the Swarm-side
+  // client must not learn of it as a 5xx it would resend with a fresh request id.
+  for (const stream of [false, true]) {
+    let calls = 0;
+    const streamer = (async (_endpoint, _systemPrompt, _history, _tools, _policy, _signal, callbacks) => {
+      calls += 1;
+      callbacks?.onTextDelta?.("partial answer");
+      throw new Error("terminated");
+    }) as typeof streamModelTurn;
+    const g = await gateway(streamer);
+    try {
+      const response = await post(g, { stream, messages: [] });
+      assert.equal(calls, 1, "visible output must make the failed turn non-replayable");
+      if (stream) {
+        // The 200 went out with the stream; the error event carries the code.
+        assert.equal(response.status, 200);
+        const failure = (await events(response)).find((event) => event.error);
+        assert.equal(failure?.error?.code, "retry-budget-exhausted", "the mid-stream error names why the client must not retry");
+        assert.match(failure?.error?.message ?? "", /terminated/);
+      } else {
+        assert.equal(response.status, 400);
+        const body = await response.json() as { error?: { code?: string } };
+        assert.equal(body.error?.code, "retry-budget-exhausted", "the status names why it is not a 502");
+      }
+    } finally { await g.close(); }
+  }
+});
+
+test("#3170 a run with modelRequestRetries 5 whose stream keeps breaking stops at the gateway's replay ceiling and is still answered 400", async () => {
   let calls = 0;
   const streamer = (async (_endpoint, _systemPrompt, _history, _tools, _policy, _signal, callbacks) => {
     calls += 1;
-    callbacks?.onTextDelta?.("partial answer");
+    callbacks?.onThinkingDelta?.("partial reasoning");
     throw new Error("terminated");
   }) as typeof streamModelTurn;
-  const g = await gateway(streamer);
+  const g = await gateway(streamer, { ...POLICY, maxRetries: 5 });
   try {
     const response = await post(g, { stream: false, messages: [] });
-    assert.equal(response.status, 502);
-    assert.equal(calls, 1, "visible output must make the failed turn non-replayable");
+    // The gateway's own ceiling (MAX_STREAM_RETRIES = 4) stops the replay one send
+    // before the budget of 5 is spent. No layer will resend the turn after that,
+    // so the answer must not be a 5xx that invites a fresh request either.
+    assert.equal(calls, 5, "the initial request plus four replays");
+    assert.equal(response.status, 400);
+    const body = await response.json() as { error?: { code?: string } };
+    assert.equal(body.error?.code, "retry-budget-exhausted");
   } finally { await g.close(); }
 });
 
@@ -1892,7 +2114,8 @@ for (const shape of ["reasoning-only", "nothing-at-all"] as const) test(`gateway
   const gateway = await startModelGateway({ baseUrl: `http://127.0.0.1:${(server.address() as any).port}`, model: 'synthetic', proxy: { mode: 'direct' } }, POLICY, AbortSignal.timeout(3000));
   try {
     const r = await fetch(gateway.url + '/chat/completions', { method: 'POST', headers: { authorization: `Bearer ${gateway.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ messages: [{ role: 'user', content: 'synthetic' }] }) });
-    assert.equal(r.status, 502);
+    // An exhausted empty-turn replay is non-retryable (#3170).
+    assert.equal(r.status, 400);
     assert.match(await r.text(), /empty terminal turn/i);
     const summaries = lines.filter(line => line.startsWith("[model-sse-summary] "))
       .map(line => JSON.parse(line.slice("[model-sse-summary] ".length)));
@@ -1948,12 +2171,14 @@ test("a task request that fails records the class it failed with, for the run's 
   const g = await gateway(streamer);
   try {
     assert.equal(g.lastStreamFailure(), undefined, "nothing has failed yet");
-    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    // The default budget is spent on the interrupted-stream replays, so the
+    // exhausted turn is answered 400 (#3170), not a 5xx the client would retry.
+    assert.equal((await post(g, { messages: [], stream: false })).status, 400);
     const first = g.lastStreamFailure();
     assert.equal(first?.classification, "network", "the transport's break class travels with the failure");
     assert.match(first?.requestId ?? "", /^chatcmpl-/);
     assert.equal(first?.httpStatus, undefined, "a stream break carries no HTTP status");
-    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    assert.equal((await post(g, { messages: [], stream: false })).status, 400);
     const second = g.lastStreamFailure();
     assert.equal(second?.classification, "network");
     assert.notEqual(second?.requestId, first?.requestId, "the record names the request that failed last");
@@ -2005,7 +2230,8 @@ test("an empty terminal turn records the empty shape it ended on, not a network 
   const { streamer } = fakeStreamer(emptyTurn, [], EMPTY_WIRE);
   const g = await gateway(streamer);
   try {
-    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    // An exhausted empty-turn replay is non-retryable (#3170).
+    assert.equal((await post(g, { messages: [], stream: false })).status, 400);
     assert.equal(g.lastStreamFailure()?.classification, "empty_completion",
       "the record separates a turn that arrived empty from a stream that never finished");
   } finally { await g.close(); }
@@ -2024,7 +2250,7 @@ test("auxiliary and serving traffic neither record a failure nor clear the run's
   const g = await gateway(streamer);
   try {
     fail = true;
-    assert.equal((await post(g, { messages: [], stream: false })).status, 502);
+    assert.equal((await post(g, { messages: [], stream: false })).status, 400, "a task request that spends its budget is answered 400 (#3170)");
     const recorded = g.lastStreamFailure();
     assert.equal(recorded?.classification, "network");
 
@@ -2084,7 +2310,8 @@ test("sd-perf pairs on a failed first model request: dispatch/first-byte close, 
     const g = await gateway(streamer);
     try {
       const response = await post(g, { stream: true, messages: [{ role: "user", content: "hi" }] });
-      assert.ok(response.status >= 500, `the failed request must fail, got ${response.status}`);
+      // 400 once the default budget is spent (#3170); either way the request failed.
+      assert.ok(response.status >= 400, `the failed request must fail, got ${response.status}`);
     } finally { await g.close(); }
     const apiLogPath = join(dir, "data", "logs", "api.log");
     const sdPerf = (await readFile(apiLogPath, "utf8")).split("\n").filter((l) => l.includes("event=sd-perf"));

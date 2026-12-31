@@ -1,6 +1,8 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
+import { randomUUID } from "node:crypto";
+
 import type { ModelClient, ModelClientObserver, ModelTurn as RuntimeModelTurn, RuntimeMessage } from "@sciencediscovery/runtime-core";
 
 import {
@@ -8,6 +10,7 @@ import {
   isModelInputTooLargeError,
   isEmptyTerminalTurn,
   EmptyModelTurnError,
+  RetryBudget,
   type ModelClientPolicy,
   type ModelEndpoint,
   type WireToolSpec,
@@ -48,11 +51,21 @@ implements ModelClient<TMessage, ModelInput<TMessage>, ModelUsage> {
     // JiuwenSwarm model gateway, so the executor a deployment uses does not
     // decide whether a transient empty answer ends the run (#1526). It stays
     // inside one model turn: the runtime sees a single response_start.
-    const replay = new EmptyTurnReplay(signal);
+    // #3170: the transport retries and the empty-turn replay share one resend
+    // allowance, so the run's `modelRequestRetries` caps both together.
+    const budget = new RetryBudget(this.policy.maxRetries);
+    const replay = new EmptyTurnReplay(signal, { budget });
+    // #3170: one model turn, one request id. Every resend of this turn — the
+    // transport's own retry on a connection error, 429 or 5xx, and the empty
+    // turn replay below — carries the same id, so a gateway that already
+    // answered can return that answer instead of producing a second one. The
+    // runtime asks for a fresh invoke for the next turn, which gets a fresh id.
+    const requestId = randomUUID();
+    const turnPolicy: ModelClientPolicy = { ...this.policy, requestId, retryBudget: budget };
     for (let attempt = 0; ; attempt += 1) {
       try {
         const endpoint = this.resolveEndpoint?.() ?? this.endpoint;
-        const turn = await this.transport(endpoint, input.systemPrompt, input.history, input.tools, this.policy, signal,
+        const turn = await this.transport(endpoint, input.systemPrompt, input.history, input.tools, turnPolicy, signal,
           replay.callbacksFor(attempt, {
             ...observer,
             // The rule below is this client's, so the transport must classify the one

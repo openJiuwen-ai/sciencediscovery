@@ -317,6 +317,60 @@ export interface ModelPromptCacheOptions {
   systemVolatileSuffix?: string;
 }
 
+/**
+ * #3170: what a model request is for. Main-agent turns are `main`; a title
+ * generation, a context-compaction summary and a connectivity probe are
+ * auxiliary calls. An RL training gateway reads the purpose (request header
+ * `x-sd-request-purpose`, and `metadata.sd_purpose` in an OpenAI-compatible
+ * body) to exclude auxiliary calls from a rollout's reward assignment.
+ */
+export type ModelRequestPurpose = "main" | "compaction" | "title" | "probe";
+
+/** Request header carrying {@link ModelRequestPurpose}; sent on every model request. */
+export const MODEL_REQUEST_PURPOSE_HEADER = "x-sd-request-purpose";
+
+/** Request header carrying {@link ModelClientPolicy.requestId}; sent when one is set. */
+export const MODEL_REQUEST_ID_HEADER = "x-request-id";
+
+/**
+ * #3170: one resend allowance for one model turn, shared by every layer that
+ * can resend it — the transport's own pre-stream retries here, the empty
+ * terminal turn replay, and the gateway's interrupted-stream replay. A run that
+ * pinned `modelRequestRetries: N` gets at most N resends (N + 1 upstream sends)
+ * in total, no matter how many layers could retry on their own. Without this
+ * the layers multiply: a transport budget of N inside a gateway loop of up to
+ * four replays can send the same turn up to 25 times.
+ */
+export class RetryBudget {
+  readonly maxRetries: number;
+  #consumed = 0;
+  #refused = false;
+
+  constructor(maxRetries: number) {
+    this.maxRetries = Math.max(0, Math.trunc(maxRetries));
+  }
+
+  /** Number of resends already spent. */
+  get consumed(): number {
+    return this.#consumed;
+  }
+
+  /** `true` once a layer asked for a resend and the run's budget refused it. */
+  get refused(): boolean {
+    return this.#refused;
+  }
+
+  /** Spend one resend; `false` (and latches {@link refused}) when the run's budget is already spent. */
+  take(): boolean {
+    if (this.#consumed >= this.maxRetries) {
+      this.#refused = true;
+      return false;
+    }
+    this.#consumed += 1;
+    return true;
+  }
+}
+
 export interface ModelClientPolicy {
   /** Optional transport injection; protocol assembly remains shared. */
   fetchImpl?: typeof fetch;
@@ -325,6 +379,12 @@ export interface ModelClientPolicy {
   /** The caller's token budget depends on the explicit thinking control reaching the provider. */
   preserveThinkingControl?: boolean;
   maxRetries: number;
+  /**
+   * #3170: the turn-wide resend allowance. When set, the transport's pre-stream
+   * retries draw from it instead of counting `maxRetries` on their own, so a
+   * caller that also replays the stream shares the same cap.
+   */
+  retryBudget?: RetryBudget;
   maxTokens: number;
   requestTimeoutMs: number;
   /** Grace period (ms) after a terminal completion record before treating a silent SSE tail as ended; 0 disables it. */
@@ -337,6 +397,30 @@ export interface ModelClientPolicy {
   thinking?: { type: string };
   /** Opt-in provider KV prompt caching controls. Omitted by non-streaming helpers and probes. */
   promptCache?: ModelPromptCacheOptions;
+  /**
+   * #3170: stable identifier for this model request, sent as `x-request-id`.
+   * One model turn gets one id, and every automatic resend of that turn
+   * (connection error, 429, 5xx) carries the same id, so a training gateway
+   * that already produced an answer can return it instead of generating a
+   * second one. A new turn gets a new id. Absent on callers that do not
+   * assign one; the wire is unchanged for them.
+   */
+  requestId?: string;
+  /** #3170: what the request is for; defaults to `main` when absent. */
+  requestPurpose?: ModelRequestPurpose;
+  /**
+   * #3170: the run asked for no auxiliary model calls. The executors that
+   * translate auxiliary traffic (Swarm housekeeping / compaction, Hyperbot
+   * context-compaction) answer it locally instead of spending an upstream
+   * request; main turns are unaffected.
+   */
+  disableAuxiliaryCalls?: boolean;
+  /**
+   * #3170: keep `x-sd-request-purpose` but leave `metadata` out of an
+   * OpenAI-compatible body. For a strict gateway that answers 400 to the
+   * reserved-looking field, once its rejection names it.
+   */
+  omitPurposeMetadata?: boolean;
 }
 
 /** Internal response handoff to the auxiliary completion normalizer, not a retryable failure. */
@@ -401,6 +485,32 @@ export function resolveModelClientPolicy(env: NodeJS.ProcessEnv = process.env): 
     throw new Error("SCIENCE_AGENT_LLM_MAX_TOKENS must be a positive integer");
   }
   return { maxRetries, maxTokens, requestTimeoutMs: timeoutSeconds * 1_000 };
+}
+
+/**
+ * #3170: apply a run's explicit retry budget on top of the deployment policy.
+ * `undefined` keeps the deployment default (`SCIENCE_AGENT_LLM_MAX_RETRIES`);
+ * any other value replaces it so an RL rollout can pin `0` to fail fast instead
+ * of silently re-sending a turn whose first answer the training gateway may
+ * already have recorded.
+ */
+export function withRunModelRetries(policy: ModelClientPolicy, retries: number | undefined): ModelClientPolicy {
+  return retries === undefined ? policy : { ...policy, maxRetries: retries };
+}
+
+/**
+ * #3170: apply both fields of a run's `modelCallPolicy` on top of the deployment
+ * policy. `undefined` fields keep the deployment default; the auxiliary-calls
+ * flag reaches the executors that translate auxiliary traffic so a rollout which
+ * asked for no title or compaction calls gets none from them either.
+ */
+export function withRunModelCallPolicy(
+  policy: ModelClientPolicy,
+  runPolicy: { disableAuxiliaryCalls?: boolean; modelRequestRetries?: number } | undefined,
+): ModelClientPolicy {
+  let next = withRunModelRetries(policy, runPolicy?.modelRequestRetries);
+  if (runPolicy?.disableAuxiliaryCalls !== undefined) next = { ...next, disableAuxiliaryCalls: runPolicy.disableAuxiliaryCalls };
+  return next;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -788,9 +898,18 @@ interface RequestOptions {
  *  429, 5xx). Once the stream starts flowing, errors surface to the caller. */
 async function requestWithRetry(options: RequestOptions, recorder: ModelWireRecorder): Promise<{ body: AsyncIterable<Uint8Array> }> {
   const dispatcher = proxyDispatcher(options.proxy, options.url);
+  const budget = options.policy.retryBudget;
+  // #3170: with a shared budget the transport's own bound and the budget must both allow a resend.
+  const mayResend = (attempt: number) => attempt < options.policy.maxRetries && (budget === undefined || budget.consumed < budget.maxRetries);
   let lastError: Error | undefined;
   for (let attempt = 0; attempt <= options.policy.maxRetries; attempt += 1) {
     if (options.signal.aborted) { await dispatcher?.close(); throw new Error("aborted"); }
+    // A gateway that replays the whole stream re-enters this loop with attempt 0; the budget
+    // remembers what the previous round already spent and refuses the send here, not upstream.
+    if (attempt > 0 && budget !== undefined && !budget.take()) {
+      await dispatcher?.close();
+      throw new Error(lastError ? `Model endpoint is unavailable: ${lastError.message}` : "Model retry budget exhausted");
+    }
     let statusCode: number;
     let responseBody: AsyncIterable<Uint8Array> & { dump(): Promise<void> };
     let retryAfterMs: number | undefined;
@@ -835,7 +954,7 @@ async function requestWithRetry(options: RequestOptions, recorder: ModelWireReco
     } catch (error) {
       if (options.signal.aborted) { await dispatcher?.close(); throw new Error("aborted"); }
       lastError = error instanceof Error ? error : new Error(String(error));
-      if (attempt < options.policy.maxRetries) {
+      if (mayResend(attempt)) {
         recorder.retry(classifyModelWireError(error));
         await backoff(attempt, undefined, options.signal);
         continue;
@@ -873,7 +992,7 @@ async function requestWithRetry(options: RequestOptions, recorder: ModelWireReco
       retryAfterMs,
     );
     // Node timers overflow above this delay and fire almost immediately.
-    if ((statusCode === 429 || statusCode >= 500) && attempt < options.policy.maxRetries
+    if ((statusCode === 429 || statusCode >= 500) && mayResend(attempt)
       && (retryAfterMs === undefined || retryAfterMs <= 2_147_483_647)) {
       lastError = failure;
       recorder.retry("provider_http");
@@ -1076,11 +1195,17 @@ const thinkingControlFields = ["thinking", "reasoning_effort", "reasoning_split"
  */
 const samplingFields = ["temperature", "top_p"];
 const cacheControlFields = ["prompt_cache_key"];
+/**
+ * #3170: `metadata` is an OpenAI-reserved field, but a strict compatible
+ * gateway may still refuse it. The purpose also travels on a request header,
+ * so dropping the body copy on a 400 costs a gateway nothing.
+ */
+const traceFields = ["metadata"];
 const ANTHROPIC_CACHE_CONTROL_MARKER = "cache_control";
 const MAX_PROMPT_CACHE_KEY_LENGTH = 64;
 const EPHEMERAL_CACHE_CONTROL = Object.freeze({ type: "ephemeral" as const });
 /** Everything one 400 may make this sender drop and retry without. */
-const strippableFields = [...thinkingControlFields, ...samplingFields, ...cacheControlFields];
+const strippableFields = [...thinkingControlFields, ...samplingFields, ...cacheControlFields, ...traceFields];
 interface ThinkingControlRequest { body: string; headers: Record<string, string>; url: string }
 /**
  * A 400 proves a control was *rejected* only when it says so next to the field
@@ -1361,7 +1486,7 @@ function rejectedFieldsFallback(
   detail: string,
   allowedFields: readonly string[] = strippableFields,
 ) {
-  if (status !== 400 || !/(thinking|reasoning|enable_thinking|chat_template_kwargs|temperature|top_p|prompt_cache_key)/i.test(detail)) return undefined;
+  if (status !== 400 || !/(thinking|reasoning|enable_thinking|chat_template_kwargs|temperature|top_p|prompt_cache_key|metadata)/i.test(detail)) return undefined;
   // Strip exactly what this 400 named: a control it did not complain about is
   // still wanted, and dropping all controls would silently disable a mode the
   // provider accepts.
@@ -2061,6 +2186,19 @@ async function streamAnthropicTurn(
   };
 }
 
+/**
+ * #3170: the headers that identify a model request. The purpose is always
+ * sent (defaulting to `main`) so a gateway can filter on one header without
+ * caring which protocol carried it; the request id is sent only when the
+ * caller assigned one. An automatic resend reuses the same header object,
+ * so the id survives a retry unchanged.
+ */
+export function modelTraceHeaders(policy: Pick<ModelClientPolicy, "requestId" | "requestPurpose">): Record<string, string> {
+  const headers: Record<string, string> = { [MODEL_REQUEST_PURPOSE_HEADER]: policy.requestPurpose ?? "main" };
+  if (policy.requestId) headers[MODEL_REQUEST_ID_HEADER] = policy.requestId;
+  return headers;
+}
+
 /** The single protocol request boundary, used by streaming, auxiliary calls and probes. */
 export function createModelRequest(
   endpoint: ModelEndpoint, systemPrompt: string, history: AgentHistoryMessage[],
@@ -2070,17 +2208,26 @@ export function createModelRequest(
   const variant = endpointVariant(endpoint);
   const promptCacheKey = normalizePromptCacheKey(policy.promptCache?.promptCacheKey);
   const anthropicBreakpoints = policy.promptCache?.anthropicBreakpoints === true;
+  // #3170: the purpose and request id travel on every protocol. The headers
+  // are the primary channel; OpenAI-compatible bodies also carry the purpose
+  // in `metadata`, a field those APIs reserve for caller-defined key/value
+  // pairs, so a gateway that reads only the body still sees it.
+  const traceHeaders = modelTraceHeaders(policy);
+  const openAiMetadata = policy.requestPurpose && policy.requestPurpose !== "main" && !policy.omitPurposeMetadata
+    ? { metadata: { sd_purpose: policy.requestPurpose } }
+    : {};
   switch (endpointProtocol(endpoint)) {
     case "openai-chat-completions": {
       const effectiveSystem = joinedSystemPrompt(systemPrompt, policy.promptCache);
       return {
         url: chatUrl(endpoint.baseUrl),
-        headers: { "content-type": "application/json", authorization: `Bearer ${endpoint.apiToken || "dummy"}` },
+        headers: { "content-type": "application/json", authorization: `Bearer ${endpoint.apiToken || "dummy"}`, ...traceHeaders },
         body: JSON.stringify({
           model: endpoint.model,
           ...(policy.temperature === undefined ? {} : { temperature: policy.temperature }),
           ...(policy.topP === undefined ? {} : { top_p: policy.topP }),
           ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+          ...openAiMetadata,
           messages: [...(effectiveSystem ? [{ role: "system", content: effectiveSystem }] : []), ...chatHistory(history, variant)],
           ...(tools.length ? { tools: tools.map((tool) => ({
             type: "function",
@@ -2097,12 +2244,13 @@ export function createModelRequest(
     case "openai-responses":
       return {
         url: responsesUrl(endpoint.baseUrl),
-        headers: { "content-type": "application/json", authorization: `Bearer ${endpoint.apiToken || "dummy"}` },
+        headers: { "content-type": "application/json", authorization: `Bearer ${endpoint.apiToken || "dummy"}`, ...traceHeaders },
         body: JSON.stringify({
           model: endpoint.model,
           ...(policy.temperature === undefined ? {} : { temperature: policy.temperature }),
           ...(policy.topP === undefined ? {} : { top_p: policy.topP }),
           ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+          ...openAiMetadata,
           instructions: joinedSystemPrompt(systemPrompt, policy.promptCache),
           input: responsesInput(history),
           ...(tools.length ? { tools: tools.map((tool) => ({
@@ -2119,7 +2267,7 @@ export function createModelRequest(
       const anthropicMessages = toAnthropicMessages(history);
       return {
         url: anthropicUrl(endpoint.baseUrl),
-        headers: { "content-type": "application/json", "x-api-key": endpoint.apiToken || "dummy", "anthropic-version": "2023-06-01" },
+        headers: { "content-type": "application/json", "x-api-key": endpoint.apiToken || "dummy", "anthropic-version": "2023-06-01", ...traceHeaders },
         body: JSON.stringify({
           model: endpoint.model,
           ...(policy.temperature === undefined ? {} : { temperature: policy.temperature }),
