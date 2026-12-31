@@ -119,11 +119,11 @@ set -a && source .env && set +a
 | `JIUWENSWARM_GATEWAY_URL` | 由启动器解析，例如 `ws://127.0.0.1:20001/tui` | adapter 使用的 JiuwenSwarm TUI 网关 WebSocket 端点；通常由栈启动器在选定端口后解析，仅在 `SCIENCE_AGENT_JIUWENSWARM_OVERRIDES=1` 时接受显式覆盖。adapter 启动时读取。 |
 | `JIUWENSWARM_MGMT_URL` | 由启动器解析，例如 `ws://127.0.0.1:20000/ws` | adapter 使用的 JiuwenSwarm 管理 WebSocket 端点；通常由栈启动器在选定端口后解析，仅在 `SCIENCE_AGENT_JIUWENSWARM_OVERRIDES=1` 时接受显式覆盖。adapter 启动时读取。 |
 | `SCIENCE_AGENT_ADAPTER_TOOL_TIMEOUT_S` | `3600` | JiuwenSwarm adapter 允许单次工具调用耗时的上限，单位为秒（JiuwenSwarm 自身限制为 30 秒）。adapter 启动时读取；整数。 |
-| `SCIENCE_AGENT_ADAPTER_DEBUG` | `0` | adapter 诊断：`1` 将每次运行的所有工具事件打印到 stderr；`2` 还会打印每个模型请求消息的前 1500 个字符。其他值关闭。adapter 启动时读取。 |
+| `SCIENCE_AGENT_ADAPTER_DEBUG` | `0` | adapter 诊断：`1` 将每次运行的所有工具事件以及简短的 llm-proxy 消息摘要打印到 stderr；`2` 启用 llm-proxy 的完整模型请求转储（system prompt 全量、其他消息前 1500 个字符，另含工具名列表）和简短摘要，但不会打印工具事件。其他值关闭。adapter 启动时读取。 |
 | `SCIENCE_AGENT_JIUWENSWARM_DEBUG` | `0` | 设为 `1` 时，API 的 JiuwenSwarm 工具桥接会将每次工具调用与响应摘要打印到 API 控制台。运行时检查。 |
 | `SCIENCE_AGENT_EVOLVE_URL` | 空（本地启动器会启动内置 sidecar 并注入其回环 URL） | API 使用的 Evolve 搜索 sidecar 回环地址；显式设置可指向外部 Evolve 服务。留空时由本地启动器管理并启动内置 sidecar。API 启动时读取。 |
 | `SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN` | API 加载器中为空（本地栈设为 `sciencediscovery-evolve-local`；打包启动器随机生成） | API 与 Evolve sidecar 共享的 bearer token。未设置时 sidecar 将回环绑定本身视为本地开发边界。API 与 sidecar 在启动时读取。 |
-| `SCIENCE_AGENT_EVOLVE_UNISOLATED` | `0` | 布尔开关（`1`、`true`、`yes` 或 `on`），允许 Evolve 在没有隔离后端的情况下执行候选；仅 Windows 桌面会设置，且运行仍需用户确认。其他布尔写法会被拒绝；缺省或 false 要求沙箱隔离。 |
+| `SCIENCE_AGENT_EVOLVE_UNISOLATED` | `0` | 布尔开关（`1`、`true`、`yes` 或 `on`），允许 Evolve 在没有隔离后端的情况下执行候选。Windows 桌面默认设置该值；macOS 桌面在安装选择直接执行或本次会话 Seatbelt 探测失败时按每次启动注入该值（Seatbelt 正常时不设置）。运行仍需用户确认；其他布尔写法会被拒绝；缺省或 false 要求沙箱隔离。API 启动时读取。 |
 
 Ascend NPU Broker 面向需要访问宿主 Ascend 设备的部署，且需要管理员明确开启。没有 Ascend NPU、未安装 CANN/MindSpore，或不希望 Agent 调用宿主 NPU 时，请保持 `SCIENCE_AGENT_NPU_BROKER=0`；此时工具表不会包含 `run_npu_job`。本地模式启用后仍使用正常启动入口。启用 Broker 前，应先创建并验证至少一个可导入所需 CANN/MindSpore 栈的 ScienceDiscovery 包含 Python 的托管科学环境。内置 NPU workload（包括 `npu.smoke_test`）用 `environment_list` 返回的 `environment_id` 选择环境；省略时由 API 解析 Session 所选环境。API 选择该环境最新版 Revision，供 Broker 内部执行与审计；Agent 不能选择历史版本，`environment_revision_id` 会被拒绝。`SCIENCE_AGENT_NPU_WORKLOAD_CONFIG` 留空时使用仓内默认白名单，当前包含 `npu.smoke_test` 与 `antibody.protenix.v1`；如需新增模型，提供自定义 JSON 白名单并固定 entrypoint，而不是让 Agent 传任意命令。`SCIENCE_AGENT_NPU_PYTHON` 仅保留给显式使用 `${python}` 的自定义白名单；仓内默认白名单使用 `${managedPython}`，不会读取它。修改白名单 JSON 等价于修改可执行代码入口，应作为部署变更审查；模型权重、数据库、HMMER、CANN、MindScience checkout 等站点资产不进入仓库，通常通过上面的环境变量或 workload 配置引用。
 
