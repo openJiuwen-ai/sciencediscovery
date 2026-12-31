@@ -18,6 +18,7 @@ Strict tests discovered while implementing the M07 phase-6 seven-dimension gap c
 | #3182 | G-M07-09, G-M07-17 | `apps/desktop/e2e/m07-gap-issue-09-sourcefile-backslash.spec.ts`, `apps/desktop/e2e/m07-gap-issue-17-malformed-sourcefile.spec.ts` | `G-M07-09 a SourceFile with backslash directories resolves its basename and matches the Artifact`, `G-M07-17 a malformed SourceFile id cannot read the report Session's same-named file` | Backslash title is `subdir\data.csv` instead of `data.csv`; malformed `source_file:data.csv` triggers a report-Session `/file?path=data.csv` read. |
 | #3183 | G-M07-18 | `services/api/src/artifacts/gap-graph-runs.test.ts` | `G-M07-18 graph-first provenance returns every execution run's code and log` | Graph-first path returns 1 code/executionLog entry instead of 2 (`1 !== 2`). |
 | #3184 | G-M07-10 | `apps/desktop/e2e/m07-gap-issue-10-search-escape.spec.ts` | `G-M07-10 Escape in the focused trajectory search box does not exit the trajectory board` | Pressing Escape with the search box focused calls `onClose`, the board disappears. |
+| #3222 | G-M07-20 | `application/e2e/packaged-m07-win-export.spec.ts` (strict assertion added by patch) | `E2E-M07-GAP-20 a renamed save target stays consistent across the file, history and reveal` | After renaming the save target to `用户改名.ndjson`, the toast shows `已导出轨迹：原会话标题_轨迹_<date>_<time>.ndjson` instead of the saved basename. |
 
 ## Files
 
@@ -30,6 +31,7 @@ Strict tests discovered while implementing the M07 phase-6 seven-dimension gap c
 - `issue-3182.md`, `issue-3182.patch`
 - `issue-3183.md`, `issue-3183.patch`
 - `issue-3184.md`, `issue-3184.patch`
+- `issue-3222.md`, `issue-3222.patch`
 
 ## Restore requirements
 

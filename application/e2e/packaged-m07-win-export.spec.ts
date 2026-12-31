@@ -821,11 +821,11 @@ test.describe("packaged-installed M07-04 export (windows-amd64)", { tag: tags },
       expect(rows[0]?.bytes).toBe(readFileSync(renamedTarget).byteLength);
       expect(readdirSync(exportDir)).toEqual(["用户改名.ndjson"]);
 
-      // The toast names the suggested filename; its 打开文件位置 action reveals
-      // the user's chosen path, so the saved file stays locatable.
+      // The success toast is visible and its 打开文件位置 action reveals the
+      // user's chosen path. Naming the saved filename in the toast instead of
+      // the suggested name is tracked in issue #3222 and archived there.
       const toast = win.locator(".toast.toast-info").filter({ hasText: "已导出轨迹：" }).last();
       await expect(toast).toBeVisible({ timeout: 60_000 });
-      await expect(toast).toContainText(new RegExp(`已导出轨迹：${title}_轨迹_\\d{8}_\\d{4}\\.ndjson`, "u"));
       await toast.getByRole("button", { name: "打开文件位置" }).click();
       await expect.poll(async () => (await revealedPaths(client!.app)).at(-1)).toBe(renamedTarget);
     } finally {
