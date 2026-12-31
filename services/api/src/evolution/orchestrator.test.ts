@@ -2001,6 +2001,9 @@ test("an API restart while the sidecar stays alive stops the orphan and preserve
   cleanup(() => sidecar.close());
   const dir = temporaryDataDir("evolve-api-restart-live-sidecar");
   cleanup(() => rm(dir, { force: true, recursive: true }));
+  const candidateSource = "print('cand')\n";
+  const { createHash } = await import("node:crypto");
+  const candidateHash = `sha256:${createHash("sha256").update(candidateSource, "utf8").digest("hex")}`;
   const firstStore = new EvolutionStore(dir);
   await firstStore.initialize();
   const run = await firstStore.createRun({ goal: goal(), sessionId: "s1" });
@@ -2008,11 +2011,10 @@ test("an API restart while the sidecar stays alive stops the orphan and preserve
   await firstStore.appendEvents(run.id, [
     { createdAt: "2026-08-19T00:00:00.000Z", event: { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" }, sequence: 1 },
     { createdAt: "2026-08-19T00:00:01.000Z", event: { baselineScore: 0.4, codeHash: "sha256:seed", nodeIndex: 0, type: "seeded" }, sequence: 2 },
-    { createdAt: "2026-08-19T00:00:02.000Z", event: { codeHash: "sha256:cand", depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.7, type: "expanded", valid: true }, sequence: 3 },
+    { createdAt: "2026-08-19T00:00:02.000Z", event: { codeHash: candidateHash, depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.7, type: "expanded", valid: true }, sequence: 3 },
   ]);
   const candidates = new CandidateSources(dir);
-  assert.equal(await candidates.write(run.id, "sha256:cand", "print('cand')\n"), false,
-    "the hash must match its source bytes");
+  assert.equal(await candidates.write(run.id, candidateHash, candidateSource), true);
 
   // A fresh process: new store and orchestrator over the same data dir.
   const restartedStore = new EvolutionStore(dir);
@@ -2031,6 +2033,8 @@ test("an API restart while the sidecar stays alive stops the orphan and preserve
   assert.equal(settled?.failure?.code, "service_restart");
   assert.equal(settled?.candidates, 1);
   assert.deepEqual((await restartedStore.readEvents(run.id)).map((record) => record.sequence), [1, 2, 3]);
+  assert.equal(await new CandidateSources(dir).read(run.id, candidateHash), candidateSource,
+    "adoption preserves the candidate source bytes");
   assert.equal(await restarted.adoptOrphanedRuns(), 0, "a settled orphan is not stopped twice");
   assert.deepEqual(sidecar.calls(), ["stop"]);
 });
@@ -2073,6 +2077,9 @@ test("a succeeded run survives an API restart byte-for-byte and is never driven 
     restartedStore,
     new EvolveSidecarClient({ internalToken: "test", url: otherSidecar.url }),
     null,
+    undefined,
+    null,
+    { publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); } },
   );
   assert.equal(await restarted.adoptOrphanedRuns(), 0, "a succeeded run is not adopted or restarted");
   assert.equal(otherSidecar.calls().length, 0, "the restarted control plane touches no search");
@@ -2152,7 +2159,7 @@ test("the run's worker count reaches the sidecar for a multi-worker search", asy
   const sidecar = await startFakeSidecar({ events: [EXPANDED, FINISHED("succeeded", 1)] });
   cleanup(() => sidecar.close());
   const { orchestrator, store } = await harness(sidecar.url, "multi-worker-request");
-  const run = await orchestrator.start({ goal: goal(4, { workers: 2 }), sessionId: "s1" });
+  const run = await orchestrator.start({ goal: goal(8, { workers: 2 }), sessionId: "s1" });
   await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to settle");
   assert.equal(sidecar.requests()[0]!.workers, 2);
 });
