@@ -249,7 +249,59 @@ function hasTimeoutProperty(properties) {
 function analyzePlaywrightSource(source, defaultTimeout) {
   const tokens = tokenize(source);
   const violations = [];
-  const describeTimeouts = [];
+  const describeScopes = [];
+  const configureCalls = [];
+
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token.type !== "id" || (token.value !== "test" && token.value !== "it")) continue;
+    if (tokens[index - 1]?.value === ".") continue;
+    if (tokens[index + 1]?.value !== "." || tokens[index + 2]?.value !== "describe") continue;
+
+    if (tokens[index + 3]?.value === "." && tokens[index + 4]?.value === "configure" && tokens[index + 5]?.value === "(") {
+      const open = index + 5;
+      const close = matchingIndex(tokens, open);
+      if (close === -1) continue;
+      const [first] = splitTopLevel(tokens, open + 1, close);
+      if (!first || tokens[first.start]?.value !== "{" || tokens[first.end - 1]?.value !== "}") continue;
+      const timeout = hasTimeoutProperty(objectProperties(tokens, first.start, first.end - 1));
+      if (!timeout) continue;
+      configureCalls.push({ index, value: timeout.valueTokens ? numberValue(timeout.valueTokens) : null });
+      continue;
+    }
+
+    if (tokens[index + 3]?.value !== "(") continue;
+    const open = index + 3;
+    const close = matchingIndex(tokens, open);
+    if (close === -1) continue;
+    const args = splitTopLevel(tokens, open + 1, close);
+    if (args.length >= 3 && tokens[args[1].start]?.value === "{" && tokens[args[1].end - 1]?.value === "}") {
+      const timeout = hasTimeoutProperty(objectProperties(tokens, args[1].start, args[1].end - 1));
+      if (timeout) violations.push({ line: timeout.line, message: "test.describe details must not declare timeout; use test.describe.configure({ timeout })" });
+    }
+    const callback = args.length >= 3 ? args[2] : args[1];
+    if (!callback) continue;
+    describeScopes.push({ start: callback.start, end: callback.end });
+  }
+
+  const scopes = [
+    { start: -1, end: tokens.length + 1, hasTimeout: false, timeout: null, unknown: false },
+    ...describeScopes.map(scope => ({ ...scope, hasTimeout: false, timeout: null, unknown: false })),
+  ];
+  for (const call of configureCalls) {
+    const containing = scopes
+      .filter(scope => scope.start < call.index && call.index < scope.end)
+      .sort((left, right) => (left.end - left.start) - (right.end - right.start));
+    const target = containing[0] ?? scopes[0];
+    target.hasTimeout = true;
+    if (call.value === null) {
+      target.timeout = null;
+      target.unknown = true;
+    } else {
+      target.timeout = call.value;
+      target.unknown = false;
+    }
+  }
 
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
@@ -259,31 +311,8 @@ function analyzePlaywrightSource(source, defaultTimeout) {
     let cursor = index + 1;
     if (tokens[cursor]?.value === ".") {
       const member = tokens[cursor + 1]?.value;
-      if (["only", "skip", "fixme", "fail", "slow"].includes(member)) {
-        cursor += 2;
-      } else if (member === "describe" && tokens[cursor + 3]?.value === "configure" && tokens[cursor + 4]?.value === "(") {
-        const close = matchingIndex(tokens, cursor + 4);
-        if (close !== -1) {
-          const [first] = splitTopLevel(tokens, cursor + 5, close);
-          if (first && tokens[first.start]?.value === "{") {
-            const properties = objectProperties(tokens, first.start, first.end - 1);
-            const timeout = hasTimeoutProperty(properties);
-            const value = timeout ? numberValue(timeout.valueTokens) : null;
-            if (value !== null) describeTimeouts.push(value);
-          }
-        }
-        continue;
-      } else if (member === "describe" && tokens[cursor + 2]?.value === "(") {
-        const open = cursor + 2;
-        const close = matchingIndex(tokens, open);
-        if (close === -1) continue;
-        const args = splitTopLevel(tokens, open + 1, close);
-        if (args.length >= 3 && tokens[args[1].start]?.value === "{" && tokens[args[1].end - 1]?.value === "}") {
-          const timeout = hasTimeoutProperty(objectProperties(tokens, args[1].start, args[1].end - 1));
-          if (timeout) violations.push({ line: timeout.line, message: "test.describe details must not declare timeout; use test.describe.configure({ timeout })" });
-        }
-        continue;
-      } else continue;
+      if (["only", "skip", "fixme", "fail", "slow"].includes(member)) cursor += 2;
+      else continue;
     }
 
     if (tokens[cursor]?.value !== "(") continue;
@@ -301,17 +330,33 @@ function analyzePlaywrightSource(source, defaultTimeout) {
     }
     if (!callback) continue;
 
-    let effectiveTimeout = Math.max(defaultTimeout, ...describeTimeouts);
-    let unknownTimeout = false;
+    let effectiveTimeout = defaultTimeout;
+    let finalUnknown = false;
+    const containing = scopes
+      .filter(scope => scope.start < index && index < scope.end)
+      .sort((left, right) => (right.end - right.start) - (left.end - left.start));
+    for (const scope of containing) {
+      if (!scope.hasTimeout) continue;
+      if (scope.unknown) {
+        finalUnknown = true;
+        continue;
+      }
+      effectiveTimeout = scope.timeout;
+      finalUnknown = false;
+    }
+
     const innerBudgets = [];
     for (let at = callback.start; at < callback.end; at++) {
       if (tokens[at].type === "id" && tokens[at].value === "test" && tokens[at + 1]?.value === "."
         && tokens[at + 2]?.value === "setTimeout" && tokens[at + 3]?.value === "(") {
         const timeoutClose = matchingIndex(tokens, at + 3);
-        if (timeoutClose !== -1 && timeoutClose <= callback.end) {
+        if (timeoutClose !== -1 && timeoutClose < callback.end) {
           const value = numberValue(tokens.slice(at + 4, timeoutClose));
-          if (value === null) unknownTimeout = true;
-          else effectiveTimeout = Math.max(effectiveTimeout, value);
+          if (value === null) finalUnknown = true;
+          else {
+            effectiveTimeout = value;
+            finalUnknown = false;
+          }
         }
       }
       if (tokens[at].type === "punct" && tokens[at].value === "{") {
@@ -324,7 +369,7 @@ function analyzePlaywrightSource(source, defaultTimeout) {
         }
       }
     }
-    if (unknownTimeout) continue;
+    if (finalUnknown) continue;
     for (const budget of innerBudgets) {
       if (budget.value > effectiveTimeout) {
         violations.push({
@@ -337,11 +382,16 @@ function analyzePlaywrightSource(source, defaultTimeout) {
   return violations;
 }
 
+function normalizePath(value) {
+  return value.replaceAll("\\", "/");
+}
+
 async function configTimeoutFor(relativePath) {
-  const base = relativePath.split("/").at(-1);
+  const normalized = normalizePath(relativePath);
+  const base = normalized.split("/").at(-1);
   let config;
-  if (relativePath.startsWith("apps/desktop/e2e-real/")) config = "apps/desktop/e2e-real/playwright.config.ts";
-  else if (relativePath.startsWith("apps/desktop/e2e-stack/")) config = "apps/desktop/e2e-stack/playwright.config.ts";
+  if (normalized.startsWith("apps/desktop/e2e-real/")) config = "apps/desktop/e2e-real/playwright.config.ts";
+  else if (normalized.startsWith("apps/desktop/e2e-stack/")) config = "apps/desktop/e2e-stack/playwright.config.ts";
   else if (/^macos-.*\.spec\.ts$/u.test(base)) config = "apps/desktop/e2e/macos.config.ts";
   else if (base === "native-linux-login.spec.ts" || base === "native-linux-account-outage.spec.ts") config = "apps/desktop/e2e/native-linux-login.config.ts";
   else if (/^native-.*\.spec\.ts$/u.test(base)) config = "apps/desktop/e2e/native.config.ts";
@@ -358,7 +408,7 @@ test("Desktop Playwright specs keep timeouts in test.setTimeout and inner waits 
     ...globSync("apps/desktop/e2e/**/*.spec.ts", { cwd: repoRoot }),
     ...globSync("apps/desktop/e2e-real/**/*.spec.ts", { cwd: repoRoot }),
     ...globSync("apps/desktop/e2e-stack/**/*.spec.ts", { cwd: repoRoot }),
-  ].sort();
+  ].map(normalizePath).sort();
   assert.ok(files.length > 0, "expected to find Desktop Playwright specs");
   const violations = [];
   for (const file of files) {
@@ -412,4 +462,36 @@ test("Desktop timeout guard accepts test.setTimeout above inner wait budgets", (
     "});",
   ].join("\n");
   assert.deepEqual(analyzePlaywrightSource(source, 180_000), []);
+});
+
+test("Desktop timeout guard treats test.setTimeout as an override that can reduce the project default", () => {
+  const source = [
+    'import { test, expect } from "@playwright/test";',
+    'test("case", async () => { test.setTimeout(120_000); await expect.poll(async () => "ready", { timeout: 150_000 }).toBe("ready"); });',
+  ].join("\n");
+  const violations = analyzePlaywrightSource(source, 180_000);
+  assert.equal(violations.length, 1, JSON.stringify(violations));
+  assert.match(violations[0].message, /150000ms exceeds the effective test timeout 120000ms/u);
+  assert.equal(violations[0].line, 2);
+});
+
+test("Desktop timeout guard scopes test.describe.configure to its block and lets a nested describe override it", () => {
+  const source = [
+    'import { test, expect } from "@playwright/test";',
+    'test("outside", async () => { await expect.poll(async () => "ready", { timeout: 240_000 }).toBe("ready"); });',
+    'test.describe("outer", () => {',
+    "  test.describe.configure({ timeout: 300_000 });",
+    '  test("outer case", async () => { await expect.poll(async () => "ready", { timeout: 260_000 }).toBe("ready"); });',
+    '  test.describe("inner", () => {',
+    "    test.describe.configure({ timeout: 120_000 });",
+    '    test("inner case", async () => { await expect.poll(async () => "ready", { timeout: 150_000 }).toBe("ready"); });',
+    "  });",
+    "});",
+  ].join("\n");
+  const violations = analyzePlaywrightSource(source, 180_000);
+  assert.equal(violations.length, 2, JSON.stringify(violations));
+  assert.equal(violations[0].line, 2);
+  assert.match(violations[0].message, /240000ms exceeds the effective test timeout 180000ms/u);
+  assert.equal(violations[1].line, 8);
+  assert.match(violations[1].message, /150000ms exceeds the effective test timeout 120000ms/u);
 });
