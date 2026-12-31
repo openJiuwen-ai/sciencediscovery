@@ -27,7 +27,7 @@ import type {
 } from "@sciencediscovery/schema";
 
 import { sha256 } from "@sciencediscovery/cas";
-import { BUNDLED_SKILL_IDS, SkillCatalogError } from "@sciencediscovery/specialist";
+import { BUNDLED_SKILL_IDS, isUsableSkillName, SkillCatalogError } from "@sciencediscovery/specialist";
 
 import { apiLog } from "../logging.js";
 import { SkillHubRequestError } from "./hub-client.js";
@@ -82,6 +82,7 @@ export interface HubSkillListing {
   assetId: string;
   author: string | null;
   description: string;
+  displayName: string;
   domain: string;
   hardware: string | null;
   name: string;
@@ -123,8 +124,13 @@ function optionalText(value: unknown): string | null {
 function readListing(asset: Record<string, unknown>): HubSkillListing {
   const assetId = text(asset.id, 191);
   if (!assetId) throw new Error("no asset id");
-  // The name is the SKILL.md's; before the hub recorded it the path's last segment stood in for it.
-  const name = text(asset.name, 255) ?? assetId.split("/").at(-1)!;
+  const rawName = text(asset.name, 255);
+  // The hub's name is usually the SKILL.md package name, but community entries
+  // publish a display name there. Keep that name for display and only use it as
+  // the package name when it can be a Skill id; otherwise the path's last
+  // segment stands in, as it did before the hub recorded a name at all.
+  const name = rawName !== undefined && isUsableSkillName(rawName) ? rawName : assetId.split("/").at(-1)!;
+  const displayName = rawName ?? name;
   const download = record(asset.download, `download for ${assetId}`);
   const digest = text(download.sha256, 64);
   if (!digest || !SHA256_HEX.test(digest)) throw new Error("no package digest");
@@ -134,6 +140,7 @@ function readListing(asset: Record<string, unknown>): HubSkillListing {
     assetId,
     author: optionalText(asset.author),
     description: optionalText(asset.description) ?? "",
+    displayName,
     domain: optionalText(category.domain) ?? "",
     hardware: optionalText(asset.hardware),
     name,
@@ -166,8 +173,7 @@ export function readHubSkills(payload: unknown): { skills: HubSkillListing[]; sk
   if (body.schemaVersion !== 1 || !Array.isArray(body.assets)) {
     throw new SkillMarketplaceError("SKILL_HUB_INVALID_RESPONSE", "Skill hub catalog is not in a shape the marketplace reads");
   }
-  const skills: HubSkillListing[] = [];
-  const seen = new Set<string>();
+  const candidates: HubSkillListing[] = [];
   let skipped = 0;
   for (const raw of body.assets) {
     // The hub also lists connectors, specialists and sessions; they are other products, not unreadable ones.
@@ -177,20 +183,26 @@ export function readHubSkills(payload: unknown): { skills: HubSkillListing[]; sk
     }
     const asset = raw as Record<string, unknown>;
     if (asset.kind !== "skill" && asset.kind !== "team-skill") continue;
-    let listing: HubSkillListing;
     try {
-      listing = readListing(asset);
+      candidates.push(readListing(asset));
     } catch {
       skipped += 1;
-      continue;
     }
-    if (BUNDLED.has(listing.name) || seen.has(listing.assetId)) continue;
-    seen.add(listing.assetId);
-    skills.push(listing);
   }
   // By the hub's id rather than by its listing order: that order follows the
   // last download, so the same catalog would read differently every hour.
-  skills.sort((left, right) => (left.assetId < right.assetId ? -1 : left.assetId > right.assetId ? 1 : 0));
+  candidates.sort((left, right) => (left.assetId < right.assetId ? -1 : left.assetId > right.assetId ? 1 : 0));
+  const skills: HubSkillListing[] = [];
+  const seenIds = new Set<string>();
+  const seenNames = new Set<string>();
+  for (const listing of candidates) {
+    // The resolved package name is what an install writes, so a second hub
+    // entry with the same name could only fail after its download.
+    if (BUNDLED.has(listing.name) || seenIds.has(listing.assetId) || seenNames.has(listing.name)) continue;
+    seenIds.add(listing.assetId);
+    seenNames.add(listing.name);
+    skills.push(listing);
+  }
   return { skills, skipped };
 }
 
@@ -431,6 +443,7 @@ export class SkillMarketplace {
       author: listing.author,
       category: { domain: listing.domain, subdomain: listing.subdomain },
       description: listing.description,
+      displayName: listing.displayName,
       download: { sha256: listing.sha256, size: listing.size },
       hardware: listing.hardware,
       labels,
