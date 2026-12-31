@@ -436,11 +436,17 @@ async function taglineMetrics(page: Page): Promise<{
   glyphs: Array<{ left: number; right: number }>;
   runCenter: number;
   wordmarkCenter: number;
+  brandLeft: number;
   letterSpacing: number;
 }> {
+  // Restoring the seeded session replaces the initial welcome page. Measure
+  // the whole lockup together once the restored session is ready.
+  await expect(page.locator('.main-area[data-session-id][aria-busy="false"] .landing-tagline')).toBeVisible();
   return page.evaluate(() => {
-    const tagline = document.querySelector<HTMLElement>(".landing-tagline");
-    const wordmark = document.querySelector<HTMLElement>(".landing-wordmark");
+    const brand = document.querySelector<HTMLElement>(".landing-brand-text");
+    if (brand === null) throw new Error("the lockup has no text column");
+    const tagline = brand.querySelector<HTMLElement>(".landing-tagline");
+    const wordmark = brand.querySelector<HTMLElement>(".landing-wordmark");
     if (tagline === null || wordmark === null) throw new Error("the welcome page has no lockup to measure");
     const text = tagline.firstChild;
     if (text === null) throw new Error("the tagline has no text node");
@@ -465,6 +471,7 @@ async function taglineMetrics(page: Page): Promise<{
       glyphs,
       runCenter: (first.left + glyphRight) / 2,
       wordmarkCenter: wordmarkBox.left + wordmarkBox.width / 2,
+      brandLeft: brand.getBoundingClientRect().left,
       letterSpacing,
     };
   });
@@ -888,7 +895,6 @@ test.describe("欢迎页副标题排版", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await installMockApi(page, { sessions: [makeSession()] });
     await page.goto("/");
-    await expect(page.locator(".landing-tagline")).toBeVisible();
 
     const metrics = await taglineMetrics(page);
     expect(metrics.value).toBe("科学探索更高效");
@@ -912,19 +918,13 @@ test.describe("欢迎页副标题排版", () => {
     );
     await installMockApi(page, { sessions: [makeSession()] });
     await page.goto("/");
-    await expect(page.locator(".landing-tagline")).toBeVisible();
 
     const metrics = await taglineMetrics(page);
     // The English lockup is left-aligned under the wordmark by design; the zh
     // fix must not re-centre it. Only the copy is pinned here, plus the fact
     // that the run has not moved to the wordmark's centre.
     expect(metrics.value).toBe("SCIENCE, EXPLORED");
-    const brandLeft = await page.evaluate(() => {
-      const brand = document.querySelector<HTMLElement>(".landing-brand-text");
-      if (brand === null) throw new Error("the lockup has no text column");
-      return brand.getBoundingClientRect().left;
-    });
-    expect(metrics.glyphs[0]!.left - brandLeft).toBeLessThanOrEqual(1);
+    expect(metrics.glyphs[0]!.left - metrics.brandLeft).toBeLessThanOrEqual(1);
     expect(Math.abs(metrics.runCenter - metrics.wordmarkCenter)).toBeGreaterThan(1);
   });
 });
