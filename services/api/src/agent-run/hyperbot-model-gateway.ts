@@ -5,6 +5,7 @@ import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { ModelClientPolicy, ModelEndpoint } from "@sciencediscovery/model";
+import { stripVisionImageMarkers, visionImageMarkers } from "@sciencediscovery/workspace";
 
 import { prepareModelGateway, type ModelCallObserver, type ModelGatewayInputBudget, type ModelGatewayLifecycle } from "./jiuwenswarm-model-gateway.js";
 
@@ -20,6 +21,7 @@ export function registerHyperbotModelGateway(
   endpoint: ModelEndpoint,
   policy: ModelClientPolicy,
   signal: AbortSignal,
+  allowImages: boolean,
   lifecycle: ModelGatewayLifecycle,
   observer?: ModelCallObserver,
   resolveToken?: () => string | undefined,
@@ -27,7 +29,17 @@ export function registerHyperbotModelGateway(
 ): () => void {
   signal.throwIfAborted();
   if (registrations.has(externalId)) throw new Error("The Hyperbot model gateway already has this execution");
-  const gateway = prepareModelGateway(endpoint, policy, signal, undefined, observer, lifecycle, token, resolveToken, true, undefined, inputBudget);
+  // Keep extracted text (including PDF text) but explain why the preview is absent.
+  const callbacks: ModelGatewayLifecycle = allowImages ? lifecycle : {
+    ...lifecycle,
+    toolResultFeedback(input) {
+      const feedback = lifecycle.toolResultFeedback?.(input);
+      const text = feedback ?? input.content;
+      if (!visionImageMarkers(text).length) return feedback;
+      return [stripVisionImageMarkers(text), "Image omitted because the selected model does not support image input."].filter(Boolean).join("\n");
+    },
+  };
+  const gateway = prepareModelGateway(endpoint, policy, signal, undefined, observer, callbacks, token, resolveToken, allowImages, undefined, inputBudget);
   const registration = { authorization: Buffer.from(`Bearer ${token}`), gateway };
   registrations.set(externalId, registration);
   const release = () => {
