@@ -22,7 +22,8 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 
-test("R2-APP-030 the unmodified offline Mac software-only uninstall keeps custom data and moves two owned app copies into independent Trash entries", { tag: ["@category:st", "@status:external", "@isolation:global", "@os:macos", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APP-030" }, { type: "capability", description: "Actual disposable macOS host, unprivileged user able to create an owned /Applications/ScienceDiscovery.app; ROUND2_MAC_DISPOSABLE_HOST=1; no existing installation or product process" }], timeout: 120_000 }, async () => {
+test("R2-APP-030 the unmodified offline Mac software-only uninstall keeps custom data and moves two owned app copies into independent Trash entries", { tag: ["@category:st", "@status:external", "@isolation:global", "@os:macos", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APP-030" }, { type: "capability", description: "Actual disposable macOS host, unprivileged user able to create an owned /Applications/ScienceDiscovery.app; ROUND2_MAC_DISPOSABLE_HOST=1; no existing installation or product process" }] }, async () => {
+  test.setTimeout(120_000);
   expect(process.platform, "This test must never run against a Windows filesystem substitute").toBe("darwin");
   expect(process.env.ROUND2_MAC_DISPOSABLE_HOST, "The production script has a fixed /Applications candidate; a disposable Mac is required").toBe("1");
   expect(process.getuid?.()).not.toBe(0);

@@ -18,7 +18,8 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test, expect } from "./native-ui-gate.fixture.js";
 
-test("R2-APP-004 twenty real main-frame connection refusals exhaust into loading error and one manual retry recovers the actual Desktop", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@arch:amd64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APP-004" }, { type: "boundary_fixture", description: "An owned UI transport listener closes after the real main-process HTTP probe. Actual native main-frame ERR_CONNECTION_REFUSED events and production 1s/2s timers run; no events or clocks are injected." }], timeout: 180_000 }, async ({ native, uiGate, product }) => {
+test("R2-APP-004 twenty real main-frame connection refusals exhaust into loading error and one manual retry recovers the actual Desktop", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:windows", "@arch:amd64", "@model:mock", "@mocked"], annotation: [{ type: "case", description: "R2-APP-004" }, { type: "boundary_fixture", description: "An owned UI transport listener closes after the real main-process HTTP probe. Actual native main-frame ERR_CONNECTION_REFUSED events and production 1s/2s timers run; no events or clocks are injected." }] }, async ({ native, uiGate, product }) => {
+  test.setTimeout(180_000);
   await expect.poll(() => native.app.evaluate((_electron, origin) => (globalThis as any).round2Fetches.filter((entry: any) => entry.url === `${origin}/`).length, uiGate.origin)).toBeGreaterThanOrEqual(2);
   const startedAt = Date.now(); await uiGate.start(200, true);
   const file = resolve(native.userData, "logs", "shell.log");

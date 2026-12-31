@@ -19,9 +19,15 @@ import { test, expect } from "./system-fixture.js";
 
 test.use({ productEnvironment: { ROUND2_REAL_RUNNER: "1", ROUND2_REAL_SCIENCE: "1" } });
 test.describe("Round2 Desktop actual managed scientific environments", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
-  test("R2-APPC-050 a real custom environment retains failed package input then installs a new revision while its starter remains read only", { annotation: { type: "case", description: "R2-APPC-050" }, timeout: 360_000 }, async ({ product, page, openSettings }) => {
+  test("R2-APPC-050 a real custom environment retains failed package input then installs a new revision while its starter remains read only", { annotation: { type: "case", description: "R2-APPC-050" } }, async ({ product, page, openSettings }) => {
+    test.setTimeout(360_000);
     await product.runner!.releaseSetup();
-    await expect.poll(async () => (await product.api("/api/runners/local/environment-setup")).state, { timeout: 240_000 }).toBe("ready");
+    await expect.poll(async () => {
+      const setup = await product.api("/api/runners/local/environment-setup");
+      return setup.state === "ready"
+        ? "ready"
+        : `environment-setup state=${setup.state} phase=${setup.phase} message=${JSON.stringify(setup.message)} components.conda.retry=${JSON.stringify(setup.components?.conda?.retry)}`;
+    }, { timeout: 240_000 }).toBe("ready");
     const dialog = await openSettings("Runtime environments");
     await dialog.locator(".settings-card.is-machine").filter({ hasText: "Built-in Runner" }).locator("button.settings-card-main").click();
     const starter = (await product.api("/api/runners/local/environments")).find((entry: any) => entry.id === "starter-python");
