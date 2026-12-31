@@ -1096,13 +1096,22 @@ test("a JiuwenSwarm approval question pauses the idle clock: a human answer slow
       return "allow_matching" as const;
     };
     const deadlinePauses: boolean[] = [];
+    let releaseDeadline: () => void = () => undefined;
+    const deadlineReleased = new Promise<void>((resolve) => { releaseDeadline = resolve; });
     const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({
       requestApproval, runIdleTimeoutMs: 50,
-      onIdleDeadlinePaused: (paused: boolean) => { deadlinePauses.push(paused); },
+      onIdleDeadlinePaused: (paused: boolean) => {
+        deadlinePauses.push(paused);
+        if (!paused) releaseDeadline();
+      },
     } as never));
     const result = await agent.execute("go");
     assert.equal(result.finalMessages.at(-1)?.content, "ok");
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    // Approval delivery is fire-and-forget: wait for its release callback instead of sleeping.
+    await Promise.race([
+      deadlineReleased,
+      delay(5_000).then(() => { throw new Error("The approval delivery did not release the idle deadline"); }),
+    ]);
     assert.deepEqual(deadlinePauses, [true, false]);
   } finally {
     await adapter.close();
