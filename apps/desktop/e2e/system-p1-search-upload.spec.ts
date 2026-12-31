@@ -18,6 +18,9 @@
  * CostSideEffects: Uses test-owned loopback services, isolated app state, and temporary files.
  */
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { scriptedModel } from "../../../test/helpers/journeys.ts";
 import { expect, test } from "./installed-fixture.js";
 import {
@@ -103,20 +106,23 @@ test.describe("P1-A global search and multi-mode uploads on Hyperbot", { tag: [.
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=",
       "base64",
     );
+    const uploadDir = await mkdtemp(join(tmpdir(), "sd-p1-upload-"));
+    const csvPath = join(uploadDir, "u1.csv");
+    const txtPath = join(uploadDir, "u2.txt");
+    const oversizedPath = join(uploadDir, "oversized-blocked.txt");
+    await writeFile(csvPath, "a,b\n1,2\n", "utf8");
+    await writeFile(txtPath, "hello upload", "utf8");
+    await writeFile(oversizedPath, Buffer.alloc(1024, "x"));
     try {
       const { session } = await createBoundSession(product, stub, "upload-modes");
       await prepareDesktopPage(page, product);
       await openSession(page, product, session);
+      await expect(page.locator("#composer-textarea")).toBeEnabled({ timeout: 30_000 });
 
-      // 1) 点击多文件上传（CSV + TXT）并等待首轮上传完成（避免与粘贴上传触发 busy 互斥）
+      // 1) 多文件上传（CSV + TXT，使用真实磁盘路径避免 Electron CDP buffer payload 静默丢事件）
       const firstUploadDone = page.waitForResponse((res) =>
         res.url().includes("/workspace/upload") && res.request().method() === "POST");
-      const chooser = page.waitForEvent("filechooser");
-      await page.locator('button[aria-label="上传文件"], button[title="上传文件"]').first().click();
-      await (await chooser).setFiles([
-        { buffer: Buffer.from("a,b\n1,2\n"), mimeType: "text/csv", name: "u1.csv" },
-        { buffer: Buffer.from("hello upload"), mimeType: "text/plain", name: "u2.txt" },
-      ]);
+      await page.locator(".composer-file-input").setInputFiles([csvPath, txtPath]);
       expect((await firstUploadDone).status()).toBeLessThan(300);
       await expect(page.locator(".attach-tray .attach-card")).toHaveCount(2, { timeout: 10_000 });
       await expect(page.locator(".attach-tray .attach-card.is-uploading")).toHaveCount(0, { timeout: 15_000 });
@@ -154,19 +160,15 @@ test.describe("P1-A global search and multi-mode uploads on Hyperbot", { tag: [.
       await product.api("/api/quota-settings", { ...beforeQuotas, uploadMaxFileBytes: 100 }, "PUT");
       await page.reload();
       await openSession(page, product, session);
-      const oversizedChooser = page.waitForEvent("filechooser");
-      await page.locator('button[aria-label="上传文件"], button[title="上传文件"]').first().click();
-      await (await oversizedChooser).setFiles({
-        buffer: Buffer.alloc(1024, "x"),
-        mimeType: "text/plain",
-        name: "oversized-blocked.txt",
-      });
+      await expect(page.locator("#composer-textarea")).toBeEnabled({ timeout: 30_000 });
+      await page.locator(".composer-file-input").setInputFiles(oversizedPath);
       await expect(page.locator(".toast, [role='alert'], .attach-card.is-failed").first()).toBeVisible({ timeout: 15_000 });
       const filesAfterReject = await product.api(`/api/sessions/${session.id}/files`) as Array<{ path: string }>;
       expect(filesAfterReject.some((f) => f.path.endsWith("oversized-blocked.txt"))).toBe(false);
     } finally {
       await product.api("/api/quota-settings", beforeQuotas, "PUT").catch(() => {});
       await stub.stop();
+      await rm(uploadDir, { recursive: true, force: true }).catch(() => {});
     }
   });
 });

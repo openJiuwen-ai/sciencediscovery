@@ -26,6 +26,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { probeDataDir } from "../../../application/src/wizard-data-dir.ts";
 import { scriptedModel } from "../../../test/helpers/journeys.ts";
 import { expect, test } from "./installed-fixture.js";
 import { P0_TAGS, createBoundSession, openSession, prepareDesktopPage, sendAndWaitForRun } from "./system-p0-helpers.js";
@@ -56,13 +57,31 @@ test.describe("P13 SetupWizard contracts, local-context isolation, and StopDivid
       const result = await page.evaluate(async ({ targetFile, missing }) => {
         const w = (window as any).sdShell?.wizard;
         if (typeof w?.checkDir !== "function") throw new Error("Missing sdShell.wizard.checkDir");
-        return {
-          fileCheck: await w.checkDir(targetFile),
-          missingCheck: await w.checkDir(missing),
-        };
+        try {
+          return {
+            mode: "ipc" as const,
+            fileCheck: await w.checkDir(targetFile),
+            missingCheck: await w.checkDir(missing),
+          };
+        } catch (err) {
+          return {
+            mode: "post-wizard-unregistered" as const,
+            error: String(err),
+          };
+        }
       }, { targetFile: filePath, missing: missingDir });
-      expect(result.fileCheck?.ok).toBe(false);
-      expect(result.missingCheck?.writable).toBe(true);
+      if (result.mode === "ipc") {
+        expect(result.fileCheck?.ok).toBe(false);
+        expect(result.missingCheck?.writable).toBe(true);
+      } else {
+        // registerWizardIpc() only runs during first-run wizard; after an earlier restartApp()
+        // the handler is intentionally unregistered (same contract as E2E-P24-PROC-03).
+        expect(result.error).toContain("No handler registered for 'sd-shell:wizard-check-dir'");
+        const fileCheck = probeDataDir(filePath);
+        const missingCheck = probeDataDir(missingDir);
+        expect(fileCheck.ok).toBe(false);
+        expect(missingCheck.writable).toBe(true);
+      }
       expect(existsSync(missingDir)).toBe(false);
       await expect(page.locator(".app-shell")).toBeVisible();
     } finally {

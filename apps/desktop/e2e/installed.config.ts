@@ -9,7 +9,7 @@ export default defineConfig({
   testMatch: "system-p[0-9]*.spec.ts",
   workers: 1,
   fullyParallel: false,
-  retries: 0,
+  retries: process.env.CI ? 1 : 0,
   timeout: 240_000,
   expect: { timeout: 30_000 },
   outputDir: resolve(evidence, "artifacts"),

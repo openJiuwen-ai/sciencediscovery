@@ -137,7 +137,8 @@ test.describe("P13 GitHub access, FeedbackDialog, conversation branch, and think
   test("E2E-P13-FB-01 FeedbackDialog detects PII in draft text and displays warning", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
-    await page.getByRole("button", { name: /反馈/ }).first().click();
+    await page.getByRole("button", { name: "信息反馈", exact: true }).click();
+    await page.getByRole("menuitem", { name: "填写反馈", exact: true }).click();
     const dlg = page.getByRole("dialog").filter({ has: page.locator('[aria-labelledby="feedback-title"], .feedback-tabs') }).first();
     await expect(dlg).toBeVisible({ timeout: 10_000 });
     try {
@@ -152,7 +153,8 @@ test.describe("P13 GitHub access, FeedbackDialog, conversation branch, and think
   test("E2E-P13-FB-02 FeedbackDialog rejects unsupported non-image attachment cleanly", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
-    await page.getByRole("button", { name: /反馈/ }).first().click();
+    await page.getByRole("button", { name: "信息反馈", exact: true }).click();
+    await page.getByRole("menuitem", { name: "填写反馈", exact: true }).click();
     const dlg = page.getByRole("dialog").filter({ has: page.locator(".feedback-tabs") }).first();
     await expect(dlg).toBeVisible({ timeout: 10_000 });
     try {
@@ -173,14 +175,16 @@ test.describe("P13 GitHub access, FeedbackDialog, conversation branch, and think
     const { product } = installedState;
     const draftMarker = `FB_DRAFT_${randomUUID().slice(0, 6)}`;
     await prepareDesktopPage(page, product);
-    await page.getByRole("button", { name: /反馈/ }).first().click();
+    await page.getByRole("button", { name: "信息反馈", exact: true }).click();
+    await page.getByRole("menuitem", { name: "填写反馈", exact: true }).click();
     let dlg = page.getByRole("dialog").filter({ has: page.locator(".feedback-tabs") }).first();
     await expect(dlg).toBeVisible({ timeout: 10_000 });
     await dlg.locator("textarea").first().fill(`Detailed draft report ${draftMarker}`);
     await page.keyboard.press("Escape");
     await expect(dlg).toHaveCount(0);
 
-    await page.getByRole("button", { name: /反馈/ }).first().click();
+    await page.getByRole("button", { name: "信息反馈", exact: true }).click();
+    await page.getByRole("menuitem", { name: "填写反馈", exact: true }).click();
     dlg = page.getByRole("dialog").filter({ has: page.locator(".feedback-tabs") }).first();
     await expect(dlg.locator("textarea").first()).toHaveValue(`Detailed draft report ${draftMarker}`, { timeout: 10_000 });
     await dlg.locator("textarea").first().fill("");
@@ -190,7 +194,8 @@ test.describe("P13 GitHub access, FeedbackDialog, conversation branch, and think
   test("E2E-P13-FB-04 FeedbackDialog history tab opens cleanly without crashing or leaving modal stuck", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
-    await page.getByRole("button", { name: /反馈/ }).first().click();
+    await page.getByRole("button", { name: "信息反馈", exact: true }).click();
+    await page.getByRole("menuitem", { name: "填写反馈", exact: true }).click();
     const dlg = page.getByRole("dialog").filter({ has: page.locator(".feedback-tabs") }).first();
     await expect(dlg).toBeVisible({ timeout: 10_000 });
     await dlg.getByRole("tab", { name: /我的反馈/ }).click();

@@ -49,8 +49,9 @@ test.describe("P2 UI navigation, onboarding, feedback, turn actions, and traject
     await prepareDesktopPage(page, product);
     await expect(page.locator(".app-shell")).toBeVisible({ timeout: 30_000 });
 
-    await page.getByRole("button", { name: "我要反馈", exact: true }).click();
-    const dialog = page.getByRole("dialog").filter({ hasText: /反馈|Feedback/ }).last();
+    await page.getByRole("button", { name: "信息反馈", exact: true }).click();
+    await page.getByRole("menuitem", { name: "填写反馈", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "提交反馈", exact: true });
     await expect(dialog).toBeVisible({ timeout: 10_000 });
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0, { timeout: 10_000 });
