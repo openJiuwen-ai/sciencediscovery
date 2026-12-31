@@ -2070,12 +2070,15 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       await expectLedgerTail(board, "IMPORTED-Q-22");
 
       // The archived package's earlier request page loads through the same gap control.
+      const earlierPageRow = /IMPORTED-Q-2(?!\d)/u;
+      const initialRows = await collectRowSnapshot(win);
+      expect(initialRows.some((row) => earlierPageRow.test(row.text))).toBe(false);
       const gap = board.locator(".trajectory-gap");
       await expect(gap).toBeVisible();
       await gap.getByRole("button", { name: "加载更早的记录" }).click();
       await expect(gap).toHaveCount(0, { timeout: 30_000 });
       const loadedRows = await collectRowSnapshot(win);
-      expect(loadedRows.some((row) => row.text.includes("IMPORTED-Q-2"))).toBe(true);
+      expect(loadedRows.some((row) => earlierPageRow.test(row.text))).toBe(true);
 
       // Search, warnings and untimed records read from the merged package index.
       const search = board.getByRole("searchbox");
