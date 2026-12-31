@@ -1915,7 +1915,7 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
    * Credentials: generated local API token only.
    * CostSideEffects: temporary userData/dataDir/exportDir removed in finally.
    */
-  test("[windows-amd64] E2E-M07-GAP-19 imported research package trajectory is readable, searchable, paged, exported and read-only", async ({}, info) => {
+  test("[windows-amd64] E2E-M07-GAP-19 imported research package trajectory is readable, searchable, paged, exported and read-only", { tag: tags }, async ({}, info) => {
     requireInstalledWindows(info);
     test.setTimeout(540_000);
     const { workRoot, userDataDir, dataDir, exportDir } = winWorkRoot("m07-gap-19-");
