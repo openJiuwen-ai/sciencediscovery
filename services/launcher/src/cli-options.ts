@@ -64,6 +64,8 @@ export interface RunSettings {
   noAuxiliaryCalls?: boolean;
   /** `--model-retries <n>`: resend budget per model turn, shared by every retry layer; 0 fails fast (#3170). */
   modelRetries?: number;
+  /** `--serve`: start a local API server when none is reachable, and stop it when the run ends. */
+  serve: boolean;
 }
 
 /** Options specific to `update`; `--channel` and `--check` are rejected elsewhere. */
@@ -147,6 +149,8 @@ run options:
   --model-retries <n>      Resends per model turn, 0..5, counted across every
                            retry layer; 0 fails fast instead of re-sending
                            a turn (#3170)
+  --serve                  Start a local service when none is reachable at
+                           --host/--port, and stop it when the run ends
 
 update options:
   --channel <name>         Update channel: release (default) or daily. The
@@ -276,7 +280,7 @@ export function parseInvocation(
     usesDefaultDataDir: !dataDirFromEnvironment && !dataDirFromArgument,
   };
   if (invocation.command === "run") {
-    invocation.runSettings = { stdin: false, autoApprove: false };
+    invocation.runSettings = { stdin: false, autoApprove: false, serve: false };
   }
   if (invocation.command === "update") {
     invocation.updateSettings = { check: false, json: false };
@@ -339,6 +343,7 @@ export function parseInvocation(
       case "--json": updateOpts(argument).json = true; break;
       // run 选项
       case "--auto-approve": runOpts(argument).autoApprove = true; break;
+      case "--serve": runOpts(argument).serve = true; break;
       case "--stdin": runOpts(argument).stdin = true; break;
       case "--content": runOpts(argument).input = next(); break;
       case "--session": runOpts(argument).sessionId = next(); break;

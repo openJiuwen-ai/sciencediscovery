@@ -6831,6 +6831,23 @@
       ]
     },
     {
+      "source": "services/launcher/src/local-service.ts",
+      "risk": "P1",
+      "owner": "launcher",
+      "tests": [
+        {
+          "source": "services/launcher/src/local-service.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/launcher/src/run-serve.st.test.ts",
+          "layer": "st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "services/launcher/src/payload-manifest.ts",
       "risk": "P0",
       "owner": "launcher",

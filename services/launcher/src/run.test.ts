@@ -45,7 +45,13 @@ describe("run option parsing", () => {
   test("recognizes run and seeds empty run settings", () => {
     const inv = parseInvocation(["run"], {}, cwd);
     assert.equal(inv.command, "run");
-    assert.deepEqual(inv.runSettings, { stdin: false, autoApprove: false });
+    assert.deepEqual(inv.runSettings, { stdin: false, autoApprove: false, serve: false });
+  });
+
+  test("--serve asks run to start a local service and is off by default", () => {
+    assert.equal(parseInvocation(["run"], {}, cwd).runSettings?.serve, false);
+    assert.equal(parseInvocation(["run", "--serve"], {}, cwd).runSettings?.serve, true);
+    assert.equal(parseInvocation(["run", "--auto-approve", "--serve"], {}, cwd).runSettings?.autoApprove, true);
   });
 
   test("positional argument becomes the problem text", () => {
@@ -213,7 +219,7 @@ describe("run with --effort / --thinking", () => {
 
   const run = (extra: Partial<import("./cli-options.js").RunSettings>) => runCommand({
     settings: baseSettings(), baseEnv: {},
-    runSettings: { stdin: false, autoApprove: true, input: "sweep", output: "jsonl", token: "test-token", sessionId: "session", ...extra },
+    runSettings: { stdin: false, autoApprove: true, input: "sweep", output: "jsonl", token: "test-token", sessionId: "session", serve: false, ...extra },
   }, () => {});
 
   test("an accepted effort is saved on the session before the run starts", async (t) => {
@@ -433,7 +439,7 @@ describe("run command against an unreachable serve", () => {
         {
           // port 1 上没有服务,health 必失败
           settings: baseSettings({ dataDir, port: 1 }),
-          runSettings: { stdin: false, autoApprove: true, input: "hello", output: "jsonl" },
+          runSettings: { stdin: false, autoApprove: true, input: "hello", output: "jsonl", serve: false },
           baseEnv: {},
         },
         () => {},
@@ -469,7 +475,7 @@ describe("run command against an unreachable serve", () => {
       const result = await runCommand(
         {
           settings: baseSettings({ dataDir, port: 1 }),
-          runSettings: { stdin: false, autoApprove: false, input: "hello", output: "jsonl" },
+          runSettings: { stdin: false, autoApprove: false, input: "hello", output: "jsonl", serve: false },
           baseEnv: {},
         },
         () => {},
@@ -508,7 +514,7 @@ describe("tool progress rendering", () => {
       ) => { events.forEach(onEvent); });
       const result = await runCommand({
         settings: baseSettings(), baseEnv: {},
-        runSettings: { stdin: false, autoApprove: true, input: "inspect evidence", output, token: "test-token", sessionId: "session" },
+        runSettings: { stdin: false, autoApprove: true, input: "inspect evidence", output, token: "test-token", sessionId: "session", serve: false },
       }, () => {});
       assert.equal(result.exitCode, 0);
       if (output === "text") {
@@ -521,4 +527,88 @@ describe("tool progress rendering", () => {
       }
     });
   }
+});
+
+describe("run interrupted just after POST /runs answered", () => {
+  type Lab = {
+    stdout: string[];
+    stderr: string[];
+    cancelled: string[];
+    polled: string[];
+    subscriptions: () => number;
+    run: (output: "jsonl" | "text") => Promise<{ exitCode: number }>;
+  };
+  function lab(t: import("node:test").TestContext, options: { cancelStatus?: string; cancelError?: string; terminal?: string } = {}): Lab {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const cancelled: string[] = [];
+    const polled: string[] = [];
+    let subscriptions = 0;
+    t.mock.method(process.stdout, "write", (chunk: unknown) => { stdout.push(String(chunk)); return true; });
+    t.mock.method(process.stderr, "write", (chunk: unknown) => { stderr.push(String(chunk)); return true; });
+    t.mock.method(ControlPlaneClient.prototype, "health", async () => true);
+    t.mock.method(ControlPlaneClient.prototype, "updateSession", async () => ({}));
+    // The signal lands after the response is on its way back: the mock raises
+    // SIGINT and only then hands the created Run to the caller.
+    t.mock.method(ControlPlaneClient.prototype, "createRun", async () => { process.emit("SIGINT"); return { id: "run", status: "running" }; });
+    t.mock.method(ControlPlaneClient.prototype, "cancelRun", async (_session: string, runId: string) => {
+      cancelled.push(runId);
+      if (options.cancelError) throw new Error(options.cancelError);
+      return { id: runId, status: options.cancelStatus ?? "running" };
+    });
+    t.mock.method(ControlPlaneClient.prototype, "waitForTerminalRun", async (_session: string, runId: string) => {
+      polled.push(runId);
+      return { id: runId, status: options.terminal ?? "cancelled" };
+    });
+    t.mock.method(ControlPlaneClient.prototype, "getSessionUsage", async () => ({}));
+    t.mock.method(ControlPlaneClient.prototype, "subscribeRunEvents", async () => { subscriptions += 1; });
+    return {
+      stdout, stderr, cancelled, polled,
+      subscriptions: () => subscriptions,
+      run: (output) => runCommand({
+        settings: baseSettings(), baseEnv: {},
+        runSettings: { stdin: false, autoApprove: true, input: "sweep", output, token: "test-token", sessionId: "session", serve: true },
+      }, () => {}),
+    };
+  }
+
+  test("the created Run is cancelled through the bounded confirmation and the INTERRUPTED line says the backend confirmed it", async (t) => {
+    const fixture = lab(t);
+    assert.equal((await fixture.run("jsonl")).exitCode, 130);
+    assert.deepEqual(fixture.cancelled, ["run"], "the Run that was created is asked to stop");
+    assert.deepEqual(fixture.polled, ["run"], "and the stop is confirmed by a terminal status");
+    assert.equal(fixture.subscriptions(), 0, "the Run is never streamed");
+    const events = fixture.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(events.find((event) => event.type === "error"), {
+      type: "error", message: "run interrupted", code: "INTERRUPTED", stopConfirmed: true, finalStatus: "cancelled",
+    });
+  });
+
+  test("an unconfirmed stop is reported with its reason instead of a false assurance", async (t) => {
+    const fixture = lab(t, { cancelError: "POST /cancel timed out" });
+    assert.equal((await fixture.run("jsonl")).exitCode, 130);
+    assert.deepEqual(fixture.cancelled, ["run"]);
+    assert.deepEqual(fixture.polled, [], "no status poll after a failed cancel request");
+    const events = fixture.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(events.find((event) => event.type === "error"), {
+      type: "error", message: "run interrupted", code: "INTERRUPTED", stopConfirmed: false, finalStatus: null, stopConfirmReason: "POST /cancel timed out",
+    });
+  });
+
+  test("text output names the backend's answer on stderr", async (t) => {
+    const fixture = lab(t);
+    assert.equal((await fixture.run("text")).exitCode, 130);
+    assert.match(fixture.stderr.join(""), /\[run\] interrupted; the backend reports cancelled/u);
+  });
+
+  test("a signal that aborts POST /runs in flight creates nothing to cancel", async (t) => {
+    const fixture = lab(t);
+    t.mock.method(ControlPlaneClient.prototype, "createRun", async () => { process.emit("SIGINT"); throw new Error("This operation was aborted"); });
+    assert.equal((await fixture.run("jsonl")).exitCode, 130);
+    assert.deepEqual(fixture.cancelled, [], "no Run id exists yet, so nothing is cancelled");
+    const events = fixture.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
+    const error = events.find((event) => event.type === "error");
+    assert.equal(error.code, "INTERRUPTED");
+    assert.equal("stopConfirmed" in error, false, "no stop fields without a Run");
+  });
 });

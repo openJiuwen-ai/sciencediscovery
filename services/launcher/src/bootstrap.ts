@@ -98,6 +98,9 @@ async function defaultRun(
       signal: options.signal,
     });
   } catch (error) {
+    // A child process ended by its signal is the interrupt itself, not a
+    // command failure to diagnose; the provisioning surfaces it unchanged.
+    if (options.signal?.aborted) throw error;
     const detail = error as NodeJS.ErrnoException & { stderr?: string };
     const stderr = detail.stderr?.toString().trim();
     throw new Error(
@@ -174,9 +177,10 @@ export async function findWheelUrl(
   indexUrl: string,
   project: string,
   filename: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const pageUrl = `${indexUrl.replace(/\/+$/, "")}/${project}/`;
-  const response = await io.fetch(pageUrl, { redirect: "follow" });
+  const response = await io.fetch(pageUrl, { redirect: "follow", signal });
   if (!response.ok) {
     throw new Error(`The package index returned ${response.status} for ${pageUrl}`);
   }
@@ -200,8 +204,9 @@ async function downloadVerified(
   url: string,
   destination: string,
   expectedSha256: string,
+  signal?: AbortSignal,
 ): Promise<void> {
-  const response = await io.fetch(url, { redirect: "follow" });
+  const response = await io.fetch(url, { redirect: "follow", signal });
   if (!response.ok) throw new Error(`Download failed (${response.status}): ${url}`);
   const bytes = Buffer.from(await response.arrayBuffer());
   const digest = sha256Hex(bytes);
@@ -223,7 +228,9 @@ export async function ensureUv(
   settings: BootstrapSettings,
   bootstrap: PayloadBootstrap,
   pythonBinary: string,
+  signal?: AbortSignal,
 ): Promise<string> {
+  signal?.throwIfAborted();
   if (settings.uvPathOverride) {
     const override = await io.findExecutable(settings.uvPathOverride);
     if (!override) {
@@ -241,9 +248,11 @@ export async function ensureUv(
   try {
     let wheelUrl: string;
     try {
-      wheelUrl = await findWheelUrl(io, settings.uvInstallIndex, project, wheelFilename);
-      await downloadVerified(io, wheelUrl, join(staging, wheelFilename), wheelSha256);
+      wheelUrl = await findWheelUrl(io, settings.uvInstallIndex, project, wheelFilename, signal);
+      await downloadVerified(io, wheelUrl, join(staging, wheelFilename), wheelSha256, signal);
     } catch (error) {
+      // An interrupt ended the download; it is not a mirror problem to report.
+      if (signal?.aborted) throw error;
       throw new Error(
         `Could not download uv ${version} from ${settings.uvInstallIndex}: `
         + `${error instanceof Error ? error.message : error}\n`
@@ -253,7 +262,7 @@ export async function ensureUv(
     }
 
     const unpacked = join(staging, "unpacked");
-    await io.run(pythonBinary, ["-m", "zipfile", "-e", join(staging, wheelFilename), unpacked]);
+    await io.run(pythonBinary, ["-m", "zipfile", "-e", join(staging, wheelFilename), unpacked], { signal });
     // Wheel data scripts carry the binary; zip extraction drops the mode bit.
     const binary = join(unpacked, `${project}-${version}.data`, "scripts", "uv");
     if (!(await stat(binary).then((entry) => entry.isFile(), () => false))) {
@@ -312,6 +321,7 @@ async function probeSentinels(
   venvPython: string,
   modules: string[],
   runtime: GatewayProbeRuntime,
+  signal?: AbortSignal,
 ): Promise<string | undefined> {
   // The gateway module comes from the signed payload manifest. It still ends
   // up on an interpreter command line, so accept Python identifiers only.
@@ -319,9 +329,11 @@ async function probeSentinels(
     return `unusable sentinel list ${JSON.stringify(modules)}`;
   }
   try {
-    await io.run(venvPython, ["-I", "-c", SENTINEL_PROBE, ...modules], runtime);
+    await io.run(venvPython, ["-I", "-c", SENTINEL_PROBE, ...modules], { ...runtime, signal });
     return undefined;
   } catch (error) {
+    // An interrupt stopped the probe; it says nothing about the environment.
+    if (signal?.aborted) throw error;
     return error instanceof Error ? error.message : String(error);
   }
 }
@@ -390,7 +402,9 @@ export async function ensureGatewayEnvironment(
   manifest: PayloadManifest,
   uvBinary: string,
   gatewayRuntime: GatewayProbeRuntime,
+  signal?: AbortSignal,
 ): Promise<string> {
+  signal?.throwIfAborted();
   const environmentDir = join(settings.dataDir, "envs", "gateway");
   const markerPath = join(environmentDir, GATEWAY_ENV_MARKER_FILE);
   const venvPython = join(environmentDir, "bin", "python");
@@ -417,7 +431,7 @@ export async function ensureGatewayEnvironment(
     && (Object.keys(expected) as (keyof GatewayEnvironmentMarker)[]).every((key) => marker[key] === expected[key])
   );
   if (markerMatches && (await isExecutableFile(venvPython))) {
-    const probeFailure = await probeSentinels(io, venvPython, sentinels, gatewayRuntime);
+    const probeFailure = await probeSentinels(io, venvPython, sentinels, gatewayRuntime, signal);
     if (!probeFailure) return venvPython;
     io.log(`Gateway environment integrity check failed; rebuilding it (${probeFailure.split("\n")[0]}).`);
   }
@@ -432,7 +446,7 @@ export async function ensureGatewayEnvironment(
   const uvEnvironment: NodeJS.ProcessEnv = { ...process.env, UV_PYTHON_DOWNLOADS: "never" };
   const pythonBinary = join(payloadRoot, manifest.python.path);
   try {
-    await io.run(uvBinary, ["venv", staging, "--python", pythonBinary, "--relocatable"], { env: uvEnvironment });
+    await io.run(uvBinary, ["venv", staging, "--python", pythonBinary, "--relocatable"], { env: uvEnvironment, signal });
     // --require-hashes makes the mirror prove it serves the exact artifacts
     // the lockfile resolved; versions cannot drift and content cannot differ.
     await io.run(
@@ -444,7 +458,7 @@ export async function ensureGatewayEnvironment(
         "--index-url", settings.pypiIndex,
         "--requirements", requirementsPath,
       ],
-      { env: uvEnvironment, timeoutMs: INSTALL_TIMEOUT_MS },
+      { env: uvEnvironment, signal, timeoutMs: INSTALL_TIMEOUT_MS },
     );
     // The gateway wheel is our own code from the payload; --no-deps keeps every
     // third-party package under the hash-checked install above.
@@ -457,13 +471,16 @@ export async function ensureGatewayEnvironment(
         "--index-url", settings.pypiIndex,
         gatewayWheelPath,
       ],
-      { env: uvEnvironment, timeoutMs: INSTALL_TIMEOUT_MS },
+      { env: uvEnvironment, signal, timeoutMs: INSTALL_TIMEOUT_MS },
     );
-    const probeFailure = await probeSentinels(io, stagingPython, sentinels, gatewayRuntime);
+    const probeFailure = await probeSentinels(io, stagingPython, sentinels, gatewayRuntime, signal);
     if (probeFailure) throw new Error(`the rebuilt environment failed its import probe: ${probeFailure}`);
     await writeFile(join(staging, GATEWAY_ENV_MARKER_FILE), `${JSON.stringify(expected, null, 2)}\n`);
     await replaceDirectory(staging, environmentDir, settings.dataDir);
   } catch (error) {
+    // An interrupt stopped a child process; the staging tree is removed below
+    // and the failure is the interrupt, not a provisioning defect.
+    if (signal?.aborted) throw error;
     throw new Error(
       `Provisioning the gateway environment failed: ${error instanceof Error ? error.message : error}\n`
       + `Package index: ${settings.pypiIndex} (override with SCIENCE_AGENT_PYPI_INDEX).\n`
@@ -474,8 +491,6 @@ export async function ensureGatewayEnvironment(
   }
   return venvPython;
 }
-
-const sleep = (ms: number): Promise<void> => new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 
 function processAlive(pid: number): boolean {
   try {
@@ -523,7 +538,14 @@ export async function withBootstrapLock<T>(
         io.log("Waiting for another ScienceDiscovery process to finish first-launch setup...");
         announced = true;
       }
-      await sleep(1000);
+      // The wait ends at the signal too, so an interrupt during the lock wait
+      // is answered now rather than after the next poll.
+      await new Promise<void>((resolveWait, rejectWait) => {
+        const onAbort = () => { clearTimeout(timer); rejectWait(signal!.reason); };
+        const timer = setTimeout(() => { signal?.removeEventListener("abort", onAbort); resolveWait(); }, 1000);
+        signal?.addEventListener("abort", onAbort, { once: true });
+        if (signal?.aborted) onAbort();
+      });
     }
   }
   try {
@@ -541,6 +563,12 @@ export interface BootstrapContext {
   log: (message: string) => void;
   manifest: PayloadManifest;
   payloadRoot: string;
+  /**
+   * Reaches the lock wait, every download and every child process the
+   * bootstrap starts; an interrupt stops the provisioning where it is, the
+   * staging trees are removed, and an already-aborted signal starts nothing.
+   */
+  signal?: AbortSignal;
 }
 
 export interface BootstrapResult {
@@ -553,15 +581,16 @@ export interface BootstrapResult {
 export async function runBootstrap(context: BootstrapContext): Promise<BootstrapResult> {
   const bootstrap = context.manifest.bootstrap;
   if (!bootstrap) throw new Error("runBootstrap requires a payload manifest with a bootstrap section.");
+  context.signal?.throwIfAborted();
   const io = context.io ?? defaultBootstrapIo(context.log);
   const settings = resolveBootstrapSettings(context.env, context.dataDir);
   const pythonBinary = join(context.payloadRoot, context.manifest.python.path);
 
   return await withBootstrapLock(context.dataDir, io, async () => {
-    const uvBinary = await ensureUv(io, settings, bootstrap, pythonBinary);
+    const uvBinary = await ensureUv(io, settings, bootstrap, pythonBinary, context.signal);
     const gatewayPython = await ensureGatewayEnvironment(
-      io, settings, bootstrap, context.payloadRoot, context.manifest, uvBinary, context.gatewayRuntime,
+      io, settings, bootstrap, context.payloadRoot, context.manifest, uvBinary, context.gatewayRuntime, context.signal,
     );
     return { gatewayPython, uvBinary };
-  });
+  }, context.signal);
 }

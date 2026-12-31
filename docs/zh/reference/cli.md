@@ -120,6 +120,37 @@ Issue 中要求的两种输出形态：
 ```
 
 `stopReason` 来自终止事件（`run.completed`、`run.failed` 或 `run.cancelled`）。`timeout` 由 CLI 在任务超出 `--timeout` 时写入；失败的任务在 `error` 中保留更细的错误码，同时 `stopReason` 为 `failure`；达到模型轮次上限的任务报告 `turn_limit`。使用 Native 执行器时，被 Token 上限截断的轮次会在同一轮内续写，因此续写成功的回复为 `completed`。模型未完成的回复（被输出上限截断且没有执行器续写成功）在 `run.failed` 上报告 `token_truncated`，并在 `finalReply` 中携带目前已产出的回复文本；`no_answer` 表示任务结束时没有任何回复。
+### 无需预先启动服务
+
+在准备好的沙箱里，没有人先启动 `serve`。加上 `--serve` 后，当 `--host`/`--port` 上没有服务应答时，`run` 会自行启动控制 API，并在退出前将其停止：
+
+```bash
+./ScienceDiscovery run --serve --auto-approve --output jsonl "总结 paper.pdf 的方法部分"
+```
+
+`--serve` 只启动 Agent 运行所在的 API，不启动沙箱 Runner 以及 `serve` 会拉起的其他服务，因此该模式下无法执行需要 Runner 的工具。若已有服务在监听，`--serve` 不会干预，行为与普通 `run` 相同。被启动的 API 把自身日志写到 stderr，stdout 始终保持每行一个 JSON 对象。
+
+API 入口按以下顺序查找：`SCIENCE_AGENT_API_ENTRYPOINT`，其次是 launcher 为本次调用解析到的运行时 payload（单文件二进制的形态），最后是已构建的源码目录中的 `services/api/dist/server.js`。被启动的 API 与发起它的 `run` 使用同一个 `--data-dir`，因此也使用同一个认证令牌。
+
+被启动的 API 的工作目录与 `serve` 或 `scripts/start-stack.mjs` 启动它时一致：payload 的应用根目录，源码目录下则是仓库根目录。API 就在这个目录下查找 `extensions_config.json` 与 `services/gateway/.venv`，因此源码目录的默认 MCP 服务器无需额外配置即可加载。打包的 payload 两者都没有，`--serve` 会像 `serve` 一样把 payload 自带的 Python 解释器交给 API（payload 带首次启动引导时先执行引导），其 MCP 工具同样无需额外配置即可使用。已经导出的 `SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH` 或 `SCIENCE_AGENT_GATEWAY_PYTHON_PATH` 原样透传；导出了解释器路径时不再执行引导。
+
+每一条退出路径都会停止被启动的 API：任务正常完成、建项目/建会话阶段的请求失败或被拒绝、API 仍在启动时收到 Ctrl-C 或 SIGTERM、任务执行中，以及等待取消确认期间。在 `jsonl` 输出中，准备阶段的失败是一条 `error` 记录（后端自己的错误码，或 `SETUP_ERROR`）并以退出码 1 结束；任务开始前收到中断，是一条 code 为 `INTERRUPTED` 的 `error` 记录并以退出码 130（SIGINT）或 143（SIGTERM）结束。若中断到达时任务已经创建，`run` 会先按下文「确认任务已经停止」所述流程请求后端取消，该 `INTERRUPTED` 记录随之带上 `stopConfirmed`、`finalStatus`，未确认时再带上 `stopConfirmReason`，与 `result` 记录一致。健康探测若一直得不到应答，5 秒后放弃；收到信号则立即结束。
+
+### 确认任务已经停止
+
+`--timeout` 到期或进程收到 Ctrl-C 后，`run` 会请求后端取消，然后等待后端报告任务已进入终态。终态之后，后端不会再为该任务发起任何推理请求。此时 `result` 记录会多出三个字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `stopConfirmed` | 后端报告了终态为 `true`；在确认窗口内未报告则为 `false` |
+| `finalStatus` | 后端报告的终态（`cancelled`、`completed`、`failed` 或 `interrupted`），否则为 `null` |
+| `stopConfirmReason` | 仅在 `stopConfirmed` 为 `false` 时出现：放弃等待的原因（与上文的 `stopReason`——任务为何结束——不是同一个字段） |
+
+```json
+{"type":"result","runId":"…","sessionId":"…","status":"timed_out","stopReason":"timeout","stopConfirmed":true,"finalStatus":"cancelled"}
+```
+
+任务未被取消时，这些字段不会出现。`run` 最多等待 10 秒以获取确认；退出码不取决于确认结果，因此需要确认任务不再发起推理请求的调用方应读取 `stopConfirmed`，而不是退出码。
 
 ### 思考与推理力度
 

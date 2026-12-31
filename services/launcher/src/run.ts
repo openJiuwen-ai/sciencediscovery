@@ -32,20 +32,67 @@ import type { RunSettings, ThinkingSwitch } from "./cli-options.js";
 import {
   ApiRequestError,
   ControlPlaneClient,
+  isTerminalRunStatus,
   type RunStreamEvent,
   type SessionRun,
   type SessionThinkingControls,
 } from "./control-plane-client.js";
+import { type LocalApiPayload, type LocalService, startLocalApi } from "./local-service.js";
 import type { ServeSettings } from "./serve.js";
 
 export interface RunContext {
   settings: ServeSettings;
   runSettings: RunSettings;
   baseEnv: NodeJS.ProcessEnv;
+  /** The runtime payload, when the launcher resolved one. `--serve` starts the API out of it. */
+  payload?: LocalApiPayload;
 }
 
 export interface RunResult {
   exitCode: number;
+}
+
+/** How long `run` waits for the backend to report a terminal status after asking it to cancel. The API itself waits at most 3s for executions to stop. */
+export const CANCEL_CONFIRM_TIMEOUT_MS = 10_000;
+
+export interface CancellationOutcome {
+  /** The backend reported a terminal status, so no further model request can be made for this Run. */
+  confirmed: boolean;
+  /** The terminal status the backend reported, or the last one seen when `confirmed` is false. */
+  finalStatus: string | null;
+  /** Why the wait was abandoned, when it was. */
+  reason?: string;
+}
+
+/**
+ * Ask the backend to cancel and wait until it confirms the Run has stopped.
+ *
+ * `POST /cancel` is only a request: it answers 202 while the Run is still
+ * `running`, and the CLI has already dropped its event stream by the time it
+ * cancels, so the `run.cancelled` event never arrives. Polling the Run until it
+ * is terminal is the one signal the caller can rely on.
+ */
+export async function confirmCancellation(
+  client: Pick<ControlPlaneClient, "cancelRun" | "waitForTerminalRun">,
+  sessionId: string,
+  runId: string,
+  { timeoutMs = CANCEL_CONFIRM_TIMEOUT_MS }: { timeoutMs?: number } = {},
+): Promise<CancellationOutcome> {
+  // One budget for the whole confirmation: whatever the cancel request leaves
+  // over is all the polling gets, so a slow-but-answering cancel cannot push
+  // the total to twice `timeoutMs`.
+  const deadline = Date.now() + timeoutMs;
+  try {
+    const acknowledged = await client.cancelRun(sessionId, runId, { requestTimeoutMs: timeoutMs });
+    const status = typeof acknowledged?.status === "string" ? acknowledged.status : null;
+    if (status !== null && isTerminalRunStatus(status)) return { confirmed: true, finalStatus: status };
+    const remaining = Math.max(0, deadline - Date.now());
+    const terminal = await client.waitForTerminalRun(sessionId, runId, { timeoutMs: remaining });
+    return { confirmed: true, finalStatus: terminal.status };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { confirmed: false, finalStatus: null, reason: message };
+  }
 }
 
 interface ResolvedInput {
@@ -157,12 +204,12 @@ export function thinkingChanges({ effort, thinking }: Pick<RunSettings, "effort"
   return effort ? { thinkingEffort: effort, thinkingMode: "enabled" } : { thinkingMode: THINKING_MODE[thinking!] };
 }
 
-function emitJsonlError(payload: { message: string; code?: string; runId?: string; sessionId?: string }): void {
+function emitJsonlError(payload: { message: string; code?: string; runId?: string; sessionId?: string; [field: string]: unknown }): void {
   process.stdout.write(JSON.stringify({ type: "error", ...payload }) + "\n");
 }
 
 export async function runCommand(context: RunContext, log: (message: string) => void): Promise<RunResult> {
-  const { settings, runSettings, baseEnv } = context;
+  const { settings, runSettings, baseEnv, payload } = context;
 
   // 1. 解析输入
   const input = await resolveInput(runSettings);
@@ -196,12 +243,102 @@ export async function runCommand(context: RunContext, log: (message: string) => 
 
   const client = new ControlPlaneClient({ baseUrl, token });
 
-  // 4. 探活
-  const healthy = await client.health();
+  // 4. 探活。--serve: nothing listening is not an error but a request to start
+  // the control API here and stop it on the way out.
+  //
+  // The local service, once started, is stopped on every exit path: everything
+  // below runs inside the try/finally that owns `stopLocalService`. Signals
+  // are handled for the whole lifetime of that block too, so a Ctrl-C or
+  // SIGTERM during startup, session setup, confirmation or the final summary
+  // still stops the child API instead of orphaning it.
+  let localService: LocalService | undefined;
+  const stopLocalService = async (): Promise<void> => {
+    await localService?.stop();
+    localService = undefined;
+  };
+  // Until a Run exists a signal has nothing to cancel. The handler aborts the
+  // setup request in flight and records the interrupt; the setup code returns,
+  // the finally stops the API, and the exit code is the shell's for a signal.
+  let interrupted = false;
+  let signalExitCode = 0;
+  const setupAbort = new AbortController();
+  const onEarlySignal = (exitCode: number) => (): void => {
+    interrupted = true;
+    signalExitCode = exitCode;
+    setupAbort.abort();
+  };
+  // jsonl callers get one error line like any other failure, so they can tell an
+  // interrupt from a setup error without parsing stderr. When the interrupt
+  // landed after a Run had been created, the line carries the same stop fields
+  // as a `result` record, because the CLI asks the backend to cancel first.
+  const reportInterrupted = (stop?: CancellationOutcome): void => {
+    if (outputMode === "text") {
+      process.stderr.write(stop
+        ? `[run] interrupted; ${stop.confirmed ? `the backend reports ${stop.finalStatus}` : `the backend did not confirm the stop${stop.reason ? ` (${stop.reason})` : ""}`}\n`
+        : "[run] interrupted\n");
+      return;
+    }
+    emitJsonlError({
+      message: "run interrupted",
+      code: "INTERRUPTED",
+      ...(stop ? { stopConfirmed: stop.confirmed, finalStatus: stop.finalStatus, ...(stop.reason ? { stopConfirmReason: stop.reason } : {}) } : {}),
+    });
+  };
+  const onEarlySigInt = onEarlySignal(130);
+  const onEarlySigTerm = onEarlySignal(143);
+  // Swapped for the Run-aware handler once a Run exists; `finally` removes
+  // whichever is installed.
+  let runSignalHandler: (() => void) | undefined;
+  if (runSettings.serve) {
+    process.on("SIGINT", onEarlySigInt);
+    process.on("SIGTERM", onEarlySigTerm);
+  }
+  try {
+  if (!(await client.health({ signal: setupAbort.signal })) && runSettings.serve) {
+    // The probe answers false when a signal cut it short; nothing is started then.
+    if (interrupted) {
+      reportInterrupted();
+      return { exitCode: signalExitCode };
+    }
+    try {
+      localService = await startLocalApi(settings, baseEnv, token, (message) => log(`[serve] ${message}`), payload, { signal: setupAbort.signal });
+      // A signal while the API is still booting must not wait out the whole
+      // health budget: the finally stops the child as soon as this returns.
+      await Promise.race([
+        localService.ready,
+        new Promise<never>((_, reject) => {
+          // `abort` does not fire for a signal that was already aborted.
+          if (setupAbort.signal.aborted) return reject(new Error("interrupted"));
+          setupAbort.signal.addEventListener("abort", () => reject(new Error("interrupted")), { once: true });
+        }),
+      ]);
+    } catch (error) {
+      if (interrupted) {
+        reportInterrupted();
+        return { exitCode: signalExitCode };
+      }
+      const msg = `--serve could not start the local service at ${baseUrl}: ${error instanceof Error ? error.message : String(error)}`;
+      if (outputMode === "text") process.stderr.write(`${msg}\n`);
+      else emitJsonlError({ message: msg, code: "LOCAL_SERVICE_START_FAILED" });
+      return { exitCode: 1 };
+    }
+  }
+  if (interrupted) {
+    reportInterrupted();
+    return { exitCode: signalExitCode };
+  }
+  const healthy = await client.health({ signal: setupAbort.signal });
+  // The probe answers false when a signal cut it short; that is an interruption, not an unreachable service.
+  if (interrupted) {
+    reportInterrupted();
+    return { exitCode: signalExitCode };
+  }
   if (!healthy) {
-    const msg = `Could not reach ScienceDiscovery serve at ${baseUrl}. Start it with: ScienceDiscovery serve`;
-    if (outputMode === "text") process.stderr.write(`${msg}\n`);
-    else emitJsonlError({ message: msg, code: "ECONNREFUSED" });
+    const hint = runSettings.serve
+      ? `--serve started a local service but it did not answer at ${baseUrl}.`
+      : `Could not reach ScienceDiscovery serve at ${baseUrl}. Start it with: ScienceDiscovery serve, or pass --serve to start one for this run.`;
+    if (outputMode === "text") process.stderr.write(`${hint}\n`);
+    else emitJsonlError({ message: hint, code: "ECONNREFUSED" });
     return { exitCode: 1 };
   }
 
@@ -216,58 +353,80 @@ export async function runCommand(context: RunContext, log: (message: string) => 
   }
 
   // 5. 建/复用项目与会话
+  // A signal during startup or health waiting has nothing to cancel; stop here
+  // so the finally stops the API and the exit code reports the interrupt.
+  if (interrupted) {
+    reportInterrupted();
+    return { exitCode: signalExitCode };
+  }
   let projectId = runSettings.projectId ?? input.projectId;
   let sessionId = runSettings.sessionId ?? input.sessionId;
   let createdFirstSession = false;
 
-  if (!projectId && !sessionId) {
-    // A second `run` in the same install belongs where the first one did:
-    // Project names are unique, so asking for "cli" again is a 409 rather than
-    // a second column the user cannot tell from the first. Reusing it keeps
-    // every CLI run in one 项目, with one 会话 per invocation.
-    const existing = await client.listProjects()
-      .then((projects) => projects.find((project) => project.name === CLI_PROJECT_NAME))
-      .catch(() => undefined);
-    const existingId = existing?.id;
-    if (typeof existingId === "string" && existingId !== "") {
-      projectId = existingId;
-    } else {
-      const created = await client.createProject({ name: CLI_PROJECT_NAME });
-      projectId = String(created.id ?? created.project?.id ?? "");
-      sessionId = String(created.firstSession?.id ?? "");
-      createdFirstSession = Boolean(sessionId);
+  // A setup failure (a missing `--session`, a rejected payload) is reported
+  // the same way a Run failure is, instead of escaping to the process-level
+  // handler: the local API is stopped by the finally either way, but the
+  // caller still gets one JSON error line and exit code 1.
+  try {
+    if (!projectId && !sessionId) {
+      // A second `run` in the same install belongs where the first one did:
+      // Project names are unique, so asking for "cli" again is a 409 rather than
+      // a second column the user cannot tell from the first. Reusing it keeps
+      // every CLI run in one 项目, with one 会话 per invocation.
+      const existing = await client.listProjects(setupAbort.signal)
+        .then((projects) => projects.find((project) => project.name === CLI_PROJECT_NAME))
+        .catch(() => undefined);
+      const existingId = existing?.id;
+      if (typeof existingId === "string" && existingId !== "") {
+        projectId = existingId;
+      } else {
+        const created = await client.createProject({ name: CLI_PROJECT_NAME }, setupAbort.signal);
+        projectId = String(created.id ?? created.project?.id ?? "");
+        sessionId = String(created.firstSession?.id ?? "");
+        createdFirstSession = Boolean(sessionId);
+      }
     }
-  }
-  if (!sessionId && projectId) {
-    const session = await client.createSession(projectId, buildSessionBody(input, approvalMode, runSettings));
-    sessionId = session.id;
-  } else if (sessionId) {
-    // 复用已有会话:分次写设置(approvalMode 必须单独 PATCH,后端既有约束)
-    const overrides = buildSettingsOverrides(runSettings, input);
-    if (Object.keys(overrides).length) {
-      await client.replaceSessionSettings(sessionId, overrides);
+    if (!sessionId && projectId) {
+      const session = await client.createSession(projectId, buildSessionBody(input, approvalMode, runSettings), setupAbort.signal);
+      sessionId = session.id;
+    } else if (sessionId) {
+      // 复用已有会话:分次写设置(approvalMode 必须单独 PATCH,后端既有约束)
+      const overrides = buildSettingsOverrides(runSettings, input);
+      if (Object.keys(overrides).length) {
+        await client.replaceSessionSettings(sessionId, overrides, setupAbort.signal);
+      }
+      // A first Session created for this invocation must honor CLI intent, not saved defaults.
+      if (createdFirstSession || explicitApproval) {
+        await client.updateSession(sessionId, { approvalMode }, setupAbort.signal);
+      }
+      const review = runSettings.review ?? input.reviewMode;
+      if (review) {
+        await client.updateSession(sessionId, { reviewMode: review }, setupAbort.signal);
+      }
     }
-    // A first Session created for this invocation must honor CLI intent, not saved defaults.
-    if (createdFirstSession || explicitApproval) {
-      await client.updateSession(sessionId, { approvalMode });
-    }
-    const review = runSettings.review ?? input.reviewMode;
-    if (review) {
-      await client.updateSession(sessionId, { reviewMode: review });
-    }
-  }
-  if (!sessionId) throw new Error("internal: failed to resolve session");
+    if (!sessionId) throw new Error("internal: failed to resolve session");
 
-  // Thinking is checked against the model the run will use (after --model was
-  // applied) and only then saved on the session, like the other overrides.
-  if (runSettings.effort || runSettings.thinking) {
-    const refusal = thinkingRefusal(await client.getSessionThinkingControls(sessionId), runSettings);
-    if (refusal) {
-      if (outputMode === "text") process.stderr.write(`${refusal}\n`);
-      else emitJsonlError({ message: refusal, code: "THINKING_NOT_ACCEPTED", sessionId });
-      return { exitCode: 1 };
+    // Thinking is checked against the model the run will use (after --model was
+    // applied) and only then saved on the session, like the other overrides.
+    if (runSettings.effort || runSettings.thinking) {
+      const refusal = thinkingRefusal(await client.getSessionThinkingControls(sessionId, setupAbort.signal), runSettings);
+      if (refusal) {
+        if (outputMode === "text") process.stderr.write(`${refusal}\n`);
+        else emitJsonlError({ message: refusal, code: "THINKING_NOT_ACCEPTED", sessionId });
+        return { exitCode: 1 };
+      }
+      await client.updateSession(sessionId, thinkingChanges(runSettings), setupAbort.signal);
     }
-    await client.updateSession(sessionId, thinkingChanges(runSettings));
+  } catch (error) {
+    if (interrupted) {
+      reportInterrupted();
+      return { exitCode: signalExitCode };
+    }
+    const msg = error instanceof Error ? error.message : String(error);
+    const code = error instanceof ApiRequestError ? (error.code ?? `API_${error.status}`) : "SETUP_ERROR";
+    if (outputMode === "text") process.stderr.write(`[error] ${msg}\n`);
+    else emitJsonlError({ message: msg, code, ...(sessionId ? { sessionId } : {}) });
+    return { exitCode: 1 };
   }
 
   if (outputMode === "text") {
@@ -282,14 +441,21 @@ export async function runCommand(context: RunContext, log: (message: string) => 
   const modelCallPolicy: Record<string, unknown> = { ...(input.modelCallPolicy ?? {}) };
   if (runSettings.noAuxiliaryCalls) modelCallPolicy.disableAuxiliaryCalls = true;
   if (runSettings.modelRetries !== undefined) modelCallPolicy.modelRequestRetries = runSettings.modelRetries;
+  // `createRun` is still part of setup: a signal while `POST /runs` is in
+  // flight must abort the request (and the child API) instead of being
+  // forgotten once the run handlers are swapped in below.
   let run: SessionRun;
   try {
     run = await client.createRun(sessionId, {
       content: input.content,
       references: input.references ?? [],
       ...(Object.keys(modelCallPolicy).length ? { modelCallPolicy } : {}),
-    });
+    }, setupAbort.signal);
   } catch (err) {
+    if (interrupted) {
+      reportInterrupted();
+      return { exitCode: signalExitCode };
+    }
     const msg = err instanceof Error ? err.message : String(err);
     const code = err instanceof ApiRequestError ? err.code : undefined;
     if (outputMode === "text") {
@@ -298,6 +464,17 @@ export async function runCommand(context: RunContext, log: (message: string) => 
       emitJsonlError({ message: msg, code: code ?? "CREATE_RUN_ERROR", sessionId });
     }
     return { exitCode: 1 };
+  }
+  // The request may have completed just before the signal arrived; the early
+  // handler is about to be swapped, so honour the interrupt here instead of
+  // letting the run start and stream normally. The Run exists on the server
+  // now: ask it to stop through the same bounded confirmation a Ctrl-C during
+  // the stream uses, so it does not keep executing after this process exits
+  // (the handlers are installed for `--serve` even when the API was already
+  // listening and no child will be stopped).
+  if (interrupted) {
+    reportInterrupted(await confirmCancellation(client, sessionId, run.id));
+    return { exitCode: signalExitCode };
   }
   if (outputMode === "text") {
     log(`[run] run=${run.id} status=${run.status}`);
@@ -337,23 +514,38 @@ export async function runCommand(context: RunContext, log: (message: string) => 
   let hasStreamedDelta = false;
   let timedOut = false;
   const abortController = new AbortController();
+  // Set by whichever of the timeout / SIGINT handlers asks for the cancel; the
+  // outcome is awaited after the stream loop so the `result` record can say
+  // whether the backend really stopped the Run.
+  let cancellation: Promise<CancellationOutcome> | undefined;
+  const requestCancel = (): void => {
+    abortController.abort();
+    cancellation ??= confirmCancellation(client, sessionId!, run.id);
+  };
 
   const timeoutTimer = runSettings.timeout
     ? setTimeout(() => {
         timedOut = true;
-        abortController.abort();
-        void client.cancelRun(sessionId!, run.id).catch(() => undefined);
+        requestCancel();
       }, runSettings.timeout)
     : undefined;
 
-  // SIGINT → cancel: 先本地置位 finalStatus,让汇总走 cancelled 分支(exit 130),
+  // SIGINT/SIGTERM → cancel: 先本地置位 finalStatus,让汇总走 cancelled 分支(exit 130),
   // 否则 SSE 连接一断、后端 run.cancelled 事件收不到,会卡在初态导致 exitCode 0。
+  // The early handlers installed before the local service started are swapped
+  // for this one once a Run exists, and stay until the service has stopped, so
+  // a signal during confirmation or the final summary is not lost either.
   const onSigInt = () => {
     finalStatus = "cancelled";
-    abortController.abort();
-    void client.cancelRun(sessionId!, run.id).catch(() => undefined);
+    requestCancel();
   };
+  if (runSettings.serve) {
+    process.off("SIGINT", onEarlySigInt);
+    process.off("SIGTERM", onEarlySigTerm);
+    process.on("SIGTERM", onSigInt);
+  }
   process.on("SIGINT", onSigInt);
+  runSignalHandler = onSigInt;
 
   // text 模式的权限交互(交互式才会走到这)
   const permissionPrompt = async (request: { id: string; [key: string]: unknown }): Promise<void> => {
@@ -595,8 +787,10 @@ export async function runCommand(context: RunContext, log: (message: string) => 
     }
   } finally {
     if (timeoutTimer) clearTimeout(timeoutTimer);
-    process.off("SIGINT", onSigInt);
   }
+
+  // The stream is gone; now find out whether the backend actually stopped the Run.
+  const stop = cancellation ? await cancellation : undefined;
 
   // 8. 取 usage(后端 SSE 不含,§5.2 汇总行另取)——走 Web 同一条用量接口 /api/sessions/:id/usage
   let usage: unknown = null;
@@ -619,10 +813,10 @@ export async function runCommand(context: RunContext, log: (message: string) => 
       process.stderr.write(`[run] failed: ${finalError ?? "unknown error"}\n`);
       exitCode = 1;
     } else if (finalStatus === "cancelled") {
-      process.stderr.write(`[run] cancelled\n`);
+      log(stop?.confirmed ? `[run] cancelled; the backend reports ${stop.finalStatus}` : `[run] cancelled; the backend did not confirm the stop${stop?.reason ? ` (${stop.reason})` : ""}`);
       exitCode = 130;
     } else if (timedOut) {
-      process.stderr.write(`[run] timed out\n`);
+      log(stop?.confirmed ? `[run] timed out; the backend reports ${stop.finalStatus}` : `[run] timed out; the backend did not confirm the stop${stop?.reason ? ` (${stop.reason})` : ""}`);
       exitCode = 1;
     }
   } else {
@@ -641,6 +835,10 @@ export async function runCommand(context: RunContext, log: (message: string) => 
         files: finalFiles ?? null,
         error: finalError ?? null,
         usage,
+        // Present only when this invocation asked the backend to cancel. A
+        // caller that needs to know the Run makes no further inference request
+        // trusts `stopConfirmed`, not `status`.
+        ...(stop ? { stopConfirmed: stop.confirmed, finalStatus: stop.finalStatus, ...(stop.reason ? { stopConfirmReason: stop.reason } : {}) } : {}),
       }) + "\n",
     );
     if (finalStatus === "failed") exitCode = 1;
@@ -649,4 +847,20 @@ export async function runCommand(context: RunContext, log: (message: string) => 
   }
 
   return { exitCode };
+  } finally {
+    // Stop the child API before the signal handlers go away: a signal arriving
+    // while it shuts down must still land somewhere that owns the cleanup.
+    try {
+      await stopLocalService();
+    } finally {
+      if (runSettings.serve) {
+        process.off("SIGINT", onEarlySigInt);
+        process.off("SIGTERM", onEarlySigTerm);
+      }
+      if (runSignalHandler) {
+        process.off("SIGINT", runSignalHandler);
+        if (runSettings.serve) process.off("SIGTERM", runSignalHandler);
+      }
+    }
+  }
 }
