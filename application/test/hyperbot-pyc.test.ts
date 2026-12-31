@@ -47,8 +47,16 @@ async function writeBundledNodeFixture(home: string, platform: NodeJS.Platform =
   await mkdir(dirname(executable), { recursive: true });
   if (platform === "win32") {
     await copyFile(process.execPath, executable);
-  } else {
+    return executable;
+  }
+  try {
     await symlink(process.execPath, executable, "file");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // A Windows host without symlink privilege rejects the POSIX fixture link
+    // with EPERM; a regular copy still satisfies the fixture's path assertion.
+    if (code !== "EPERM" && code !== "EACCES" && code !== "ENOSYS" && code !== "ENOTSUP") throw error;
+    await copyFile(process.execPath, executable);
   }
   return executable;
 }
