@@ -1700,7 +1700,13 @@ def boundary_trace_matches_and_excludes_content(system, steps):
     assert events[-1]['status'] == 'completed' and events[-1]['terminal'] is True, events[-1]
     allowed = {'timestamp', 'event', 'run_id', 'agent_id', 'session_id', 'swarm_session', 'run_tag', 'request_id', 'connection',
                'tool', 'status', 'error_type', 'elapsed_ms', 'result_chars', 'tool_count', 'terminal', 'event_type', 'tool_call_id', 'attempt', 'http_status'}
-    assert all(set(row) <= allowed for row in events), events
+    assert any(row['event'] == 'run.tools.registered' for row in events), events
+    for row in events:
+        if row['event'] in {'run.tools.registered', 'mcp.generation.interrupted'}:
+            assert set(row) <= allowed | {'generation'}, row
+            assert re.fullmatch(r'sci(?:[0-9]{10})?', row['generation']), row
+        else:
+            assert set(row) <= allowed, row
     assert state['spec']['prompt'] not in log and state['spec']['model']['apiKey'] not in log and state['spec']['bridge']['token'] not in log
     assert system.trace_file.stat().st_mode & 0o777 == 0o600
     assert len([call for call in system.bridge_calls if call['label'] == label]) == 1

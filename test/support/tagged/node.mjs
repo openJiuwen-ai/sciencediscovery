@@ -23,6 +23,7 @@ import { relative, resolve, isAbsolute } from 'node:path';
 import { readFileSync, realpathSync } from 'node:fs';
 import { normalizeTags, inheritTags } from './tags.mjs';
 import { fileDigest } from './plan.mjs';
+import { DEFAULT_WORKER_TIMEOUT_MS } from './scheduler.mjs';
 
 const slot = Symbol.for('sciencediscovery.tagged.registry');
 export function beginCollection(root) {
@@ -74,6 +75,8 @@ export function createTest(file, { tags } = {}) {
     const invalid = [...stack.map(s => s.options), options].some(o => (o.skip !== undefined && o.skip !== false) || (o.todo !== undefined && o.todo !== false));
     parent.children.push({ kind: 'test', name, fn, options, descriptor: {
       id, source: path, sourceHash, runner: 'node', tags: finalTags,
+      ...(Number.isSafeInteger(options.timeout) && options.timeout > DEFAULT_WORKER_TIMEOUT_MS
+        ? { testTimeoutMs: options.timeout } : {}),
       ...(invalid ? { forbiddenSkip: true } : {}),
     } });
   }

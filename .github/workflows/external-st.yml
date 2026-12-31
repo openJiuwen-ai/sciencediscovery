@@ -129,6 +129,9 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/st-antibody/bin/python" -r skills/antibody-design/requirements.txt
           bash .ci/use-local-neo4j-cache.sh
           {
+            # This shard selects only R2-PY-025 from the scientific CLI suite.
+            # Its stdlib driver invokes the pinned antibody interpreter below.
+            echo "SCIENCE_ST_PYTHON=$SCIENCE_AGENT_TEST_PYTHON"
             echo "SCIENCE_ST_ANTIBODY_PYTHON=$RUNNER_TEMP/st-antibody/bin/python"
             echo "SCIENCE_ST_JAVA_HOME=$JAVA_HOME"
           } >> "$GITHUB_ENV"
@@ -196,8 +199,21 @@ jobs:
           PY
           sudo chown -hR 1000:1000 "$conda_root/pkgs" "$conda_root/offline"
           echo "SCIENCE_AGENT_TEST_CONDA_CACHE=$conda_root/offline" >> "$GITHUB_ENV"
+      - name: Cache the online Conda starter packages
+        if: matrix.fixture == 'standard'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/st-starter-pkgs
+          key: st-starter-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.ci/prepare-starter-conda.py', 'services/runner/src/platform/types.ts', 'services/runner/src/platform/posix.ts', 'services/runner/src/micromamba-releases.json') }}
+      - name: Verify offline starter packages for the real kernel cleanup test
+        if: matrix.fixture == 'standard'
+        id: kernel-conda
+        run: python3 .ci/prepare-starter-conda.py kernel
       - name: Run Linux external ST
         env:
+          SCIENCE_AGENT_TEST_KERNEL_CACHE: ${{ steps.kernel-conda.outputs.cache }}
+          SCIENCE_AGENT_BOUNDARY_TRACE: ${{ matrix.fixture == 'standard' && '1' || '0' }}
+          SCIENCE_AGENT_TEST_STARTER_CACHE: ${{ matrix.fixture == 'standard' && format('{0}/st-starter-pkgs', runner.temp) || '' }}
           CI_RUNTIME_DIR: ${{ runner.temp }}/st-external-runtime
           CI_E2E_PREPARED: "1"
           ST_FIXTURE: ${{ matrix.fixture }}

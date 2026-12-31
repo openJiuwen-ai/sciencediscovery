@@ -13,13 +13,24 @@ jobs:
       PYTHONUTF8: "1"
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22.19.0
+          cache: pnpm
       - uses: actions/download-artifact@v4
         with:
           name: windows-desktop-installer
           path: installer
+      # M07 seeds the stopped client's data from the checkout on this fresh runner.
+      # The client itself still comes from the downloaded installer.
+      - name: Install workspace dependencies for the offline M07 fixtures
+        run: pnpm install --frozen-lockfile
+      - name: Build the API and its workspace dependencies for M07
+        run: pnpm --filter "@sciencediscovery/api..." build
+      - name: Verify the offline Store and CAS imports before installing the client
+        run: |
+          node --input-type=module -e "import { SessionStore } from './services/api/dist/store.js'; import { CasStore, VersionStore } from './packages/cas/dist/index.js';"
       - name: Prepare packaged Electron E2E
         run: node test/sync-e2e.mjs --write
       - name: Install packaged Electron Playwright dependencies

@@ -350,6 +350,12 @@ class _LiveRun:
         """
         reason = None
         try:
+            if self.server_held and self.run is not None and (
+                not self.mapper.finished or self.terminal_status == "cancelled"
+            ):
+                # Mark before the first await. A different session can start
+                # while this one is still waiting for its interrupt to drain.
+                self.runner.mark_interrupted_server(self.server)
             if self.run is not None and not self.mapper.finished:
                 self.mapper.request_cancel()
                 reason = await self._interrupt_and_drain()
@@ -491,6 +497,7 @@ class AgentRunner:
         # name still registered, and the approval level each tool was first given (a new name needs them all again).
         self._generation = 0
         self._server = SERVER_NAME
+        self._refresh_after_interrupt = False
         self._server_runs: dict[str, int] = {}
         self._server_tools: dict[str, set[str]] = {}
         self._approval_levels: dict[str, str] = {}
@@ -586,6 +593,12 @@ class AgentRunner:
         await self.models.ensure_default(ModelProfile(
             DEFAULT_ALIAS, f"{self.settings.public_url}/llm/default/v1", self.routes.default_key, "OpenAI"))
 
+    def mark_interrupted_server(self, server: str) -> None:
+        """Keep existing users attached, but do not give new runs a possibly interrupted transport."""
+        if server == self._server:
+            self._refresh_after_interrupt = True
+            trace_boundary("mcp.generation.interrupted", generation=server)
+
     async def ensure_shared_tools(self, tools: list[dict[str, Any]], timeout_s: int) -> str:
         """Give JiuwenSwarm the one MCP server for every run's tools (see mcp_server), and its list again when a run
         brought a tool (or an argument) it did not have. Returns the server's name for this run, which holds it until
@@ -622,7 +635,7 @@ class AgentRunner:
             preview = ToolsetRegistry()
             preview.shared = {name: tool for name, tool in old_shared.items() if name in retained}
             changed = preview.merge(tools) or set(old_shared) != set(preview.shared)
-            if self._shared_registered and not changed:
+            if self._shared_registered and not changed and not self._refresh_after_interrupt:
                 await self._apply_approvals([{"name": name, "approval": level} for name, level in policies.items()], self._server)
                 self._approval_levels = policies
                 self.registry.shared = preview.shared
@@ -668,6 +681,9 @@ class AgentRunner:
                     raise
                 self._server = candidate
                 self._shared_registered = True
+                # Only a successful registration clears the interruption. Never
+                # retry a tool call whose remote side effects are unknown.
+                self._refresh_after_interrupt = False
                 self._server_tools[candidate] = set(self.registry.shared)
                 if previous is not None and not self._server_runs.get(previous):
                     await self._retire(previous)
@@ -818,7 +834,7 @@ class AgentRunner:
                 # Before the model route: the server's name is in every tool name the model and JiuwenSwarm use.
                 tools = [{**t.model_dump(), "inputSchema": relax_schema(t.inputSchema)} for t in request.tools]
                 name = await self.ensure_shared_tools(tools, max(request.toolTimeoutSeconds or self.settings.tool_timeout_s, request.configurationWaitTimeoutSeconds or 0))
-                trace_boundary("run.tools.registered", **trace_context)
+                trace_boundary("run.tools.registered", **trace_context, generation=name)
                 live.server = name
                 live.server_held = True
                 mapper.mcp_prefixes = (f"mcp_{name}_",)

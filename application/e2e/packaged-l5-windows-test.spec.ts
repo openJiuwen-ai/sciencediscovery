@@ -31,7 +31,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { expect, test, type Page, type Response } from "@playwright/test";
+import { expect, test, type Page, type Response, type TestInfo } from "@playwright/test";
 
 import type { IdeaResearchSummary, IdeaResearchView, SessionRun, WorkspaceUploadResult } from "../../packages/schema/src/index.ts";
 import { readDeclaredArtifact } from "./declared-artifact.ts";
@@ -61,6 +61,14 @@ const L5_WIN_TAGS = [
   "@model:real",
   "@sandbox:none",
 ] as const;
+
+async function requireManagedShell(apiOrigin: string, headers: Record<string, string>, info: TestInfo) {
+  const readiness = await waitForRunnerShellReadiness({ apiOrigin, headers });
+  await info.attach("runner-shell-readiness", {
+    body: JSON.stringify(readiness, null, 2),
+    contentType: "application/json",
+  });
+}
 
 async function waitForSubmittedRunCompleted(
   win: Page,
@@ -173,14 +181,7 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
 
     try {
       const win = client.window;
-      const readiness = await waitForRunnerShellReadiness({
-        apiOrigin: client.apiOrigin,
-        headers,
-      });
-      await info.attach("runner-shell-readiness", {
-        body: JSON.stringify(readiness, null, 2),
-        contentType: "application/json",
-      });
+      await requireManagedShell(client.apiOrigin, headers, info);
       await win.screenshot({ path: info.outputPath("j5-statistical-analysis-01-loaded.png") });
 
       const messageResponse = await openNewDraftAndSubmit(
@@ -424,7 +425,7 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
    * Purpose: Narrowed Windows slice adapted from apps/desktop/e2e-real/evolve-srbench.real.spec.ts — upload the LLM-SRBench dataset to a real Windows Electron Session workspace, ask the live LLM to draft and verify `evolve_init.py`, and confirm the workspace panel opens. (Full `/evolve-design` PUCT search, candidate inspection, and reload assertions are deferred to a follow-up PR.)
    * Steps:
    *   1. Launch the packaged Windows Electron client, register the live LLM, and verify the SRBench fixture file exists.
-   *   2. Create a Session, upload `lsr_transform_i.34.1_2_0.json` to the workspace and verify upload completes (`.attach-card.is-uploaded`).
+   *   2. Wait for the managed Shell, create a Session, upload the SRBench fixture and verify the upload completes.
    *   3. Submit the `evolve_init.py` task to the same Session, wait for the Run to complete, and open the Workspace panel.
    * Environment: Packaged Windows Electron client (ScienceDiscovery.exe) with embedded HyperBot + Evolve stack and live LLM.
    * Type: real
@@ -437,7 +438,7 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
    * CostSideEffects: Billable live LLM calls; isolated temporary userData and dataDir removed in finally.
    */
   test("evolve-srbench-symbolic-regression", async ({}, info) => {
-    test.setTimeout(900_000);
+    test.setTimeout(PACKAGED_L5_J5_TEST_TIMEOUT_MS);
     const fixturePath = resolve("test/fixtures/srbench/lsr_transform_i.34.1_2_0.json");
     if (!existsSync(fixturePath)) {
       skipBlocked(info, `missing SRBench fixture: ${fixturePath}`);
@@ -447,6 +448,7 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
 
     try {
       const win = client.window;
+      await requireManagedShell(client.apiOrigin, headers, info);
       await win.screenshot({ path: info.outputPath("evolve-srbench-01-loaded.png") });
 
       // Upload SRBench fixture into the draft session before submitting the prompt.
@@ -483,7 +485,7 @@ test.describe("packaged-electron-l5 (windows-amd64)", { tag: [...L5_WIN_TAGS] },
       const sessionPath = new URL(messageResponse.url()).pathname.replace(/\/messages$/u, "");
       expect(sessionPath, "The prompt must be submitted to the session that owns the SRBench fixture").toBe(uploadSession);
 
-      const terminal = await waitForSubmittedRunCompleted(win, messageResponse, headers, modelProfileId, 600_000, info);
+      const terminal = await waitForSubmittedRunCompleted(win, messageResponse, headers, modelProfileId, PACKAGED_L5_J5_RUN_WAIT_MS, info);
       expect(terminal.status).toBe("completed");
       await win.screenshot({ path: info.outputPath("evolve-srbench-02-completed.png") });
 

@@ -1390,7 +1390,7 @@ async def test_boundary_independent_approvals_can_finish_out_of_order(harness, s
 async def test_boundary_cancel_one_run_keeps_sibling_routes_and_approval(harness):
     from sciencediscovery_adapter.agent_runs import AgentRunRequest
     from sciencediscovery_adapter.events import RunEventMapper
-    app, runner, _ = harness
+    app, runner, rpcs = harness
 
     class Endless(FakeRun):
         def __aiter__(self):
@@ -1421,6 +1421,30 @@ async def test_boundary_cancel_one_run_keeps_sibling_routes_and_approval(harness
             assert runner.routes.get(route) is not None
             assert len(runner.registry._sets) == len(runner.routes._routes) == 1
             assert "sibling-question" in runner.pending_approvals
+
+            # Another session with the exact same catalog must get a fresh
+            # transport. The sibling keeps the old one until it drains.
+            old = sibling.params["mcp"][0]
+            rpcs.clear()
+            runner.chat_run = FakeRun
+
+            async def completed_server(session):
+                request = AgentRunRequest(sessionId=session, prompt="go", tools=[{"name": "run_shell"}],
+                                          bridge={"url": "http://legacy.test/bridge"})
+                lines = [json.loads(line) async for line in runner.stream(request)]
+                assert lines[-1]["done"]["status"] == "completed"
+                return FakeRun.instances[-1].params["mcp"][0]
+
+            new = await completed_server("next")
+            assert new != old
+            assert any(m == "mcp.connect" and p["name"] == new for _, m, p in rpcs)
+            assert not any(m == "mcp.disconnect" and p["name"] == old for _, m, p in rpcs)
+            assert runner.routes.get(route) is not None
+            await streams[1].aclose()
+            assert any(m == "mcp.disconnect" and p["name"] == old for _, m, p in rpcs)
+
+            # A late cancellation on the old generation cannot invalidate the new one.
+            assert await completed_server("follow-up") == new
         finally:
             for stream in streams:
                 await stream.aclose()

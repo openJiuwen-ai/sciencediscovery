@@ -290,14 +290,16 @@ test("two live Swarm sessions competing to extend the same Artifact base commit 
   await f.upload(path, "First candidate bytes", left);
   await f.upload(path, "Second candidate bytes", right);
   const args = { path, artifact_id: initial.artifact_id, base_version_id: initial.version_id };
-  f.control.hold = true;
+  // The initial publication has already completed. Let each session finish
+  // tool_search and consume its own declaration before starting the race.
+  f.control.holdAfterFirstDeclaration = true;
   const writes = [f.invoke(args, left)];
   try {
     await waitFor(async () => f.pending.length, amount => amount === 1);
     writes.push(f.invoke(args, right));
     await waitFor(async () => f.pending.length, amount => amount === 2);
   } finally {
-    f.control.hold = false;
+    f.control.holdAfterFirstDeclaration = false;
     f.release();
   }
   const replies = await Promise.all(writes);

@@ -34,3 +34,6 @@ const STARTER_BOOTSTRAP_RETRY_DELAY_CEILINGS_MS = Array.from(
 export const STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS =
   STARTER_BOOTSTRAP_ATTEMPTS * STARTER_BOOTSTRAP_COMMAND_TIMEOUT_MS
   + STARTER_BOOTSTRAP_RETRY_DELAY_CEILINGS_MS.reduce((total, delay) => total + delay, 0);
+
+/** Readiness budget for tests that install the real starter, including verification. */
+export const STARTER_SETUP_TIMEOUT_MS = Math.max(600_000, STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS + 30_000);

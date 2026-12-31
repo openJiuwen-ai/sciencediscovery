@@ -17,7 +17,7 @@ _handler = None
 _fields = frozenset({"run_id", "agent_id", "session_id", "swarm_session", "run_tag",
     "request_id", "connection", "tool", "status", "error_type", "elapsed_ms",
     "result_chars", "tool_count", "terminal", "event_type", "tool_call_id",
-    "attempt", "http_status"})
+    "attempt", "http_status", "generation"})
 
 
 def emit(event: str, **fields) -> None:

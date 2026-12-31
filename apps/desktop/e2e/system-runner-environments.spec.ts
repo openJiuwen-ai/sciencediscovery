@@ -16,12 +16,21 @@
  */
 
 import { test, expect } from "./system-fixture.js";
+import { STARTER_SETUP_TIMEOUT_MS, waitForEnvironmentSetup } from "../../../test/helpers/environment-setup.js";
 
 test.use({ productEnvironment: { ROUND2_REAL_RUNNER: "1", ROUND2_REAL_SCIENCE: "1" } });
 test.describe("Round2 Desktop actual managed scientific environments", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"] }, () => {
-  test("R2-APPC-050 a real custom environment retains failed package input then installs a new revision while its starter remains read only", { annotation: { type: "case", description: "R2-APPC-050" }, timeout: 360_000 }, async ({ product, page, openSettings }) => {
+  test("R2-APPC-050 a real custom environment retains failed package input then installs a new revision while its starter remains read only", { annotation: { type: "case", description: "R2-APPC-050" } }, async ({ product, page, openSettings }) => {
+    // The two subsequent operations can each take three minutes.
+    test.setTimeout(STARTER_SETUP_TIMEOUT_MS + 2 * 180_000 + 60_000);
     await product.runner!.releaseSetup();
-    await expect.poll(async () => (await product.api("/api/runners/local/environment-setup")).state, { timeout: 240_000 }).toBe("ready");
+    const setup = await waitForEnvironmentSetup(
+      () => product.api("/api/runners/local/environment-setup"),
+      { timeoutMs: STARTER_SETUP_TIMEOUT_MS },
+    );
+    expect(setup.state, JSON.stringify({ phase: setup.phase, message: setup.message, error: setup.error,
+      retry: setup.components?.conda?.retry })).toBe("ready");
+    if (process.env.ROUND2_CONDA_CACHE) expect(setup).toMatchObject({ networkPolicy: "offline-cache" });
     const dialog = await openSettings("Runtime environments");
     await dialog.locator(".settings-card.is-machine").filter({ hasText: "Built-in Runner" }).locator("button.settings-card-main").click();
     const starter = (await product.api("/api/runners/local/environments")).find((entry: any) => entry.id === "starter-python");

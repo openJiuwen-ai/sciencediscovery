@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -441,7 +441,11 @@ test("desktop launcher tracks Worker stages and includes them in early-exit erro
     await mkdir(join(server, "dist"), { recursive: true });
     await mkdir(join(server, "node_modules", "@hyperbot", "persistence"), { recursive: true });
     await mkdir(join(dataDir, "hyperbot"), { recursive: true });
-    await symlink(process.execPath, join(home, "bin", "node"));
+    if (process.platform === "win32") {
+      await copyFile(process.execPath, join(home, "bin", "node.exe"));
+    } else {
+      await symlink(process.execPath, join(home, "bin", "node"));
+    }
     await writeFile(bindingFile, JSON.stringify(binding));
     await writeFile(join(server, "package.json"), JSON.stringify({ name: "@hyperbot/server", type: "module" }));
     await writeFile(join(server, "node_modules", "@hyperbot", "persistence", "package.json"),

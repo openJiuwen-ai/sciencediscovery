@@ -16,7 +16,10 @@ prepare_upstream() {
   fi
 }
 research_run() {
-  uv run --no-project --python "$research_python" --no-build --with-requirements .ci/research-requirements.txt "$@"
+  # Large CPython 3.14 wheels can stall longer than uv's default read timeout.
+  # Keep the caller's override and uv's bounded transport retries.
+  UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-300}" uv run --no-project --python "$research_python" \
+    --no-build --with-requirements .ci/research-requirements.txt "$@"
 }
 case "${1:-}" in
   prepare|unit|race)
