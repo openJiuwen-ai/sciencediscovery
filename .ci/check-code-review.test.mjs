@@ -1,14 +1,22 @@
 // Copyright (C) 2026 Huawei Technologies Co., Ltd
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { createTest } from '../test/support/tagged/compat.mjs';
 import {
   CODE_REVIEW_APP_ID,
   CODE_REVIEW_CHECK_NAME,
+  DEFAULT_POLL_INTERVAL_MS,
+  DEFAULT_TIMEOUT_MS,
   evaluateCodeReviewCheckRun,
   selectLatestCodeReviewCheckRun,
   waitForCodeReview,
 } from './check-code-review.mjs';
+
+const { test } = createTest(import.meta.url, {
+  tags: ['category:ut', 'os:linux', 'os:windows', 'os:macos', 'arch:amd64', 'arch:arm64'],
+});
 
 function makeRun(overrides = {}) {
   return {
@@ -140,4 +148,93 @@ test('waitForCodeReview times out when check run stays pending', async () => {
   assert.equal(outcome.ok, false);
   assert.equal(outcome.result.state, 'timeout');
   assert.match(outcome.result.reason, /Timed out/);
+});
+
+test('waitForCodeReview retries transient 5xx and 429 responses before succeeding', async () => {
+  let index = 0;
+  let now = 0;
+  const sleeps = [];
+  const responses = [
+    {
+      ok: false,
+      status: 502,
+      headers: new Headers(),
+      text: async () => 'Bad Gateway',
+    },
+    {
+      ok: false,
+      status: 429,
+      headers: new Headers({ 'retry-after': '5' }),
+      text: async () => 'Rate limited',
+    },
+    {
+      ok: true,
+      json: async () => ({ check_runs: [makeRun({ conclusion: 'success' })] }),
+    },
+  ];
+
+  const outcome = await waitForCodeReview({
+    repository: 'openJiuwen-ai/sciencediscovery',
+    headSha: 'jkl012',
+    token: 'tok',
+    timeoutMs: 60_000,
+    pollIntervalMs: 10_000,
+    nowImpl: () => now,
+    sleepImpl: async ms => {
+      sleeps.push(ms);
+      now += ms;
+    },
+    log: () => {},
+    fetchImpl: async () => responses[index++],
+  });
+
+  assert.equal(outcome.ok, true);
+  assert.equal(outcome.attempts, 3);
+  assert.deepEqual(sleeps, [10_000, 5_000]);
+});
+
+test('waitForCodeReview fails immediately on non-retryable 4xx responses', async () => {
+  let called = 0;
+  await assert.rejects(
+    () => waitForCodeReview({
+      repository: 'openJiuwen-ai/sciencediscovery',
+      headSha: 'mno345',
+      token: 'tok',
+      timeoutMs: 60_000,
+      pollIntervalMs: 10_000,
+      log: () => {},
+      fetchImpl: async () => {
+        called += 1;
+        return {
+          ok: false,
+          status: 404,
+          headers: new Headers(),
+          text: async () => 'Not Found',
+        };
+      },
+    }),
+    /404/,
+  );
+  assert.equal(called, 1);
+});
+
+test('merge-gate workflow wires checks: read, polling step, and sufficient timeout', () => {
+  const ciYml = readFileSync(resolve(import.meta.dirname, '../.github/workflows/ci.yml'), 'utf8');
+  const mergeGateStart = ciYml.indexOf('\n  merge-gate:\n');
+  assert.ok(mergeGateStart >= 0, 'merge-gate job must exist in ci.yml');
+  const mergeGate = ciYml.slice(mergeGateStart);
+
+  assert.match(mergeGate, /checks:\s*read/);
+  assert.match(mergeGate, /node \.ci\/check-code-review\.mjs/);
+
+  const timeoutMatch = mergeGate.match(/^\s*timeout-minutes:\s*(\d+)/m);
+  assert.ok(timeoutMatch, 'merge-gate must declare timeout-minutes');
+  const jobTimeoutMinutes = Number(timeoutMatch[1]);
+  const scriptTimeoutMinutes = DEFAULT_TIMEOUT_MS / 60_000;
+  assert.ok(
+    jobTimeoutMinutes > scriptTimeoutMinutes,
+    `merge-gate timeout-minutes (${jobTimeoutMinutes}) must exceed DEFAULT_TIMEOUT_MS (${scriptTimeoutMinutes}m)`,
+  );
+  assert.ok(scriptTimeoutMinutes >= 60, `DEFAULT_TIMEOUT_MS (${scriptTimeoutMinutes}m) should be at least 60m`);
+  assert.ok(DEFAULT_POLL_INTERVAL_MS >= 30_000, 'DEFAULT_POLL_INTERVAL_MS should be at least 30s');
 });

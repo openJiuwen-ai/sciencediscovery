@@ -4,8 +4,30 @@ import { pathToFileURL } from 'node:url';
 
 export const CODE_REVIEW_CHECK_NAME = 'launchpad/code-review';
 export const CODE_REVIEW_APP_ID = 5016872;
-export const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
-export const DEFAULT_POLL_INTERVAL_MS = 15 * 1000;
+export const DEFAULT_TIMEOUT_MS = 60 * 60 * 1000;
+export const DEFAULT_POLL_INTERVAL_MS = 30 * 1000;
+
+export class RetryableApiError extends Error {
+  constructor(message, { status = null, retryAfterMs = null } = {}) {
+    super(message);
+    this.name = 'RetryableApiError';
+    this.status = status;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function parseRetryAfterMs(headerValue) {
+  if (!headerValue) return null;
+  const seconds = Number(headerValue);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.round(seconds * 1000);
+  }
+  return null;
+}
+
+function isRetryableStatus(status) {
+  return status === 429 || status >= 500;
+}
 
 function timestampOf(value) {
   if (!value) return 0;
@@ -89,7 +111,12 @@ export async function fetchCodeReviewCheckRuns({
   });
   if (!response.ok) {
     const body = await response.text().catch(() => '');
-    throw new Error(`GitHub check-runs API failed (${response.status}): ${body.slice(0, 300)}`);
+    const message = `GitHub check-runs API failed (${response.status}): ${body.slice(0, 300)}`;
+    if (isRetryableStatus(response.status)) {
+      const retryAfterMs = parseRetryAfterMs(response.headers?.get?.('retry-after'));
+      throw new RetryableApiError(message, { status: response.status, retryAfterMs });
+    }
+    throw new Error(message);
   }
   const payload = await response.json();
   return Array.isArray(payload?.check_runs) ? payload.check_runs : [];
@@ -118,18 +145,34 @@ export async function waitForCodeReview({
 
   while (true) {
     attempt += 1;
-    const checkRuns = await fetchCodeReviewCheckRuns({
-      repository,
-      headSha,
-      token,
-      fetchImpl,
-      apiBaseUrl,
-    });
-    lastCheckRun = selectLatestCodeReviewCheckRun(checkRuns);
-    lastResult = evaluateCodeReviewCheckRun(lastCheckRun);
+    let retryDelayMs = null;
+    try {
+      const checkRuns = await fetchCodeReviewCheckRuns({
+        repository,
+        headSha,
+        token,
+        fetchImpl,
+        apiBaseUrl,
+      });
+      lastCheckRun = selectLatestCodeReviewCheckRun(checkRuns);
+      lastResult = evaluateCodeReviewCheckRun(lastCheckRun);
 
-    if (lastResult.state === 'pass' || lastResult.state === 'fail') {
-      return { ok: lastResult.ok, checkRun: lastCheckRun, result: lastResult, attempts: attempt };
+      if (lastResult.state === 'pass' || lastResult.state === 'fail') {
+        return { ok: lastResult.ok, checkRun: lastCheckRun, result: lastResult, attempts: attempt };
+      }
+    } catch (error) {
+      if (error instanceof RetryableApiError || error?.name === 'TypeError') {
+        lastResult = {
+          state: 'pending',
+          ok: false,
+          reason: `transient API error: ${error.message}`,
+        };
+        if (error instanceof RetryableApiError && error.retryAfterMs !== null) {
+          retryDelayMs = error.retryAfterMs;
+        }
+      } else {
+        throw error;
+      }
     }
 
     const remainingMs = deadline - nowImpl();
@@ -146,7 +189,7 @@ export async function waitForCodeReview({
       };
     }
 
-    const waitMs = Math.min(pollIntervalMs, remainingMs);
+    const waitMs = Math.min(Math.max(retryDelayMs ?? pollIntervalMs, 0), remainingMs);
     log(`WAIT [attempt ${attempt}]: ${lastResult.reason}; retrying in ${Math.round(waitMs / 1000)}s`);
     await sleepImpl(waitMs);
   }
