@@ -293,7 +293,10 @@ test("real empty-turn replay publishes only the first reasoning and the recovere
   const upstream = await provider(context, stream(reasoning("First owned thought", "stop")),
     stream(reasoning("Replay thought"), chat(measurement)));
   const visible: string[] = [], thoughts: string[] = [];
-  const client = new ProviderModelClient(upstream.endpoint(), policy);
+  // #3170: the empty-turn replay is a resend of the turn and draws from the same
+  // allowance as the transport retries, so a deployment budget of 0 would not
+  // replay at all; one resend is what this scenario needs.
+  const client = new ProviderModelClient(upstream.endpoint(), { ...policy, maxRetries: 1 });
   const result = await client.invoke({ history: [user], tools: [], systemPrompt: "Owned system prompt." }, AbortSignal.timeout(5000), {
     onTextDelta: value => visible.push(value), onThinkingDelta: value => thoughts.push(value), onProgress: () => {},
   });

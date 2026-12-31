@@ -18,7 +18,7 @@ import { HyperbotClient, HyperbotHttpError } from "@hyperbot/sdk";
 import type { HostExecutionRequest } from "@hyperbot/contracts";
 import type { ExternalWebResult } from "@sciencediscovery/data-source";
 import { resolveContextBudget } from "@sciencediscovery/context";
-import { resolveModelClientPolicy } from "@sciencediscovery/model";
+import { resolveModelClientPolicy, withRunModelCallPolicy } from "@sciencediscovery/model";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
 import { isFatalToolError, lookupModelCatalog } from "@sciencediscovery/schema";
 import type { ExternalPermissionWait } from "@sciencediscovery/schema";
@@ -737,7 +737,7 @@ class HyperbotAgent implements NativeAgentHandle {
     const priorHistory = this.options.gatewayHistory ?? [];
     const replay = readHistory(priorHistory);
     const history = this.config.mode === "gateway" ? hostedHistory(replay) : replay;
-    const modelPolicy = resolveModelClientPolicy();
+    const modelPolicy = withRunModelCallPolicy(resolveModelClientPolicy(), this.options.modelCallPolicy);
     // Prefer the run's resolved facts, then the installed catalog (so a
     // packaged build that finally ships models-dev.json still wins even if a
     // caller forgot to copy contextWindow onto AgentConfig), and only then the

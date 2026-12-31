@@ -26,6 +26,7 @@ import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type 
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
 import { createSessionTitleTool } from "./session-title-tool.js";
+import { ModelCallPolicyError, normalizeModelCallPolicy } from "./model-call-policy.js";
 import { autoAuthorizedEvent } from "./auto-authorized-event.js";
 import { assertReportCitationContract, unverifiedReportCitations } from "./report-citations.js";
 import { ReportReferenceBuffer } from "./report-references.js";
@@ -231,7 +232,7 @@ import { effectiveModelTurns } from "@sciencediscovery/runtime-core";
 import { classifySubagentFailure } from "@sciencediscovery/specialist";
 import { jiuwenSwarmConfigFromEnv } from "../agent-run/jiuwenswarm-agent.js";
 import { hyperbotConfigFromEnv, hyperbotWebSearchAvailable, type HyperbotAgentConfig } from "../agent-run/hyperbot-agent.js";
-import { resolveHyperbotConnection } from "../agent-run/hyperbot-connection.js";
+import { hyperbotFixedModeSelected, resolveHyperbotConnection } from "../agent-run/hyperbot-connection.js";
 import {
   endChatTiming,
   finishChatTiming,
@@ -3476,6 +3477,7 @@ async function executeAgentRun(
               sessionId, executionId: childExecution.identity.executionId, subagentId: subagent.id,
             }),
             runIdleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
+            ...(body.modelCallPolicy ? { modelCallPolicy: body.modelCallPolicy } : {}),
             workspace: subagentWorkspace,
           },
           profile: subagentProfile,
@@ -3927,6 +3929,7 @@ async function executeAgentRun(
         sessionId, executionId: requestExecution.identity.executionId,
       }),
       runIdleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
+      ...(body.modelCallPolicy ? { modelCallPolicy: body.modelCallPolicy } : {}),
       onIdleDeadlinePaused: reportIdleDeadlinePaused,
       suspendAfterTurn: () => listConfigurationInteractions(store, sessionId).some((request) =>
         request.runId === runId && CONFIGURATION_PENDING_STATES.has(request.state)),
@@ -4881,6 +4884,14 @@ async function refineFirstSessionTitle(
   if (!session) return undefined;
   if (session.archivedAt) return session;
   if (session.title !== provisionalTitle) return session;
+  // #3170: a run that may not make auxiliary model calls keeps its provisional
+  // title. The naming call is a model request a training gateway would otherwise
+  // have to recognize and exclude; not making it is the one exclusion that
+  // needs no gateway support at all.
+  if (firstRun.modelCallPolicy?.disableAuxiliaryCalls) {
+    console.info(`Session ${session.id} kept its provisional title: auxiliary model calls are disabled for run ${firstRun.id}`);
+    return session;
+  }
   const invocationId = `session-naming:${firstRun.id}`;
   const model = store.getModel(firstRun.settingsSnapshot.modelId);
   const apiToken = model ? store.getModelApiToken(model.id) : undefined;
@@ -5386,6 +5397,24 @@ async function createQueuedRunInner(
   const slashRefresh = submittedPrompt?.startsWith("/web-refresh ");
   const prompt = slashRefresh ? submittedPrompt!.slice("/web-refresh ".length).trim() : submittedPrompt;
   if (!prompt) throw new ApiStatusError(400, "Message content is required");
+  // #3170: reject a malformed policy before anything is enqueued, so a rollout
+  // never runs with a retry budget it did not ask for.
+  let modelCallPolicy: SessionRun["modelCallPolicy"];
+  try {
+    modelCallPolicy = normalizeModelCallPolicy(body.modelCallPolicy);
+  } catch (error) {
+    if (error instanceof ModelCallPolicyError) throw new ApiStatusError(400, error.message);
+    throw error;
+  }
+  // #3170: Hyperbot's fixed route hands the turn to the host, which retries under
+  // its own deployment settings; no local gateway sees the run's policy there. An
+  // accepted policy that silently does not apply is the double-answer case the
+  // issue describes, so refuse it here, before the run exists. The gateway route
+  // enforces the policy and stays allowed.
+  if (modelCallPolicy && hyperbotFixedModeSelected(store.dataDir)) {
+    throw new ApiStatusError(400, "modelCallPolicy is not supported by the Hyperbot fixed executor; "
+      + "set SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN to route model calls through the gateway, or omit modelCallPolicy");
+  }
   let references: ComposerReference[];
   try {
     references = await resolveComposerReferences(body.references, sessionId, store, skillCatalog);
@@ -5471,6 +5500,7 @@ async function createQueuedRunInner(
     settingsSnapshot,
     ...(skillLibraryRefs.length ? { skillLibraryRefs } : {}),
     ...(workflowDiagnostics ? { workflowDiagnostics } : {}),
+    ...(modelCallPolicy ? { modelCallPolicy } : {}),
     ...(uiLocale ? { uiLocale } : {}),
     webForceRefresh: body.webForceRefresh === true || slashRefresh,
   });
@@ -5631,6 +5661,10 @@ export async function createNotificationRun(store: SessionStore, skillLibraryCat
   return store.createSessionRun({ sessionId: batch.sessionId, prompt: notificationPrompt(batch, resume),
     settingsSnapshot, skillLibraryRefs, notificationDelivery: batch, automaticWake: true,
     ...(latest?.uiLocale ? { uiLocale: latest.uiLocale } : {}),
+    // #3170: a wake continues the same rollout as the run it follows, so it keeps
+    // that run's retry budget and auxiliary-calls verdict instead of silently
+    // reverting to the deployment defaults.
+    ...(latest?.modelCallPolicy ? { modelCallPolicy: structuredClone(latest.modelCallPolicy) } : {}),
     ...(resume ? { wakeAttempt: resume.attempt, wakeAfterRunId: resume.runId } : {}) });
 }
 
@@ -5736,6 +5770,7 @@ export function queuedRunMessage(next: SessionRun): SendMessageRequest {
     content: next.automaticWake || next.configurationContinuation || next.configurationResume ? "" : next.prompt,
     references: next.references,
     skillLibraryRefs: next.skillLibraryRefs,
+    ...(next.modelCallPolicy ? { modelCallPolicy: next.modelCallPolicy } : {}),
     ...(next.uiLocale ? { uiLocale: next.uiLocale } : {}),
     webForceRefresh: next.webForceRefresh,
   };

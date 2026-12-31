@@ -235,6 +235,22 @@ describe("run with --effort / --thinking", () => {
     assert.equal(serve.runs.length, 0);
   });
 
+  test("#3170 the model call policy reaches the createRun request: JSON input, then flags override it, absent when empty", async (t) => {
+    const serve = mockServe(t);
+    const policyOf = (body: unknown) => (body as { modelCallPolicy?: unknown }).modelCallPolicy;
+    // Neither a flag nor an input object: the field is not sent at all, so older backends see no change.
+    assert.equal((await run({})).exitCode, 0);
+    assert.equal(policyOf(serve.runs[0]), undefined);
+    // Flags map onto the policy's wire names.
+    assert.equal((await run({ noAuxiliaryCalls: true, modelRetries: 0 })).exitCode, 0);
+    assert.deepEqual(policyOf(serve.runs[1]), { disableAuxiliaryCalls: true, modelRequestRetries: 0 });
+    // A JSON input object is accepted, and a flag overrides the same key in it.
+    assert.equal((await run({ modelRetries: 2 })).exitCode, 0);
+    assert.deepEqual(policyOf(serve.runs[2]), { modelRequestRetries: 2 });
+    assert.equal((await run({ input: "{\"modelCallPolicy\":{\"disableAuxiliaryCalls\":false,\"maxTokensPerCall\":4096}}", modelRetries: 3 })).exitCode, 0);
+    assert.equal(serve.runs.length, 4);
+  });
+
   const disconnects = [
     ["EOF", "running"], ["EOF", "completed"], ["EOF", "failed"], ["EOF", "cancelled"],
     ["reset", "running"], ["reset", "completed"],

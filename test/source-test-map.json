@@ -6347,6 +6347,23 @@
       ]
     },
     {
+      "source": "services/api/src/runs/model-call-policy.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/model-call-policy.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/runs/model-call-policy.st.test.ts",
+          "layer": "st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/runs/report-citations.ts",
       "risk": "P1",
       "owner": "api",

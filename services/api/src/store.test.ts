@@ -247,6 +247,26 @@ test("CFG connector confirmation creates one durable continuation of the source 
   assert.equal((await reopened.listSessionRuns(session.id)).length, 2);
 });
 
+test("#3170 CFG connector confirmation copies the source run's model call policy onto the continuation", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `connector-continuation-policy-${randomUUID()}`);
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const store = new SessionStore(root); await store.load();
+  const project = await store.createProject("Configuration continuation policy");
+  const session = await store.createSession(project.id, "Task", {}, {}, { allowUnconfiguredModel: true });
+  // The rollout pinned its resend budget; a continuation that reverted to the
+  // deployment default would resend a turn the caller asked not to resend.
+  const source = await store.createSessionRun({ sessionId: session.id, prompt: "Search PubMed and summarize",
+    settingsSnapshot: store.resolveRuntimeSettings(session.id).effective, modelCallPolicy: { modelRequestRetries: 0, disableAuxiliaryCalls: true } });
+  await store.updateSessionRunStatus(session.id, source.id, "interrupted");
+  const request = store.proposeConnectorConfiguration({ sessionId: session.id, runId: source.id,
+    connectorId: "pubmed", connectorName: "PubMed", reason: "CONNECTOR_REQUIRED_FOR_TASK" });
+  await store.decideConnectorConfiguration({ sessionId: session.id, requestId: request.id, decision: "apply" });
+  const continuation = await store.ensureConnectorContinuationRun({ sessionId: session.id, requestId: request.id });
+  assert.deepEqual(continuation?.modelCallPolicy, { modelRequestRetries: 0, disableAuxiliaryCalls: true },
+    "the continuation keeps the policy the source run pinned");
+  assert.notEqual(continuation?.modelCallPolicy, source.modelCallPolicy, "the policy is cloned, not shared with the source run");
+});
+
 test("CFG checkpoint resumes the same run after approval, including after restart", async (context) => {
   const root = resolve(process.cwd(), ".tmp", `connector-pause-${randomUUID()}`);
   context.after(() => rm(root, { recursive: true, force: true }));

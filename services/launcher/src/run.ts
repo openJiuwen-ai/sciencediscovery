@@ -58,6 +58,8 @@ interface ResolvedInput {
   reviewMode?: string;
   sessionId?: string;
   projectId?: string;
+  /** `modelCallPolicy` from a JSON input object; a CLI flag overrides it. */
+  modelCallPolicy?: Record<string, unknown>;
 }
 
 async function readRawInput(runSettings: RunSettings): Promise<string> {
@@ -275,9 +277,18 @@ export async function runCommand(context: RunContext, log: (message: string) => 
   }
 
   // 6. 发任务
+  // #3170: a CLI flag wins over the JSON input object; the API validates the
+  // combined policy (unknown fields, retries out of range) and answers 400.
+  const modelCallPolicy: Record<string, unknown> = { ...(input.modelCallPolicy ?? {}) };
+  if (runSettings.noAuxiliaryCalls) modelCallPolicy.disableAuxiliaryCalls = true;
+  if (runSettings.modelRetries !== undefined) modelCallPolicy.modelRequestRetries = runSettings.modelRetries;
   let run: SessionRun;
   try {
-    run = await client.createRun(sessionId, { content: input.content, references: input.references ?? [] });
+    run = await client.createRun(sessionId, {
+      content: input.content,
+      references: input.references ?? [],
+      ...(Object.keys(modelCallPolicy).length ? { modelCallPolicy } : {}),
+    });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const code = err instanceof ApiRequestError ? err.code : undefined;

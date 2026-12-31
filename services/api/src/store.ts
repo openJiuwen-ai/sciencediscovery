@@ -5319,6 +5319,9 @@ export class SessionStore {
         },
         ...(source.skillLibraryRefs?.length ? { skillLibraryRefs: structuredClone(source.skillLibraryRefs) } : {}),
         ...(source.uiLocale ? { uiLocale: source.uiLocale } : {}),
+        // #3170: the continuation is the same rollout as its source, so it keeps
+        // the retry budget and auxiliary-calls verdict the caller pinned.
+        ...(source.modelCallPolicy ? { modelCallPolicy: structuredClone(source.modelCallPolicy) } : {}),
         status: "queued",
       };
       runs.push(next);
@@ -9790,6 +9793,8 @@ export class SessionStore {
     workflowDiagnostics?: SessionRun["workflowDiagnostics"];
     uiLocale?: SessionRun["uiLocale"];
     webForceRefresh?: boolean;
+    /** #3170: frozen on the run at creation; a later settings change cannot alter a queued run. */
+    modelCallPolicy?: SessionRun["modelCallPolicy"];
   }): Promise<SessionRun> {
     this.assertSessionWritable(input.sessionId);
     if (this.movingSessions.has(input.sessionId)) {
@@ -9812,6 +9817,7 @@ export class SessionStore {
         ...(input.wakeAfterRunId ? { wakeAfterRunId: input.wakeAfterRunId } : {}),
         ...(input.wakeAttempt !== undefined ? { wakeAttempt: input.wakeAttempt } : {}),
         ...(input.clientOrigin ? { clientOrigin: input.clientOrigin } : {}),
+        ...(input.modelCallPolicy ? { modelCallPolicy: structuredClone(input.modelCallPolicy) } : {}),
         ...(input.directSend ? { directSend: true } : {}),
         annotationIds: [...new Set(input.annotationIds ?? [])],
         createdAt: new Date().toISOString(),

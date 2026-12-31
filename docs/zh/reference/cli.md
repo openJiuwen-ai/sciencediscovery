@@ -118,6 +118,23 @@ done
 
 每次运行生效的思考方式记录在 `GET /api/sessions/:sessionId/runs/:runId` 的 `settingsSnapshot.thinkingMode` 与 `settingsSnapshot.thinkingEffort` 中；力度只在模式为 `enabled` 时生效。Reviewer 可以有自己的力度，它属于设置而不是 `run` 选项，见[按角色的思考力度](runtime-behavior.md#按角色的思考力度)。
 
+### 让训练网关能够区分模型调用
+
+`--no-auxiliary-calls` 与 `--model-retries` 让一次运行可以安全地经由强化学习网关录制：网关必须为每个 turn 只奖励一个答案，并可能排除所有不属于 Agent 自身推理的调用。
+
+| 选项 | 作用 |
+| --- | --- |
+| `--no-auxiliary-calls` | 本次运行不发起标题生成与上下文压缩调用，会话保留本地生成的临时标题。 |
+| `--model-retries <n>` | 每个模型 turn 的重发次数，取值 `0` 到 `5`，在所有可能重发的层之间合并计数：传输层对连接中断、`429` 或 `5xx` 的自身重试、空终轮的重放，以及流中断后的重放。`0` 表示连接中断时直接失败而不重发。不给出该选项时使用部署默认值 `SCIENCE_AGENT_LLM_MAX_RETRIES`。 |
+
+每个发往上游的模型请求都带有 `x-sd-request-purpose`，取值为 `main`（Agent 自身的 turn）、`title`、`compaction` 或 `probe`（连接检查）之一。辅助请求（`title`、`compaction`、`probe`）还会在 OpenAI 兼容协议的请求体中以 `metadata.sd_purpose` 回显同一取值，让只读请求体的网关也能看到；`main` 请求则通过该 header 以及不携带这一 metadata 来识别。`main` 请求带有 `x-request-id`：每个模型 turn 一个新 id，同一 turn 的每次重发（包括流中断后的重放）都复用同一 id，已经记录过该 id 对应答案的网关可以据此丢弃重发结果。使用 `--no-auxiliary-calls` 时，标题生成与上下文压缩在所有支持该策略的执行器上都不会发起上游请求（见下文）。取值超出 `0` 到 `5` 会在创建运行之前使命令失败。
+
+当任何层都不会再重发该 turn 时——预算已用尽，或网关因该 turn 已产生可见输出、或已达流重放上限而放弃重放——模型网关对该请求返回不可重试的 `400`（`retry-budget-exhausted`）而不是 `5xx`，这样 Agent 侧客户端不会以新的预算发起新请求、重发本次运行明确要求不重发的 turn。已开始的流若中途失败，其错误事件中带有同一错误码。
+
+**Hyperbot 的 fixed 路由不支持这两个选项。** 当执行器为 Hyperbot 且未设置 `SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN` 时，模型调用经由 Hyperbot 宿主执行，宿主按自身部署设置重试，本地网关看不到本次运行的策略。在该路由上，`run` 会在创建运行之前以 `400` 拒绝 `--model-retries` 或 `--no-auxiliary-calls`。Hyperbot 的 gateway 路由（设置了 `SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN`）与 JiuwenSwarm 均会执行这两项约束。
+
+不用 CLI 也能设置同一策略：在 JSON 输入对象或 `POST /api/sessions/:sessionId/runs` 的请求体中传入 `modelCallPolicy`，形如 `{ "disableAuxiliaryCalls": true, "modelRequestRetries": 0 }`。CLI 选项优先于输入对象；未知字段或越界取值会得到 `400`，运行会把实际生效的策略记录在 `modelCallPolicy` 中。
+
 ### 本地源码模式
 
 本地源码模式通过：

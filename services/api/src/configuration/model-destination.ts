@@ -18,7 +18,7 @@ export function modelDestination(profile: Pick<ModelProfile, "baseUrl" | "model"
   if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash) throw new ConfigurationError("INVALID_CONFIGURATION_URL", "Use an endpoint without credentials, query or fragment", 400, "baseUrl");
   const protocol = profile.apiProtocol ?? (profile.baseUrl.includes("/api/plan") ? "anthropic-messages" : "openai-chat-completions");
   const variant = profile.apiVariant ?? DEFAULT_MODEL_API_VARIANT[protocol];
-  const request = createModelRequest({ ...profile, apiProtocol: protocol, apiVariant: variant, thinkingMode: "disabled" }, "Connectivity check", [{ role: "user", content: "Reply OK" }], [], { maxTokens: 16, maxRetries: 0, requestTimeoutMs: 10000 }, false);
+  const request = createModelRequest({ ...profile, apiProtocol: protocol, apiVariant: variant, thinkingMode: "disabled" }, "Connectivity check", [{ role: "user", content: "Reply OK" }], [], { maxTokens: 16, maxRetries: 0, requestTimeoutMs: 10000, requestPurpose: "probe" }, false);
   const url = new URL(request.url);
   const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
   const octets = host.split(".").map(Number);

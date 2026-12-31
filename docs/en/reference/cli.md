@@ -116,6 +116,23 @@ done
 
 Each run records its effective thinking in `settingsSnapshot.thinkingMode` and `settingsSnapshot.thinkingEffort` of `GET /api/sessions/:sessionId/runs/:runId`; the effort applies only when the mode is `enabled`. The Reviewer can have its own effort; that is a setting, not a `run` option. See [Thinking effort per role](runtime-behavior.md#thinking-effort-per-role).
 
+### Model calls a training gateway can tell apart
+
+`--no-auxiliary-calls` and `--model-retries` make a run safe to record through a reinforcement-learning gateway, which must reward one answer per turn and may exclude everything that is not the agent's own reasoning.
+
+| Option | Effect |
+| --- | --- |
+| `--no-auxiliary-calls` | The run makes no title-generation or context-compaction call. The Session keeps its local provisional title. |
+| `--model-retries <n>` | Resends per model turn, `0` to `5`, counted across every layer that can resend it: the transport's own retry on a dropped connection, `429` or `5xx`, the replay of an empty terminal turn, and the replay of an interrupted stream. `0` fails the request on a dropped connection instead of resending it. Without the option, the deployment default `SCIENCE_AGENT_LLM_MAX_RETRIES` applies. |
+
+Every upstream model request carries `x-sd-request-purpose`, one of `main` (the agent's turn), `title`, `compaction` or `probe` (a connection check). An auxiliary request (`title`, `compaction`, `probe`) also echoes the purpose as `metadata.sd_purpose` in an OpenAI-compatible body, so a gateway that reads only the body still sees it; a `main` request is identified by the header and the absence of that metadata. A `main` request carries `x-request-id`, a fresh id per model turn that every resend of the same turn reuses, including the replay of an interrupted stream; a gateway that already recorded an answer for that id can discard the resend. With `--no-auxiliary-calls`, title generation and context compaction make no upstream request on any executor that supports the policy (see below). A value outside `0` to `5` fails the command before a run is created.
+
+Once no layer will resend the turn — the budget is spent, or the gateway declined a replay because the turn already produced visible output or because its stream-replay ceiling was reached — the model gateway answers the request with a non-retryable `400` (`retry-budget-exhausted`) instead of a `5xx`, so the agent-side client does not start a fresh request with a fresh budget and resend a turn the run asked not to resend. A stream that fails after it has started carries the same code in its error event.
+
+**Hyperbot's fixed route does not support these options.** When the executor is Hyperbot and `SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN` is unset, model calls go through the Hyperbot host, which retries under its own deployment settings; no local gateway sees the run's policy. `run` refuses `--model-retries` or `--no-auxiliary-calls` with a `400` before a run is created on that route. The Hyperbot gateway route (`SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN` set) and JiuwenSwarm enforce both.
+
+The same policy is available without the CLI: pass `modelCallPolicy` as `{ "disableAuxiliaryCalls": true, "modelRequestRetries": 0 }` on the JSON input object or on `POST /api/sessions/:sessionId/runs`. A CLI flag overrides the input object, an unknown field or an out-of-range value is a `400`, and the run records what it was given in `modelCallPolicy`.
+
 ### Local source mode
 
 Use:

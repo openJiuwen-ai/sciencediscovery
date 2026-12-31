@@ -42,6 +42,7 @@ import {
   proxyDispatcher,
   resolveModelClientPolicy,
   streamModelTurn,
+  withRunModelRetries,
   toAnthropicMessages,
   type ModelClientPolicy,
   type ModelStreamCallbacks,
@@ -1362,4 +1363,91 @@ test("Retry-After accepts delay-seconds and HTTP dates without interpreting othe
   for (const invalid of [undefined, ["1", "2"], "-1", "1.5", " ", "never"]) {
     assert.equal(parseRetryAfter(invalid, now), undefined);
   }
+});
+
+// #3170: every upstream request says what it is for, so a training gateway can
+// tell the agent's own reasoning from title generation and compaction, and a
+// resend carries the id of the turn it belongs to.
+test("a model request carries its purpose and the turn's request id upstream", async () => {
+  const seen: { headers: IncomingMessage["headers"]; body: Record<string, unknown> }[] = [];
+  await withServer(async (request, response) => {
+    seen.push({ headers: request.headers, body: JSON.parse(await readBody(request)) as Record<string, unknown> });
+    sse(response, [{ choices: [{ delta: { content: "ok" } }] }]);
+  }, async (baseUrl) => {
+    const endpoint = { apiProtocol: "openai-chat-completions" as const, apiVariant: "deepseek" as const,
+      baseUrl, model: "stub", thinkingMode: "disabled" as const };
+    await streamModelTurn(endpoint, "s", [{ role: "user", content: "hi" }], [], policy, new AbortController().signal);
+    await streamModelTurn(endpoint, "s", [{ role: "user", content: "hi" }], [],
+      { ...policy, requestPurpose: "title", requestId: "turn-1" }, new AbortController().signal);
+    // The two purposes a rollout gateway must exclude besides titles: a history
+    // compaction and a connectivity check.
+    for (const requestPurpose of ["compaction", "probe"] as const) {
+      await streamModelTurn(endpoint, "s", [{ role: "user", content: "hi" }], [], { ...policy, requestPurpose }, new AbortController().signal);
+    }
+  });
+  assert.equal(seen.length, 4);
+  assert.equal(seen[0]!.headers["x-sd-request-purpose"], "main", "an untagged request is the agent's own turn");
+  assert.equal(seen[0]!.headers["x-request-id"], undefined);
+  assert.equal(seen[0]!.body.metadata, undefined, "a main turn adds nothing an OpenAI-compatible gateway might reject");
+  assert.equal(seen[1]!.headers["x-sd-request-purpose"], "title");
+  assert.equal(seen[1]!.headers["x-request-id"], "turn-1");
+  assert.deepEqual(seen[1]!.body.metadata, { sd_purpose: "title" }, "the body echoes the purpose for gateways that drop headers");
+  assert.equal(seen[2]!.headers["x-sd-request-purpose"], "compaction");
+  assert.deepEqual(seen[2]!.body.metadata, { sd_purpose: "compaction" });
+  assert.equal(seen[3]!.headers["x-sd-request-purpose"], "probe");
+  assert.deepEqual(seen[3]!.body.metadata, { sd_purpose: "probe" });
+});
+
+test("a resend after a dropped connection reuses the turn's request id", async () => {
+  const seen: { headers: IncomingMessage["headers"]; body: string }[] = [];
+  await withServer(async (request, response) => {
+    seen.push({ headers: request.headers, body: await readBody(request) });
+    if (seen.length === 1) {
+      // The training gateway recorded an answer; the client never saw it.
+      request.socket.destroy();
+      return;
+    }
+    sse(response, [{ choices: [{ delta: { content: "ok" } }] }]);
+  }, async (baseUrl) => {
+    const endpoint = { apiProtocol: "openai-chat-completions" as const, apiVariant: "deepseek" as const,
+      baseUrl, model: "stub", thinkingMode: "disabled" as const };
+    await streamModelTurn(endpoint, "s", [{ role: "user", content: "hi" }], [],
+      { ...policy, requestPurpose: "main", requestId: "turn-stable" }, new AbortController().signal);
+  });
+  assert.equal(seen.length, 2, "the policy allows one resend");
+  assert.deepEqual(seen.map(item => item.headers["x-request-id"]), ["turn-stable", "turn-stable"],
+    "a retry is the same turn, so the gateway can dedupe the second answer");
+  assert.equal(seen[0]!.body, seen[1]!.body, "and the same bytes");
+});
+
+test("a strict gateway that rejects the purpose metadata still gets the answer", async () => {
+  const seen: { headers: IncomingMessage["headers"]; body: Record<string, unknown> }[] = [];
+  await withServer(async (request, response) => {
+    const body = JSON.parse(await readBody(request)) as Record<string, unknown>;
+    seen.push({ headers: request.headers, body });
+    if (body.metadata) {
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { message: "Unknown parameter: metadata" } }));
+      return;
+    }
+    sse(response, [{ choices: [{ delta: { content: "ok" } }] }]);
+  }, async (baseUrl) => {
+    const endpoint = { apiProtocol: "openai-chat-completions" as const, apiVariant: "deepseek" as const,
+      baseUrl, model: "stub", thinkingMode: "disabled" as const };
+    const turn = await streamModelTurn(endpoint, "s", [{ role: "user", content: "hi" }], [],
+      { ...policy, requestPurpose: "title", requestId: "turn-2" }, new AbortController().signal);
+    assert.equal(turn.assistantMessage.content, "ok");
+  });
+  assert.equal(seen.length, 2);
+  assert.deepEqual(seen[0]!.body.metadata, { sd_purpose: "title" });
+  assert.equal(seen[1]!.body.metadata, undefined, "the rejected body field is stripped from the resend");
+  assert.equal(seen[1]!.headers["x-sd-request-purpose"], "title", "while the header still names the purpose");
+  assert.equal(seen[1]!.headers["x-request-id"], "turn-2", "and the resend is still the same turn");
+});
+
+test("withRunModelRetries keeps the deployment default unless a run pins a budget", () => {
+  const deployment = { maxRetries: 2, maxTokens: 1_024, requestTimeoutMs: 5_000 };
+  assert.equal(withRunModelRetries(deployment, undefined), deployment);
+  assert.deepEqual(withRunModelRetries(deployment, 0), { ...deployment, maxRetries: 0 });
+  assert.deepEqual(withRunModelRetries(deployment, 5), { ...deployment, maxRetries: 5 });
 });
