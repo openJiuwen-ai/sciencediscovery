@@ -262,10 +262,13 @@ test("a queued run whose frozen model was deleted emits a structured recovery er
   // The terminal failure carries the workspace listing too (#1605), so the
   // reader can offer a file the run wrote before the model was rejected. This
   // session never wrote one, so the list is empty rather than absent.
+  // Every terminal event names its stop reason (#3171); a rejected model is an
+  // ordinary failure with no reply produced.
   assert.deepEqual(failure.event, {
     error: "The session model is not available",
     errorCode: "SESSION_MODEL_UNAVAILABLE",
     files: [],
+    stopReason: "failure",
     type: "run.failed",
   });
 });

@@ -869,7 +869,10 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
    *  call leaves its files in the workspace with no artifact version, so the
    *  reader needs the list to decide what to publish. Absent on records written
    *  before the field existed, and when the listing itself could not be read. */
-  | { files?: WorkspaceFile[]; reason?: string; runId: string; type: "run.cancelled" }
+  | { files?: WorkspaceFile[]; reason?: string; runId: string; type: "run.cancelled";
+      /** The last model-turn text produced before the cancel, if any (#3171). */
+      finalReply?: RunFinalReply | null;
+      stopReason?: Extract<RunStopReason, "cancelled">; }
   | { droppedEvents: number; type: "run.history.truncated" }
   | { phase: "thinking"; turn: number; type: "agent.phase" }
   | { delta: string; responseId?: string; turn: number; type: "assistant.thinking.delta" }
@@ -957,9 +960,9 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
    * card used by a manual review rather than a generic tool-call placeholder.
    */
   | { message: ChatMessage; type: "reviewer_checkpoint.updated" }
-  | { files: WorkspaceFile[]; message: ChatMessage; type: "run.completed" }
-  | { files?: WorkspaceFile[]; reason: string; type: "run.cancelled" }
-  | { error: string; errorCode: RunFailureCode; files?: WorkspaceFile[]; type: "run.failed" });
+  | RunCompletedEvent
+  | RunCancelledEvent
+  | RunFailedEvent);
 
 /**
  * Every stable failure class, as a value so a test can require that each one has
@@ -993,6 +996,73 @@ export const RUN_FAILURE_CODES = [
  * the user still sees what the provider actually said.
  */
 export type RunFailureCode = (typeof RUN_FAILURE_CODES)[number];
+
+/**
+ * Every reason a run can stop, as a value so consumers can validate an
+ * incoming `stopReason` without hard-coding the list.
+ */
+export const RUN_STOP_REASONS = [
+  "completed",
+  "no_answer",
+  "token_truncated",
+  "turn_limit",
+  "failure",
+  "timeout",
+  "cancelled",
+] as const;
+
+/**
+ * Why a run stopped, for a consumer that must branch on the outcome without
+ * reading a human-readable message. `errorCode` says *which* error a failure
+ * was; `stopReason` says *what kind of end* the run had, so a scorer can tell
+ * "the model answered" from "the model never answered" from "the run broke".
+ */
+export type RunStopReason = (typeof RUN_STOP_REASONS)[number];
+
+/**
+ * The main agent's final reply: the text of its last model turn only. Earlier
+ * turns are intermediate ("suggest A, call a tool, choose B" reports B), tool
+ * output and thinking never enter it, and the system notice written when the
+ * model produced no text is not a reply. `turn` is the turn that produced it.
+ */
+export interface RunFinalReply {
+  text: string;
+  turn: number;
+}
+
+export interface RunCompletedEvent {
+  /** The accumulated assistant text, kept for display; may mix turns. */
+  files: WorkspaceFile[];
+  message: ChatMessage;
+  /** Absent when the last model turn produced no text. */
+  finalReply?: RunFinalReply | null;
+  stopReason?: Extract<RunStopReason, "completed" | "no_answer" | "token_truncated">;
+  type: "run.completed";
+}
+
+export interface RunCancelledEvent {
+  files?: WorkspaceFile[];
+  /** The last model-turn text produced before the cancel, if any. */
+  finalReply?: RunFinalReply | null;
+  reason: string;
+  stopReason?: Extract<RunStopReason, "cancelled">;
+  type: "run.cancelled";
+}
+
+export interface RunFailedEvent {
+  error: string;
+  errorCode: RunFailureCode;
+  files?: WorkspaceFile[];
+  /** The last model-turn text produced before the failure, if any. */
+  finalReply?: RunFinalReply | null;
+  /**
+   * `turn_limit` when the agent ran out of turns, `token_truncated` when the
+   * model was cut off by its output limit and could not recover; every other
+   * failure is `failure`.
+   */
+  stopReason?: Extract<RunStopReason, "failure" | "turn_limit" | "token_truncated">;
+  type: "run.failed";
+}
 
 export interface SessionRunEvent {
   createdAt: string;

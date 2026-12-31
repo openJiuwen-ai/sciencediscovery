@@ -268,7 +268,11 @@ describe("run with --effort / --thinking", () => {
       });
       const result = await run({});
       assert.equal(result.exitCode, status === "completed" ? 0 : status === "cancelled" ? 130 : 1);
-      assert.deepEqual(cursors, status === "failed" || status === "cancelled" ? [0] : [0, 8]);
+      // Every finished run is replayed once more, resuming after the last frame
+      // the live stream delivered, to recover its structured terminal event: a
+      // cancellation carries `stopReason` and the reply produced before the
+      // cancel just as a failure carries its own outcome.
+      assert.deepEqual(cursors, [0, 8]);
       const events = serve.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
       const summary = events.find((event) => event.type === "result");
       assert.equal(summary.status, status === "running" ? "failed" : status);
@@ -286,6 +290,106 @@ describe("run with --effort / --thinking", () => {
       }
     });
   }
+
+  test("#3171 a disconnected run keeps the persisted stop reason and reply instead of reporting a bare failure", async (t) => {
+    const serve = mockServe(t, false);
+    t.mock.method(ControlPlaneClient.prototype, "getRun", async () => ({ status: "failed", error: "Agent exceeded maxTurns=2" }));
+    let subscription = 0;
+    t.mock.method(globalThis, "fetch", async (input: string) => {
+      const headers = { "content-type": "text/event-stream" };
+      subscription += 1;
+      // The live stream drops before the terminal event; the replay resumes
+      // after the last delivered frame (4) and carries only the terminal one.
+      const frames = subscription === 1
+        ? 'id: 4\ndata: {"type":"agent.registered"}\n\n'
+        : 'id: 5\ndata: {"type":"run.failed","error":"Agent exceeded maxTurns=2","errorCode":"semantic-error","stopReason":"turn_limit","finalReply":{"text":"Here is my reasoning so far.","turn":1}}\n\n';
+      return new Response(frames, { headers });
+    });
+    const result = await run({});
+    assert.equal(result.exitCode, 1);
+    const events = serve.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
+    const summary = events.find((event) => event.type === "result");
+    assert.equal(summary.status, "failed");
+    assert.equal(summary.stopReason, "turn_limit", "the persisted reason survives the disconnect");
+    // The CLI `result` record carries the reply text; the turn it was produced
+    // on stays in the structured event the API persisted.
+    assert.equal(summary.finalReply, "Here is my reasoning so far.");
+    // The replay resumed after the last delivered frame, so nothing the live
+    // stream already printed is emitted a second time.
+    assert.equal(events.filter((event) => event.type === "agent.registered").length, 1);
+  });
+
+  test("#3171 a first stream that delivered no frame still replays the persisted terminal event", async (t) => {
+    const serve = mockServe(t, false);
+    t.mock.method(ControlPlaneClient.prototype, "getRun", async () => ({ status: "failed", error: "unrecovered output limit" }));
+    const cursors: number[] = [];
+    t.mock.method(globalThis, "fetch", async (input: string) => {
+      cursors.push(Number(new URL(input).searchParams.get("after")));
+      // The live subscription fails before it delivers a frame. That leaves the
+      // cursor at 0, which is not evidence that no history was persisted: the
+      // replay starts from the same cursor and carries the terminal event.
+      if (cursors.length === 1) throw new Error("fixture connection refused");
+      const frames = 'id: 3\ndata: {"type":"run.failed","error":"unrecovered output limit","errorCode":"output-limit","stopReason":"token_truncated","finalReply":{"text":"The first half of the answer","turn":1}}\n\n';
+      return new Response(frames, { headers: { "content-type": "text/event-stream" } });
+    });
+    const result = await run({});
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(cursors, [0, 0], "the replay resumes from the cursor the empty live stream left");
+    const summary = serve.stdout.join("").trim().split("\n").map((line) => JSON.parse(line)).find((event) => event.type === "result");
+    assert.equal(summary.stopReason, "token_truncated", "the persisted reason is not lost to the empty first stream");
+    assert.equal(summary.finalReply, "The first half of the answer");
+  });
+
+  test("#3171 a disconnected cancelled run recovers the reply produced before the cancel", async (t) => {
+    const serve = mockServe(t, false);
+    t.mock.method(ControlPlaneClient.prototype, "getRun", async () => ({ status: "cancelled" }));
+    let subscription = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+      subscription += 1;
+      const headers = { "content-type": "text/event-stream" };
+      const frames = subscription === 1
+        ? 'id: 6\ndata: {"type":"assistant.delta","delta":"Let me look"}\n\n'
+        : 'id: 7\ndata: {"type":"run.cancelled","reason":"Run cancelled","runId":"run","stopReason":"cancelled","finalReply":{"text":"Let me look","turn":1}}\n\n';
+      return new Response(frames, { headers });
+    });
+    const result = await run({});
+    assert.equal(result.exitCode, 130);
+    const events = serve.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
+    const summary = events.find((event) => event.type === "result");
+    assert.equal(summary.status, "cancelled");
+    assert.equal(summary.stopReason, "cancelled");
+    assert.equal(summary.finalReply, "Let me look", "the persisted cancellation carries the reply; the bare synthetic one would report null");
+    assert.equal(events.filter((event) => event.type === "run.cancelled").length, 1, "the replayed event is the only terminal cancellation");
+  });
+
+  test("#3171 a replay that delivered the terminal frame and then broke off is not completed with a second terminal event", async (t) => {
+    const serve = mockServe(t, false);
+    t.mock.method(ControlPlaneClient.prototype, "getRun", async () => ({ status: "failed", error: "Agent exceeded maxTurns=2" }));
+    let subscription = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+      subscription += 1;
+      const headers = { "content-type": "text/event-stream" };
+      if (subscription === 1) return new Response('id: 4\ndata: {"type":"agent.registered"}\n\n', { headers });
+      // The replay emits the terminal frame, then the connection resets before
+      // the body ends.
+      let delivered = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (delivered) throw new Error("fixture connection reset");
+          controller.enqueue(new TextEncoder().encode('id: 5\ndata: {"type":"run.failed","error":"Agent exceeded maxTurns=2","errorCode":"semantic-error","stopReason":"turn_limit","finalReply":{"text":"Here is my reasoning so far.","turn":1}}\n\n'));
+          delivered = true;
+        },
+      }, { highWaterMark: 0 });
+      return new Response(body, { headers });
+    });
+    const result = await run({});
+    assert.equal(result.exitCode, 1);
+    const events = serve.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(events.filter((event) => event.type === "error").length, 1, "the failure is reported once, not once from the replay and once from the synthetic fallback");
+    const summary = events.find((event) => event.type === "result");
+    assert.equal(summary.stopReason, "turn_limit", "the structured outcome the replay delivered survives the reset that followed it");
+    assert.equal(summary.finalReply, "Here is my reasoning so far.");
+  });
 
   test("without either flag the session's thinking is neither read nor written", async (t) => {
     const serve = mockServe(t);

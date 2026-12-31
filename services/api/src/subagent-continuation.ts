@@ -1,7 +1,9 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
-import type { Subagent } from "@sciencediscovery/schema";
+import type { RunFailureCode, Subagent } from "@sciencediscovery/schema";
+
+import { classifyRunFailure, stopReasonOfFailure } from "./run-failure.js";
 
 const FAILURE_STATUSES = new Set<Subagent["status"]>(["cancelled", "failed", "timed_out"]);
 
@@ -58,4 +60,29 @@ export function settleSubagentContinuation(previous: Subagent, current: Subagent
     ...(previous.resultValidation ? { resultValidation: previous.resultValidation } : {}),
     ...(previous.stopReason ? { stopReason: previous.stopReason } : {}),
   };
+}
+
+/** How a continuation run ended, with the fields its terminal event carries. */
+export type ContinuationRunOutcome =
+  | { error: string; errorCode: RunFailureCode; status: "failed"; stopReason: "failure" | "turn_limit" | "token_truncated" }
+  | { status: "cancelled" }
+  | { status: "completed" };
+
+/**
+ * How a continuation run ended, for the terminal event it emits. `runSubagent`
+ * records a child failure — a timeout, the turn cap, a failed result
+ * validation, a cancellation — on the child and returns normally, and
+ * `settleSubagentContinuation` folds a previous task's failure back into a
+ * record whose wake turn closed normally, so neither the call returning nor
+ * the record's status can decide the event: the wake turn's own status can,
+ * and the record stands in only when that is unknown.
+ */
+export function continuationRunOutcome(child: Subagent, turnStatus: Subagent["status"] | undefined): ContinuationRunOutcome {
+  const outcome = turnStatus ?? child.status;
+  if (outcome === "cancelled") return { status: "cancelled" };
+  if (outcome !== "completed") {
+    const error = child.error ?? `Subagent ${child.input.description} ${outcome}`;
+    return { error, errorCode: classifyRunFailure(error), status: "failed", stopReason: stopReasonOfFailure(error) };
+  }
+  return { status: "completed" };
 }

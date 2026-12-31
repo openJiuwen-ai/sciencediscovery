@@ -19,7 +19,7 @@ const { test } = createTest(import.meta.url, {
 import assert from "node:assert/strict";
 
 
-import { classifyRunFailure, runFailureMessage } from "./run-failure.js";
+import { classifyRunFailure, isOutputTruncationFailure, isTurnLimitFailure, runFailureMessage, stopReasonOfFailure } from "./run-failure.js";
 import { ApiStatusError } from "./http/api-status-error.js";
 
 test("run failures classify into stable codes", () => {
@@ -332,4 +332,22 @@ test("context-window overflows classify as their own typed failure", () => {
     classifyRunFailure(new Error("interaction round execution failed; adapter failure context-window-exceeded")),
     "context-window-exceeded",
   );
+});
+
+test("a run that ran out of model turns is told apart from a broken run", () => {
+  assert.equal(isTurnLimitFailure(new Error("Agent exceeded maxTurns=24")), true);
+  assert.equal(stopReasonOfFailure(new Error("Agent exceeded maxTurns=24")), "turn_limit");
+  assert.equal(stopReasonOfFailure(new Error("Model request failed with status 500")), "failure");
+  assert.equal(stopReasonOfFailure(undefined), "failure");
+});
+
+test("a reply the output limit cut off is told apart from a broken run, on every executor's wording", () => {
+  // Each executor reports an unrecovered truncation with its own sentence.
+  assert.equal(stopReasonOfFailure(new Error("Native agent ended with an unrecovered output limit: the model was cut off by max_tokens")), "token_truncated");
+  assert.equal(stopReasonOfFailure(new Error("Swarm ended with an unrecovered output limit")), "token_truncated");
+  assert.equal(stopReasonOfFailure(new Error("The model reached its output limit before completing the response (finish_reason=length).")), "token_truncated");
+  assert.equal(isOutputTruncationFailure(new Error("Swarm ended with an unrecovered output limit")), true);
+  // The turn limit is read first: its sentence is a limit of a different kind.
+  assert.equal(stopReasonOfFailure(new Error("Agent exceeded maxTurns=24")), "turn_limit");
+  assert.equal(stopReasonOfFailure(new Error("Model request failed with status 500")), "failure");
 });

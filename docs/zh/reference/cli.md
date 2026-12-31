@@ -95,6 +95,32 @@ Agent 生成的文件位于：
 
 为准。
 
+### 最终回复与终止原因
+
+JSONL 模式下最后一行是 `result` 记录。其中两个字段供程序评分或归档答案使用，其余字段供人阅读。
+
+| 字段 | 含义 |
+| --- | --- |
+| `stopReason` | 任务为何结束，取值 `completed`、`no_answer`、`token_truncated`、`turn_limit`、`failure`、`timeout`、`cancelled` 之一。请直接读取该字段，不要解析提示文案。 |
+| `finalReply` | 主 Agent 的最终回复：**仅最后一个模型轮次**的文本；该轮没有文本时为 `null`。之前的轮次、工具输出和思考过程都不会混入。 |
+| `content` | 整个任务所有助手文本拼接而成，仅供展示。模型先建议 A、调用工具后改选 B 时，这里两者都有；模型没有作答时，这里是一条系统提示。不要用它评分。 |
+
+Issue 中要求的两种输出形态：
+
+模型先建议 A、调用工具后改选 B：
+
+```json
+{"type":"result","status":"completed","stopReason":"completed","finalReply":"我选择 B。","content":"我建议 A。我选择 B。","error":null}
+```
+
+任务结束但模型没有给出回复：
+
+```json
+{"type":"result","status":"completed","stopReason":"no_answer","finalReply":null,"content":"The run completed without a text response.","error":null}
+```
+
+`stopReason` 来自终止事件（`run.completed`、`run.failed` 或 `run.cancelled`）。`timeout` 由 CLI 在任务超出 `--timeout` 时写入；失败的任务在 `error` 中保留更细的错误码，同时 `stopReason` 为 `failure`；达到模型轮次上限的任务报告 `turn_limit`。使用 Native 执行器时，被 Token 上限截断的轮次会在同一轮内续写，因此续写成功的回复为 `completed`。模型未完成的回复（被输出上限截断且没有执行器续写成功）在 `run.failed` 上报告 `token_truncated`，并在 `finalReply` 中携带目前已产出的回复文本；`no_answer` 表示任务结束时没有任何回复。
+
 ### 思考与推理力度
 
 `--thinking` 与 `--effort` 设置本次运行所用模型的思考方式。与 `--model` 一样，选择会保存在本次运行所在的会话上。

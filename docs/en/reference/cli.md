@@ -93,6 +93,32 @@ For exact options in the current build, use:
 ./ScienceDiscovery run --help
 ```
 
+### Final reply and stop reason
+
+In JSONL mode the last line is a `result` record. Two of its fields are meant for a program that grades or records the answer; the rest describe the run for a person.
+
+| Field | Meaning |
+| --- | --- |
+| `stopReason` | Why the run stopped, as one of `completed`, `no_answer`, `token_truncated`, `turn_limit`, `failure`, `timeout`, `cancelled`. Read this instead of parsing a message. |
+| `finalReply` | The main agent's final reply: the text of its **last model turn only**, or `null` when that turn produced no text. Earlier turns, tool output and thinking are never part of it. |
+| `content` | Every assistant text of the run joined together, kept for display. When the model suggested A, called a tool and then chose B, this holds both; when the model never answered, this is a system notice. Do not grade it. |
+
+The two shapes the issue asks for:
+
+A model that suggested A, called a tool and then chose B:
+
+```json
+{"type":"result","status":"completed","stopReason":"completed","finalReply":"I choose B.","content":"I suggest A. I choose B.","error":null}
+```
+
+A run that ended with no reply from the model:
+
+```json
+{"type":"result","status":"completed","stopReason":"no_answer","finalReply":null,"content":"The run completed without a text response.","error":null}
+```
+
+`stopReason` comes from the terminal event (`run.completed`, `run.failed` or `run.cancelled`). `timeout` is set by the CLI itself when the run exceeded `--timeout`; a failed run keeps `failure` alongside the finer `error` code, and a run that ran out of model turns reports `turn_limit`. With the Native executor, a turn cut off by the token limit is continued inside the same turn, so a reply that is rescued reads `completed`. A reply the model never finished — the output limit cut it off and no executor recovered it — reads `token_truncated` on `run.failed`, alongside the reply text produced so far in `finalReply`; `no_answer` means the run ended without a reply at all.
+
 ### Thinking and reasoning effort
 
 `--thinking` and `--effort` set thinking for the model the run uses. Like `--model`, the choice is saved on the run's session.
