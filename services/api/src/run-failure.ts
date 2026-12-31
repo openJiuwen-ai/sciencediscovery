@@ -107,6 +107,15 @@ export function classifyRunFailure(error: unknown): RunFailureCode {
   if (error instanceof Error && "code" in error && error.code === "context-window-exceeded") {
     return "context-window-exceeded";
   }
+  // The run spent its per-run model-turn budget (#3168). The executors report
+  // it as `Agent exceeded maxTurns=N` (native loop, Hyperbot gateway) and a
+  // typed `code` may already carry the stable word. Match both so the caller
+  // can branch on `turn-limit` without parsing the sentence.
+  if (error instanceof Error && "code" in error && error.code === "turn-limit") {
+    return "turn-limit";
+  }
+  const rawForTurnLimit = error instanceof Error ? error.message : String(error ?? "");
+  if (/agent exceeded maxturns=\d+/i.test(rawForTurnLimit)) return "turn-limit";
   // Read from the message as written: a code is an identifier, and one of them
   // (`SESSION_MODEL_UNAVAILABLE`) is upper snake, so lowercasing before this would make
   // it unrecognisable. Everything below reads the lowered copy it always has.

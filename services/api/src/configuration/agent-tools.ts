@@ -29,6 +29,9 @@ export const CONFIGURATION_TOOL_PARAMETERS = Type.Object({
 
 /** Main Agent only. User decisions and credentials remain separate channels. */
 export function createConfigurationAgentTools(input: { store: SessionStore; sessionId: string; runId: string; beginExternalWait?: () => () => void; onWaitReady?: () => Promise<void>;
+  /** #3168: when the run may not wait on a person, a propose is refused before
+   *  a choice card or pending configuration record is created. */
+  disableHumanInput?: boolean;
   activateConnector?: (record: ConfigurationRecord, receipt: ConfigurationApplyReceipt) => Promise<ConfigurationActivationEvidence> }): AgentTool[] {
   const { store, sessionId, runId } = input;
   const framework = configurationFramework(store);
@@ -38,6 +41,15 @@ export function createConfigurationAgentTools(input: { store: SessionStore; sess
     return { bounded: true, content: [{ type: "text" as const, text }], ...(value.action ? { details: { configurationAction: value.action } } : {}) };
   };
   const propose = async (args: Static<typeof CONFIGURATION_TOOL_PARAMETERS>, signal?: AbortSignal) => {
+    // #3168: a propose creates a user choice card and parks the run until a
+    // person answers. With human input disabled the run may do neither, so
+    // refuse up front — before any record, card or wait exists.
+    if (input.disableHumanInput) {
+      return { content: [{ type: "text", text: JSON.stringify({
+        status: "refused",
+        instruction: "Human input is disabled for this run, so a configuration choice card cannot be shown. Do not propose a setting change; continue with the current configuration or explain what is blocked.",
+      }) }] };
+    }
     if (args.reason !== undefined) string(args.reason, "reason", 1000);
     const id = string(args.capabilityId, "capabilityId", 100) as ConfigurationCapabilityId;
     const values = framework.service.registry.agentValues(id, args.values);

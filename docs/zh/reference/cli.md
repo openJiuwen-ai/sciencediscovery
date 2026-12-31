@@ -191,6 +191,18 @@ done
 **Hyperbot 的 fixed 路由不支持这两个选项。** 当执行器为 Hyperbot 且未设置 `SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN` 时，模型调用经由 Hyperbot 宿主执行，宿主按自身部署设置重试，本地网关看不到本次运行的策略。在该路由上，`run` 会在创建运行之前以 `400` 拒绝 `--model-retries` 或 `--no-auxiliary-calls`。Hyperbot 的 gateway 路由（设置了 `SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN`）与 JiuwenSwarm 均会执行这两项约束。
 
 不用 CLI 也能设置同一策略：在 JSON 输入对象或 `POST /api/sessions/:sessionId/runs` 的请求体中传入 `modelCallPolicy`，形如 `{ "disableAuxiliaryCalls": true, "modelRequestRetries": 0 }`。CLI 选项优先于输入对象；未知字段或越界取值会得到 `400`，运行会把实际生效的策略记录在 `modelCallPolicy` 中。
+### 按运行约束 Agent 行为
+
+四个选项只约束本次运行的主 Agent，不修改会话或服务设置。它们随运行请求的 `agentLimits` 发送并冻结在运行记录上，因此同一会话的下一次运行仍按会话默认值启动（默认行为不变）。
+
+| 选项 | 作用 |
+| --- | --- |
+| `--max-turns <n>` | 模型轮数达到 `n`（`1`–`128`）后停止本次运行，运行以 `turn-limit` 码失败 |
+| `--allowed-tools <a,b>` | 只向模型提供这些工具（逗号分隔，精确名称） |
+| `--no-subagents` | 不提供子 Agent 工具（`task`、`list_specialists`、`propose_remote_job`） |
+| `--no-human-input` | 从不等待权限卡片：需要卡片的能力立即被拒绝；非交互运行不再需要 `--auto-approve` |
+
+达到 `--max-turns` 上限的运行以 `failed` 结束，并在 `run.failed` 事件上带 `errorCode: "turn-limit"`。执行器无法满足的约束会在运行启动前以 HTTP 400 拒绝（例如 JiuwenSwarm 执行器上的 `--max-turns`，或 Hyperbot 固定路由上的 `--allowed-tools`）。
 
 ### 本地源码模式
 

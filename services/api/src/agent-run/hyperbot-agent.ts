@@ -1068,7 +1068,7 @@ class HyperbotAgent implements NativeAgentHandle {
       }
       if (settled.state !== "succeeded" || !settled.output) {
         if (!modelGatewayFailure && this.enforcedMaxModelTurns !== undefined && taskModelTurns >= this.enforcedMaxModelTurns) {
-          throw new Error(`Agent exceeded maxTurns=${this.enforcedMaxModelTurns}`);
+          throw Object.assign(new Error(`Agent exceeded maxTurns=${this.enforcedMaxModelTurns}`), { code: "turn-limit" });
         }
         throw new Error(modelGatewayFailure ?? `Hyperbot execution ended with ${settled.error ?? settled.state}`);
       }

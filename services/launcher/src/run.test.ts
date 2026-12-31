@@ -22,7 +22,7 @@ import { join, resolve } from "node:path";
 
 import { envFileArgument } from "./cli.js";
 import { parseInvocation, USAGE } from "./cli-options.js";
-import { runCommand, thinkingChanges, thinkingRefusal, buildInferenceOverride } from "./run.js";
+import { runCommand, thinkingChanges, thinkingRefusal, buildInferenceOverride, buildAgentLimits } from "./run.js";
 import { ControlPlaneClient, type SessionThinkingControls } from "./control-plane-client.js";
 import type { ServeSettings } from "./serve.js";
 
@@ -154,6 +154,24 @@ describe("run option parsing", () => {
   test("an effort with thinking off or auto is a contradiction, not a guess", () => {
     assert.throws(() => parseInvocation(["run", "--effort", "high", "--thinking", "off", "q"], {}, cwd), /needs thinking on/);
     assert.throws(() => parseInvocation(["run", "--thinking", "auto", "--effort", "high", "q"], {}, cwd), /needs thinking on/);
+  });
+
+  // #3168: the CLI flags are assembled into the run's `agentLimits` request field.
+  test("buildAgentLimits maps the four run flags to the request field", () => {
+    const settings = { stdin: false, autoApprove: false };
+    assert.equal(buildAgentLimits(settings, {}), undefined, "no flags means no limits");
+    assert.deepEqual(
+      buildAgentLimits({ ...settings, maxTurns: 3, allowedTools: "web_search, read_file", noSubagents: true, noHumanInput: true }, {}),
+      { maxModelTurns: 3, allowedToolNames: ["web_search", "read_file"], disableSubagents: true, disableHumanInput: true },
+    );
+    // Blank tool names are dropped, and the whole thing stays absent when nothing remains.
+    assert.equal(buildAgentLimits({ ...settings, allowedTools: "  , " }, {}), undefined);
+    assert.deepEqual(buildAgentLimits({ ...settings, allowedTools: "web_search" }, {}), { allowedToolNames: ["web_search"] });
+    // JSON input may carry agentLimits; an explicit flag wins over it.
+    assert.deepEqual(
+      buildAgentLimits({ ...settings, maxTurns: 2 }, { agentLimits: { maxModelTurns: 9, disableSubagents: true } }),
+      { maxModelTurns: 2, disableSubagents: true },
+    );
   });
 });
 

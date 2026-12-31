@@ -669,7 +669,7 @@ export class AgentLoop<TMessage extends RuntimeMessage, TModelInput, TUsage> {
       // subagent reach its parent looking successful (#1106). The message carries
       // the bound so the failure classifier can name the budget, and the catch
       // block below records the terminal transition.
-      throw new Error(`Agent exceeded maxTurns=${this.options.maxModelTurns}`);
+      throw Object.assign(new Error(`Agent exceeded maxTurns=${this.options.maxModelTurns}`), { code: "turn-limit" });
     } catch (error) {
       this.transition(signal.aborted ? "cancelled" : "failed", this.state.turn);
       throw error;

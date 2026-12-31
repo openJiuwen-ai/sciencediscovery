@@ -15,7 +15,7 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, symlink } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -504,4 +504,213 @@ test("governed download of a chunked response reports no total and never claims 
   assert.equal(completed.state, "completed");
   assert.equal(completed.progress.bytesDownloaded, 2 * chunk.length);
   assert.equal(completed.progress.totalBytes, undefined);
+});
+
+test("governed download refuses a card-requiring download for a run that may not wait, and still downloads one the session authorizes (#3168)", async (context) => {
+  // denyHumanInput changes exactly one outcome: a download that would have
+  // raised a permission card is refused up front, leaving no plan and no
+  // pending request. A download the session authorizes without a person —
+  // always_allow, or a matching grant the user already made — is untouched.
+  const dataDir = resolve(process.cwd(), ".tmp", `artifact-deny-human-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const model = await store.createModel({
+    apiToken: "token", baseUrl: "https://models.example.test/v1", model: "model", name: "Model", vision: false,
+  });
+  const project = await store.createProject("Artifacts");
+  const registry = createBuiltinMcpSourceRegistry();
+  const gateway = unusedTransport();
+  const broker = new McpGovernanceBroker(dataDir, store, registry, new McpSourceCatalog(registry, gateway), gateway);
+  const bytes = Buffer.from("%PDF-1.4\nverified artifact\n");
+  const result: McpToolResult = {
+    artifacts: [{
+      attribution: "NCBI",
+      checksum: { algorithm: "sha256", value: createHash("sha256").update(bytes).digest("hex") },
+      expectedBytes: bytes.length, format: "pdf", id: "candidate-1", kind: "paper", license: "public-domain",
+      logicalName: "record.pdf", mimeType: "application/pdf", sourceId: "pubmed", sourceRecordId: "12524540",
+      sourceUrl: "https://eutils.ncbi.nlm.nih.gov/artifacts/record.pdf",
+    }],
+    attribution: "NCBI", license: "public-domain", records: [], retrievedAt: new Date().toISOString(),
+    sourceId: "pubmed", toolId: "search", untrusted: true, warnings: [],
+  };
+  const normalizedResult = await broker.cas.put(JSON.stringify(result));
+  const requestRef = await broker.cas.put("{}");
+  const timestamp = new Date().toISOString();
+  const managerFor = async (approvalMode: "ask_for_dangerous" | "always_allow") => {
+    const session = await store.createSession(project.id, `Download ${approvalMode}`, model.id, { approvalMode });    const invocation: McpInvocation = {
+      adapterVersion: "1", attempts: [], attribution: "NCBI", cache: { hit: false, key: "test", scope: "session" },
+      finishedAt: timestamp, id: `mcp-invocation-${approvalMode}`, license: "public-domain", normalizedResult,
+      projectId: project.id, request: requestRef, resultCount: 0, sessionId: session.id, sourceId: "pubmed",
+      startedAt: timestamp, status: "succeeded", toolCallId: "call-1", toolId: "search", transport: "mcp", turnId: "turn-1",
+    };
+    await store.appendMcpInvocation(invocation);
+    const manager = new GovernedDownloadManager(store, registry, broker,
+      async () => new Response(bytes, { headers: { "content-length": String(bytes.length), "content-type": "application/pdf" }, status: 200 }),
+      1024);
+    return { invocation, manager, session };
+  };
+
+  // 1. ask_for_dangerous: the download would raise a card, so a run that may
+  //    not wait on a person is refused with nothing persisted.
+  const asking = await managerFor("ask_for_dangerous");
+  const refused = await asking.manager.prepare(asking.session.id, {
+    candidateId: "candidate-1", destination: { path: "downloads/record.pdf", type: "workspace" },
+    mcpInvocationId: asking.invocation.id,
+  }, { denyHumanInput: true });
+  assert.equal(refused.refusedByHumanInput, true);
+  assert.equal(refused.permissionRequest, undefined, "no card request is produced");
+  assert.equal(refused.job, undefined, "no download job is created");
+  assert.deepEqual(await store.listArtifactPlans(asking.session.id), [], "no plan is appended for a refused download");
+  assert.deepEqual(store.listPermissionRequests(asking.session.id), [], "no pending permission request is left behind");
+
+  // The same session without the limit still asks, which is what makes the
+  // refusal above the limit's doing and not a broken permission path.
+  const asked = await asking.manager.prepare(asking.session.id, {
+    candidateId: "candidate-1", destination: { path: "downloads/record.pdf", type: "workspace" },
+    mcpInvocationId: asking.invocation.id,
+  });
+  assert.ok(asked.permissionRequest, "without denyHumanInput the card-requiring download asks");
+
+  // 2. always_allow: nothing would need a person, so the limit changes nothing
+  //    and the download is approved and started as usual.
+  const blanket = await managerFor("always_allow");
+  const approved = await blanket.manager.prepare(blanket.session.id, {
+    candidateId: "candidate-1", destination: { path: "downloads/record.pdf", type: "workspace" },
+    mcpInvocationId: blanket.invocation.id,
+  }, { denyHumanInput: true });
+  assert.equal(approved.refusedByHumanInput, undefined, "an always_allow download is not refused");
+  assert.equal(approved.plan.state, "approved");
+  assert.equal(approved.permissionRequest, undefined);
+  assert.ok(approved.job, "the authorized download starts");
+
+  // 3. A matching grant the user already made answers without a card too:
+  //    the earlier question, allowed for matching requests, covers a later
+  //    download from the same source, limit or no limit.
+  await store.decidePermissionRequest(asked.permissionRequest.id, "allow_matching");
+  const granted = await asking.manager.prepare(asking.session.id, {
+    candidateId: "candidate-1", destination: { path: "downloads/record-granted.pdf", type: "workspace" },
+    mcpInvocationId: asking.invocation.id,
+  }, { denyHumanInput: true });
+  assert.equal(granted.refusedByHumanInput, undefined, "a standing grant answers the download without a card");
+  assert.equal(granted.plan.state, "approved");
+  assert.ok(granted.job, "the granted download starts");
+
+  // 4. The decision is asked once. Under always_allow the authorization is
+  //    recorded by that single answer; a second question would duplicate it.
+  const authorizations = (await store.listPermissionAuthorizations(blanket.session.id));
+  assert.equal(authorizations.length, 1, "always_allow records exactly one authorization for the download");
+  assert.equal(authorizations[0]?.id, approved.plan.permissionAuthorizationId, "the plan is approved by that record");
+
+  // 5. A plan an earlier run left waiting on a card must not be handed back as
+  //    a pending question to a run that may not wait: it is refused, and the
+  //    stored plan and its request stay untouched for a run that may wait.
+  const askingAgain = await managerFor("ask_for_dangerous");
+  const left = await askingAgain.manager.prepare(askingAgain.session.id, {
+    candidateId: "candidate-1", destination: { path: "downloads/left.pdf", type: "workspace" },
+    mcpInvocationId: askingAgain.invocation.id,
+  });
+  assert.ok(left.permissionRequest);
+  const reused = await askingAgain.manager.prepare(askingAgain.session.id, {
+    candidateId: "candidate-1", destination: { path: "downloads/left.pdf", type: "workspace" },
+    mcpInvocationId: askingAgain.invocation.id,
+  }, { denyHumanInput: true });
+  assert.equal(reused.refusedByHumanInput, true, "a plan still waiting on a person is refused");
+  assert.equal(reused.permissionRequest, undefined, "the pending card is not handed to the run");
+  assert.equal(reused.plan.id, left.plan.id, "the stored plan is returned untouched");
+  assert.equal(store.getPermissionRequest(left.permissionRequest.id)?.state, "pending", "the earlier question is still open for a run that may wait");
+
+  // The downloads approved above run in the background. Let them reach a terminal
+  // state before the test ends, so the cleanup hook does not race a writer.
+  await waitForCompleted(store, blanket.session.id, approved.job!.id);
+  await waitForCompleted(store, asking.session.id, granted.job!.id);
+});
+
+test("governed download consumes a one-use grant exactly once for a run that may not wait (#3168)", async (context) => {
+  // A one-use grant is spent by the answer that uses it. With denyHumanInput
+  // the permission is asked once, so the grant pays for the download and no
+  // second question finds it gone and raises the card the run may not wait for.
+  const dataDir = resolve(process.cwd(), ".tmp", `artifact-one-use-${Date.now()}-${process.pid}`);
+  await mkdir(dataDir, { recursive: true });
+  context.after(() => rm(dataDir, { force: true, recursive: true }));
+  const store = new SessionStore(dataDir);
+  await store.load();
+  const model = await store.createModel({
+    apiToken: "token", baseUrl: "https://models.example.test/v1", model: "model", name: "Model", vision: false,
+  });
+  const project = await store.createProject("Artifacts");
+  const session = await store.createSession(project.id, "One use", model.id, { approvalMode: "ask_for_dangerous" });
+  const registry = createBuiltinMcpSourceRegistry();
+  const gateway = unusedTransport();
+  const broker = new McpGovernanceBroker(dataDir, store, registry, new McpSourceCatalog(registry, gateway), gateway);
+  const bytes = Buffer.from("%PDF-1.4\nverified artifact\n");
+  const result: McpToolResult = {
+    artifacts: [{
+      attribution: "NCBI",
+      checksum: { algorithm: "sha256", value: createHash("sha256").update(bytes).digest("hex") },
+      expectedBytes: bytes.length, format: "pdf", id: "candidate-1", kind: "paper", license: "public-domain",
+      logicalName: "record.pdf", mimeType: "application/pdf", sourceId: "pubmed", sourceRecordId: "12524540",
+      sourceUrl: "https://eutils.ncbi.nlm.nih.gov/artifacts/record.pdf",
+    }],
+    attribution: "NCBI", license: "public-domain", records: [], retrievedAt: new Date().toISOString(),
+    sourceId: "pubmed", toolId: "search", untrusted: true, warnings: [],
+  };
+  const timestamp = new Date().toISOString();
+  await store.appendMcpInvocation({
+    adapterVersion: "1", attempts: [], attribution: "NCBI", cache: { hit: false, key: "one-use", scope: "session" },
+    finishedAt: timestamp, id: "mcp-invocation-one-use", license: "public-domain",
+    normalizedResult: await broker.cas.put(JSON.stringify(result)),
+    projectId: project.id, request: await broker.cas.put("{}"), resultCount: 0, sessionId: session.id,
+    sourceId: "pubmed", startedAt: timestamp, status: "succeeded", toolCallId: "call-1", toolId: "search",
+    transport: "mcp", turnId: "turn-1",
+  });
+  const manager = new GovernedDownloadManager(store, registry, broker,
+    async () => new Response(bytes, { headers: { "content-length": String(bytes.length), "content-type": "application/pdf" }, status: 200 }),
+    1024);
+
+  // A one-use grant for this source's downloads, planted directly because the
+  // store has no API that mints one today; the request path still honours a
+  // grant an older catalog carries, which is the path under test.
+  const grantId = randomUUID();
+  (store as unknown as { catalog: { permissionGrants: Array<Record<string, unknown>> } })
+    .catalog.permissionGrants.push({
+      action: "artifact_download",
+      createdAt: new Date().toISOString(),
+      id: grantId,
+      resource: "artifact:pubmed",
+      scope: "once",
+      sessionId: session.id,
+      state: "active",
+      usesRemaining: 1,
+    });
+  assert.equal(store.listPermissionGrants().some((grant) => grant.id === grantId), true);
+
+  const spent = await manager.prepare(session.id, {
+    candidateId: "candidate-1", destination: { path: "downloads/once.pdf", type: "workspace" },
+    mcpInvocationId: "mcp-invocation-one-use",
+  }, { denyHumanInput: true });
+  assert.equal(spent.refusedByHumanInput, undefined, "the one-use grant answers without a card");
+  assert.equal(spent.plan.state, "approved");
+  assert.ok(spent.job, "the granted download starts");
+  assert.equal(spent.permissionRequest, undefined, "no card was raised");
+  assert.equal(store.listPermissionGrants().some((grant) => grant.id === grantId), false,
+    "the grant is consumed by the one answer");
+  const authorizations = await store.listPermissionAuthorizations(session.id);
+  assert.equal(authorizations.length, 1, "exactly one authorization is recorded, not one per question");
+  assert.equal(authorizations[0]?.permissionGrantId, grantId, "the record names the grant that paid");
+  assert.deepEqual(store.listPermissionRequests(session.id), [], "no pending request is left behind");
+
+  // With the grant spent, the same session now needs a card, so the limit
+  // refuses the next download instead of raising it.
+  const next = await manager.prepare(session.id, {
+    candidateId: "candidate-1", destination: { path: "downloads/twice.pdf", type: "workspace" },
+    mcpInvocationId: "mcp-invocation-one-use",
+  }, { denyHumanInput: true });
+  assert.equal(next.refusedByHumanInput, true, "with the grant spent a card would be needed, so it is refused");
+  assert.deepEqual(store.listPermissionRequests(session.id), [], "still no pending request");
+
+  // The one download this test started runs in the background; wait for it so the
+  // cleanup hook does not race the writer (ENOTEMPTY on a slow host).
+  await waitForCompleted(store, session.id, spent.job!.id);
 });

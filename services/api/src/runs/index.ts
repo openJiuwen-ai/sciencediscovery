@@ -32,6 +32,7 @@ import { assertReportCitationContract, unverifiedReportCitations } from "./repor
 import { ReportReferenceBuffer } from "./report-references.js";
 import { WebPageEvidenceGate } from "./webpage-evidence.js";
 import { createRunEventPublisher } from "./run-event-publisher.js";
+import { applyRunAgentLimits, normalizeAgentLimits, unsupportedAgentLimits } from "./agent-limits.js";
 import { materializeArtifact } from "../artifacts/materialize.js";
 import { CONFIGURATION_PENDING_STATES, configurationDecisionReady, getConfigurationInteraction, listConfigurationInteractions } from "../configuration/interaction-wait.js";
 import { persistNativeConfigurationWait } from "../configuration/runtime-bridge.js";
@@ -1390,6 +1391,14 @@ async function executeAgentRun(
         name: inferenceOverride.model ?? selectedModel.name,
       }
     : selectedModel;
+
+  // Per-run limits (#3168) must be enforceable by the executor this run picked.
+  // Refuse before any model call: a request that asked for a bound the backend
+  // cannot honor would otherwise run unbounded while the caller believes it is.
+  const unsupportedLimit = unsupportedAgentLimits(executor.name, persistedRun?.agentLimits, {
+    hyperbotFixed: executor.hyperbotMode === "fixed",
+  });
+  if (unsupportedLimit) throw new ApiStatusError(400, unsupportedLimit);
   // Remote machines are an addition, not a replacement: this run always has the
   // local runner, and each allowed machine is one more place the model may ask
   // to run. A machine that is not connected only fails the calls that name it.
@@ -2351,13 +2360,24 @@ async function executeAgentRun(
   const requestApproval: NonNullable<WorkspaceAgentOptions["requestApproval"]> = async ({ description, resource, summary, toolCallId }, signal) => {
     const wait = approvalWait(toolCallId);
     // With the run as its execution: an approval given before the run (a preflight) must not answer this question.
-    const check = await store.requestPermission(sessionId, "code", resource, summary, {
+    const askContext = {
       ...(description ? { description } : {}), executionId: runId, ...(toolCallId ? { toolCallId } : {}),
       // The limit this run waits under, so the card can state it rather than
       // leaving the wait unexplained (#1765). An executor pause that ends sooner
       // is that limit, so the card states the limit the wait actually has.
       waitTimeoutMs: wait.timeoutMs,
-    });
+    };
+    // #3168: with human input disabled this run must never wait on a person.
+    // Ask the same authority the permission runtime asks, as a dry run: a
+    // decision that needs no card (always_allow, auto, or a standing grant) is
+    // honored exactly as it would be without the limit, and only a question
+    // that would raise a card is denied — without a card, a wait, or a pending
+    // PermissionRequest nobody could answer.
+    if (persistedRun?.agentLimits?.disableHumanInput) {
+      const precheck = await store.requestPermission(sessionId, "code", resource, summary, { ...askContext, dryRun: true });
+      return precheck.allowed ? "allow_once" : "deny";
+    }
+    const check = await store.requestPermission(sessionId, "code", resource, summary, askContext);
     if (check.allowed) return "allow_once";
     responseSink.emit({ request: check.request, type: "permission.required" });
     const decided = await waitForPermissionDecision(store, check.request, wait.timeoutMs, signal, { emit, runId, sessionId }, wait.external);
@@ -2372,9 +2392,10 @@ async function executeAgentRun(
    *  The caller may omit the context entirely; the limit still applies, since
    *  the wait is a property of the run and not of what the request described.
    *  When an executor pause bounds the call, its remaining time is the limit. */
-  const withWaitLimit = <T extends { toolCallId?: string }>(context: T | undefined): T & { waitTimeoutMs: number } =>
+  const withWaitLimit = <T extends { toolCallId?: string; dryRun?: boolean }>(context: T | undefined): T & { waitTimeoutMs: number } =>
     ({ ...context, waitTimeoutMs: approvalWait(context?.toolCallId).timeoutMs }) as T & { waitTimeoutMs: number };
   const permissionRuntime = createAgentPermissionRuntime(initialPermissionEpoch, {
+    humanInputDisabled: persistedRun?.agentLimits?.disableHumanInput === true,
     beginExternalWait: (executionId) => {
       const begin = executionId ? externalWaitByExecution.get(executionId) : undefined;
       if (begin) return begin();
@@ -2557,6 +2578,7 @@ async function executeAgentRun(
       sessionId,
       store,
       turnId: runId,
+      ...(persistedRun?.agentLimits?.disableHumanInput ? { disableHumanInput: true } : {}),
     });
   const agentOptions: CreditBackedWorkspaceOptions = {
     managedEnvironmentsAvailable: runnerHealth?.scientificEnvs?.available === true,
@@ -2764,6 +2786,7 @@ async function executeAgentRun(
           store,
           suppressMemoryGraphMirror: true,
           turnId: toolCallId ?? runId,
+          ...(persistedRun?.agentLimits?.disableHumanInput ? { disableHumanInput: true } : {}),
         });
         const semanticReview = reviewerSpecialistSupportsLevel(sessionReviewerSpecialistSettings.level, "deep")
           ? createReviewAgentOptions({
@@ -3249,6 +3272,7 @@ async function executeAgentRun(
               turnId: childExecution.identity.executionId,
               workspacePathPrefix: handoff.privateWorkspacePath,
               parentSubagentId: subagent.id,
+              ...(persistedRun?.agentLimits?.disableHumanInput ? { disableHumanInput: true } : {}),
             }),
             ...(settingsSnapshot.enabledConnectorIds.includes("web") ? createWebWorkspaceTools({
               broker: webBroker,
@@ -3829,6 +3853,7 @@ async function executeAgentRun(
     ...ideaTreeTools,
     ...authorityTools,
     ...createConfigurationAgentTools({ store, sessionId, runId,
+      ...(persistedRun?.agentLimits?.disableHumanInput ? { disableHumanInput: true } : {}),
       beginExternalWait: () => {
         if (!mainExecution) throw new Error("No main AgentRun is active");
         return mainExecution.beginExternalWait();
@@ -3874,6 +3899,7 @@ async function executeAgentRun(
   if (sessionSpecialist?.allowedTools !== undefined) {
     mainProfile.toolPolicy.allowedToolNames = [...sessionSpecialist.allowedTools];
   }
+  applyRunAgentLimits(mainProfile, persistedRun?.agentLimits);
   // Chat-timing locals for the model leg: `turn_start` marks when the request is
   // about to be sent, the first `text_delta` the first token, and
   // `response_settled` the end of this turn's reply. Reset each turn so
@@ -5549,6 +5575,17 @@ async function createQueuedRunInner(
   const session = store.assertSessionWritable(sessionId);
   const wakeGeneration = store.notifications.generation(sessionId);
   if (session.archivedAt) throw new ApiStatusError(409, "Session is archived and read-only");
+  // Per-run main-Agent limits (#3168): validated before the run row exists so a
+  // malformed request is a 400 and never a half-started run. Absent stays absent.
+  const agentLimits = normalizeAgentLimits(body.agentLimits);
+  // The executor picked for this run must be able to honor every limit asked
+  // for: refusing here (before createSessionRun) turns an unenforceable request
+  // into a 400 the caller sees, instead of a 201 followed by an async failure.
+  const limitsExecutor = configuredAgentExecutor(process.env, { dataDir: store.dataDir });
+  const unsupportedLimitAtEnqueue = unsupportedAgentLimits(limitsExecutor.name, agentLimits, {
+    hyperbotFixed: limitsExecutor.hyperbotMode === "fixed",
+  });
+  if (unsupportedLimitAtEnqueue) throw new ApiStatusError(400, unsupportedLimitAtEnqueue);
   const submittedPrompt = body.content?.trim();
   const slashRefresh = submittedPrompt?.startsWith("/web-refresh ");
   const prompt = slashRefresh ? submittedPrompt!.slice("/web-refresh ".length).trim() : submittedPrompt;
@@ -5652,6 +5689,7 @@ async function createQueuedRunInner(
   const queueHeld = !store.notifications.canWake(sessionId) && existingRuns.some(isAwaitingQueueSlot);
   let run = await store.createSessionRun({
     annotationIds: body.annotationIds,
+    ...(agentLimits ? { agentLimits } : {}),
     ...(scheduleDelivery ? { scheduleDelivery } : {}),
     ...(queuedOrigin ? { clientOrigin: queuedOrigin } : {}),
     ...(queueHeld ? { directSend: true } : {}),

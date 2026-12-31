@@ -107,6 +107,8 @@ interface ResolvedInput {
   projectId?: string;
   /** `modelCallPolicy` from a JSON input object; a CLI flag overrides it. */
   modelCallPolicy?: Record<string, unknown>;
+  /** Per-run main-Agent limits carried in a JSON input object (#3168). */
+  agentLimits?: Record<string, unknown>;
 }
 
 async function readRawInput(runSettings: RunSettings): Promise<string> {
@@ -154,6 +156,27 @@ export function buildInferenceOverride(
   const model = (runSettings.inferenceModel ?? env.SCIENCE_DISCOVERY_INFERENCE_MODEL ?? "").trim() || undefined;
   const apiToken = (runSettings.inferenceToken ?? env.SCIENCE_DISCOVERY_INFERENCE_TOKEN ?? "").trim() || undefined;
   return { baseUrl, ...(model ? { model } : {}), ...(apiToken ? { apiToken } : {}) };
+}
+
+/** Assemble the per-run main-Agent limits from the CLI flags (#3168). */
+export function buildAgentLimits(
+  runSettings: Pick<RunSettings, "maxTurns" | "allowedTools" | "noSubagents" | "noHumanInput" | "stdin">,
+  input: Pick<ResolvedInput, "agentLimits">,
+): Record<string, unknown> | undefined {
+  const limits: Record<string, unknown> = {};
+  if (runSettings.maxTurns !== undefined) limits.maxModelTurns = runSettings.maxTurns;
+  const tools = splitList(runSettings.allowedTools);
+  if (tools) limits.allowedToolNames = tools;
+  if (runSettings.noSubagents) limits.disableSubagents = true;
+  if (runSettings.noHumanInput) limits.disableHumanInput = true;
+  // JSON input may carry agentLimits too; the explicit flags win.
+  const fromInput = input.agentLimits;
+  if (fromInput && typeof fromInput === "object" && !Array.isArray(fromInput)) {
+    for (const key of ["maxModelTurns", "allowedToolNames", "disableSubagents", "disableHumanInput"] as const) {
+      if (limits[key] === undefined && fromInput[key] !== undefined) limits[key] = fromInput[key];
+    }
+  }
+  return Object.keys(limits).length ? limits : undefined;
 }
 
 function buildSessionBody(input: ResolvedInput, approvalMode: string, runSettings: RunSettings): Record<string, unknown> {
@@ -247,8 +270,10 @@ export async function runCommand(context: RunContext, log: (message: string) => 
     : (runSettings.approval ?? input.approvalMode ?? "ask_for_dangerous");
   const interactive = isTty && !autoApprove;
 
-  // 非交互式 + 无 auto-approve 拒启
-  if (!interactive && !autoApprove) {
+  // 非交互式 + 无 auto-approve 拒启. `--no-human-input` means the run never
+  // waits on a person (permission prompts are auto-denied), so it needs no
+  // approval flag to run non-interactively (#3168).
+  if (!interactive && !autoApprove && !runSettings.noHumanInput) {
     const msg = "run in non-interactive mode requires --auto-approve (or --approval always_allow); otherwise the task would block on a permission prompt with no one to answer it.";
     if (outputMode === "text") process.stderr.write(`${msg}\n`);
     else emitJsonlError({ message: msg, code: "NON_INTERACTIVE_NO_AUTO_APPROVE" });
@@ -465,11 +490,13 @@ export async function runCommand(context: RunContext, log: (message: string) => 
   // forgotten once the run handlers are swapped in below.
   let run: SessionRun;
   try {
+    const agentLimits = buildAgentLimits(runSettings, input);
     run = await client.createRun(sessionId, {
       content: input.content,
       references: input.references ?? [],
       ...(Object.keys(modelCallPolicy).length ? { modelCallPolicy } : {}),
       ...(inferenceOverride ? { inferenceOverride } : {}),
+      ...(agentLimits ? { agentLimits } : {}),
     }, setupAbort.signal);
   } catch (err) {
     if (interrupted) {

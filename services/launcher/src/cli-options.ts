@@ -72,6 +72,14 @@ export interface RunSettings {
   inferenceModel?: string;
   /** `--inference-token <token>`: per-run inference credential. */
   inferenceToken?: string;
+  /** `--max-turns <n>`: per-run model-turn limit for the main Agent (#3168). */
+  maxTurns?: number;
+  /** `--allowed-tools a,b`: exact tool names the main Agent may call (#3168). */
+  allowedTools?: string;
+  /** `--no-subagents`: forbid spawning subagents for this run (#3168). */
+  noSubagents?: boolean;
+  /** `--no-human-input`: never wait on human input for this run (#3168). */
+  noHumanInput?: boolean;
 }
 
 /** Options specific to `update`; `--channel` and `--check` are rejected elsewhere. */
@@ -161,6 +169,12 @@ run options:
                            a turn (#3170)
   --serve                  Start a local service when none is reachable at
                            --host/--port, and stop it when the run ends
+  --max-turns <n>          Per-run model-turn limit for the main Agent (1-128)
+  --allowed-tools <a,b>    Exact tool names the main Agent may call this run
+  --no-subagents           Disallow spawning subagents for this run
+  --no-human-input         Never wait on human input for this run
+                           (the four per-run limits apply to this run only;
+                           they are not saved on the session)
 
 update options:
   --channel <name>         Update channel: release (default) or daily. The
@@ -256,6 +270,7 @@ const OPTIONS_WITH_VALUE = new Set([
   "--skills", "--connectors", "--approval", "--review", "--effort", "--thinking", "--token", "--output", "--timeout",
   "--model-retries",
   "--inference-url", "--inference-model", "--inference-token",
+  "--max-turns", "--allowed-tools",
   "--channel",
 ]);
 
@@ -425,6 +440,18 @@ export function parseInvocation(
         runOpts(argument).modelRetries = value;
         break;
       }
+      case "--max-turns": {
+        const raw = next();
+        const value = Number(raw);
+        if (!Number.isInteger(value) || value < 1 || value > 128) {
+          throw new Error(`${argument} must be an integer between 1 and 128`);
+        }
+        runOpts(argument).maxTurns = value;
+        break;
+      }
+      case "--allowed-tools": runOpts(argument).allowedTools = next(); break;
+      case "--no-subagents": runOpts(argument).noSubagents = true; break;
+      case "--no-human-input": runOpts(argument).noHumanInput = true; break;
       default:
         throw new Error(`Unknown option: ${String(argument)}\n\n${USAGE}`);
     }

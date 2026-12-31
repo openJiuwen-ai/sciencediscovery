@@ -9208,7 +9208,7 @@ export class SessionStore {
     action: PermissionAction,
     resourceValue: string,
     summaryValue: string,
-    context: { description?: PermissionDescription; executionId?: string; toolCallId?: string; waitTimeoutMs?: number } = {},
+    context: { description?: PermissionDescription; executionId?: string; toolCallId?: string; waitTimeoutMs?: number; dryRun?: boolean } = {},
   ): Promise<
     { allowed: true; authorization: PermissionAuthorization }
     | { allowed: false; request: PermissionRequest }
@@ -9363,6 +9363,10 @@ export class SessionStore {
       // means "not recorded", not "unlimited".
       ...(context.waitTimeoutMs === undefined ? {} : { waitTimeoutMs: context.waitTimeoutMs }),
     };
+    // #3168 (review F6): a dry run answers "would this need a card?" without
+    // appending or persisting a pending request, so a caller that is about to
+    // refuse anyway (humanInputDisabled) leaves no orphan row in the catalog.
+    if (context.dryRun) return { allowed: false, request: structuredClone(request) };
     this.catalog.permissionRequests.push(request);
     await this.saveCatalog();
     return { allowed: false, request: structuredClone(request) };
@@ -9843,6 +9847,8 @@ export class SessionStore {
      *  whose `hasApiToken` is true always has its matching secret — a crash or
      *  failure can never leave a schedulable run without it. */
     inferenceApiToken?: string;
+    /** Per-run main-Agent limits frozen at enqueue time (#3168). */
+    agentLimits?: SessionRun["agentLimits"];
     prompt: string;
     references?: ComposerReference[];
     retryOfRunId?: string;
@@ -9899,6 +9905,7 @@ export class SessionStore {
         ...(input.modelCallPolicy ? { modelCallPolicy: structuredClone(input.modelCallPolicy) } : {}),
         ...(input.directSend ? { directSend: true } : {}),
         ...(input.inferenceOverride ? { inferenceOverride: structuredClone(input.inferenceOverride) } : {}),
+        ...(input.agentLimits ? { agentLimits: structuredClone(input.agentLimits) } : {}),
         annotationIds: [...new Set(input.annotationIds ?? [])],
         createdAt: new Date().toISOString(),
         id: runId,

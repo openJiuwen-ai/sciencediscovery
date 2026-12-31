@@ -565,3 +565,91 @@ test("a lost call transport keeps the card actionable for a bounded window, then
   assert.equal(stack.releases(), 1);
   assert.equal(stack.invocations.length, 0);
 });
+
+test("disableHumanInput denies artifactDownload before prepare would persist a pending request", async () => {
+  // #3168 review F3: with human input disabled the run can never answer the
+  // download card. prepare() is asked first whether a card would be needed;
+  // when it would, the tool refuses without emitting a card or waiting.
+  const { options } = fixture();
+  options.sessionId = "session-1";
+  options.workspacePathPrefix = undefined;
+  options.disableHumanInput = true;
+  options.store = {
+    listMcpInvocations: async () => [{
+      id: "invocation-1",
+      normalizedResult: { hash: "cas-hash" },
+      sourceId: "arxiv",
+      status: "succeeded",
+    }],
+  } as unknown as McpWorkspaceToolOptions["store"];
+  options.broker = { cas: { read: async () => Buffer.from(JSON.stringify({
+    artifacts: [{ id: "candidate-1", logicalName: "paper.pdf", sourceId: "arxiv", sourceRecordId: "record-1" }],
+  })) } } as unknown as McpWorkspaceToolOptions["broker"];
+  const prepareArgs: unknown[] = [];
+  let emitted = 0;
+  options.emitPermissionRequest = () => { emitted += 1; };
+  options.artifactManager = {
+    prepare: async (...args: unknown[]) => {
+      prepareArgs.push(args[2]);
+      return { refusedByHumanInput: true, plan: { id: "unsaved" } } as never;
+    },
+  } as unknown as McpWorkspaceToolOptions["artifactManager"];
+
+  const result = await createMcpWorkspaceTools(options).artifactDownload!({
+    candidateId: "candidate-1",
+    mcpInvocationId: "invocation-1",
+  }, undefined);
+
+  assert.deepEqual(prepareArgs, [{ denyHumanInput: true }], "prepare() is told the run may not wait on a person");
+  assert.equal(emitted, 0, "no permission card is emitted");
+  assert.equal(result.status, "denied");
+  assert.equal(result.error?.code, "PERMISSION_DENIED");
+  assert.equal(result.planId, "", "a refused download has no saved plan to poll");
+  assert.equal(result.candidateId, "candidate-1");
+  assert.equal(result.sourceId, "arxiv");
+});
+
+test("disableHumanInput still downloads when the session authorizes it without a card", async () => {
+  // #3168 review F7: only a download that would need a card is refused. When
+  // prepare() reports the session authorized it (always_allow or a grant), the
+  // download proceeds exactly as it does without the limit.
+  const { options } = fixture();
+  options.sessionId = "session-1";
+  options.workspacePathPrefix = undefined;
+  options.disableHumanInput = true;
+  options.store = {
+    listMcpInvocations: async () => [{
+      id: "invocation-1",
+      normalizedResult: { hash: "cas-hash" },
+      sourceId: "arxiv",
+      status: "succeeded",
+    }],
+  } as unknown as McpWorkspaceToolOptions["store"];
+  options.broker = { cas: { read: async () => Buffer.from(JSON.stringify({
+    artifacts: [{ id: "candidate-1", logicalName: "paper.pdf", sourceId: "arxiv", sourceRecordId: "record-1" }],
+  })) } } as unknown as McpWorkspaceToolOptions["broker"];
+  const job = {
+    actualChecksum: "abc",
+    finalPath: "downloads/paper.pdf",
+    id: "job-1",
+    planId: "plan-1",
+    progress: { bytesDownloaded: 3 },
+  };
+  options.artifactManager = {
+    prepare: async (..._args: unknown[]) => ({ job, plan: { id: "plan-1" } }) as never,
+    waitForPlanTerminal: async () => ({ job, plan: { id: "plan-1" }, status: "completed" }) as never,
+  } as unknown as McpWorkspaceToolOptions["artifactManager"];
+  let released = 0;
+  options.pauseExternalWait = () => () => { released += 1; };
+
+  const result = await createMcpWorkspaceTools(options).artifactDownload!({
+    candidateId: "candidate-1",
+    mcpInvocationId: "invocation-1",
+  }, undefined);
+
+  assert.equal(result.status, "completed", "an authorized download is not refused");
+  assert.equal(result.error, undefined);
+  assert.equal(result.bytesDownloaded, 3);
+  assert.equal(result.planId, "plan-1");
+  assert.equal(released, 1, "the download waits for the plan like any other, and releases the wait once");
+});

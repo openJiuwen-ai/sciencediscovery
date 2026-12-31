@@ -753,6 +753,9 @@ export interface SessionRun {
    *  held after it ends. Absent on every ordinary run. Persisted in the run
    *  record (no migration: absent means false). */
   directSend?: boolean;
+  /** Per-run main-Agent limits frozen at enqueue time (#3168). Absent on runs
+   *  without them, which therefore behave exactly as before. */
+  agentLimits?: RunAgentLimits;
   status: SessionRunStatus;
   userMessageId?: string;
   webForceRefresh?: boolean;
@@ -1016,6 +1019,9 @@ export const RUN_FAILURE_CODES = [
   "timeout",
   "transport-error",
   "unauthorized",
+  // The main Agent spent its per-run model-turn budget (#3168). Shares the
+  // stop-reason vocabulary with #3171; the subagent twin is `turn_capped`.
+  "turn-limit",
 ] as const;
 
 /**
@@ -1189,8 +1195,33 @@ export interface InferenceOverrideRequest extends InferenceOverride {
   apiToken?: string;
 }
 
+/**
+ * Per-run limits that govern the main Agent for one run only (#3168).
+ *
+ * A caller (RL training / evaluation) can bound the model budget, restrict the
+ * tools the main agent may use, disable subagents and forbid waiting on human
+ * input, without persisting anything on the Session: a later run that omits
+ * `agentLimits` keeps its default behavior. Every field is optional; an absent
+ * field changes nothing.
+ */
+export interface RunAgentLimits {
+  /** Exact tool names the main Agent may call. Absent = unrestricted; `[]` = no tools. */
+  allowedToolNames?: string[];
+  /** Stop waiting on any human input: approvals/privilege prompts are auto-denied, not paused on. */
+  disableHumanInput?: boolean;
+  /** Forbid spawning subagents (denies `task`, `list_specialists`, `propose_remote_job`). */
+  disableSubagents?: boolean;
+  /** Maximum model turns for the main Agent (1..MODEL_TURN_CEILING). Absent = default bound. */
+  maxModelTurns?: number;
+}
+
+/** The highest `maxModelTurns` the native loop can honor (mirrors `MODEL_TURN_CEILING`). */
+export const MAX_RUN_MODEL_TURNS = 128;
+
 export interface SendMessageRequest {
   annotationIds?: string[];
+  /** Per-run limits for the main Agent (#3168). Absent keeps default behavior. */
+  agentLimits?: RunAgentLimits;
   /** Set only by the application, never by a person typing: the turn the client
    *  sent on its own, and which ending sent it. See `ClientTurnOrigin`. */
   clientOrigin?: ClientTurnOrigin;

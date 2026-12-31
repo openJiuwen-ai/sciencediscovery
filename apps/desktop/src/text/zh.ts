@@ -3774,6 +3774,7 @@ export const ZH = {
       "invalid-tool-call": "工具调用无效",
       "model-credential-missing": "模型还没有配置 API Key",
       "hyperbot-unconfigured": "Hyperbot 还未配置",
+      "turn-limit": "运行达到轮数上限",
     },
     timeout: "运行已因超时终止。建议重试，或在系统设置中检查对应的超时设置。",
     timeoutNoticeTitle: "超时提示",
@@ -3805,6 +3806,7 @@ export const ZH = {
     "invalid-tool-call": "模型生成的工具调用参数无法解析，该调用未执行，运行已停止。建议重试；若反复出现，可更换模型。",
     "model-credential-missing": "这个模型在设置里没有保存 API Key，运行无法开始。到 设置 › 模型 补上后重试。",
     "hyperbot-unconfigured": "当前版本运行在 Hyperbot 后端上，但连接信息还不完整，消息无法运行。请打开 设置 › Hyperbot 连接，补全缺少的项后重新发送。",
+    "turn-limit": "运行达到了模型轮数上限并已停止。建议把请求聚焦后重试；如果你为本次运行设置了轮数上限，可以调高它。",
     unknown: "任务未能完成，运行已停止。建议重试；若再次失败，请展开技术详情排查原因。",
     retry: "重试本轮",
     /** 卡片上的设置入口：按钮的名字就是目的地的名字，不另写一句。 */

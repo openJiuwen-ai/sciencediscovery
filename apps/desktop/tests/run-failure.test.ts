@@ -169,6 +169,7 @@ describe("failure titles and timeout guidance", () => {
       "model-credential-missing": "模型还没有配置 API Key",
       "hyperbot-unconfigured": "Hyperbot 还未配置",
       "semantic-error": "运行异常",
+      "turn-limit": "运行达到轮数上限",
     };
     const covered = [...Object.keys(titles), "SESSION_MODEL_UNAVAILABLE"].sort();
     assert.deepEqual(covered, [...RUN_FAILURE_CODES].sort(), "every class needs a title and no extra one");
@@ -359,7 +360,7 @@ describe("settings action for a failed run", () => {
   };
   // These name a retry, a provider quota, the technical details, or the
   // composer's model chooser — none is a Settings pane.
-  const noAction = ["SESSION_MODEL_UNAVAILABLE", "content-policy", "context-window-exceeded", "invalid-tool-call", "rate-limited", "semantic-error", "server-error", "stream-dropped", "stream-unreadable"];
+  const noAction = ["SESSION_MODEL_UNAVAILABLE", "content-policy", "context-window-exceeded", "invalid-tool-call", "rate-limited", "semantic-error", "server-error", "stream-dropped", "stream-unreadable", "turn-limit"];
 
   it("maps exactly the classes whose own sentence names a settings pane", () => {
     const covered = [...Object.keys(action), ...noAction].sort();

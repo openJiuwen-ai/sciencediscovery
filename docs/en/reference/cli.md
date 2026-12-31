@@ -189,6 +189,24 @@ Once no layer will resend the turn — the budget is spent, or the gateway decli
 **Hyperbot's fixed route does not support these options.** When the executor is Hyperbot and `SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN` is unset, model calls go through the Hyperbot host, which retries under its own deployment settings; no local gateway sees the run's policy. `run` refuses `--model-retries` or `--no-auxiliary-calls` with a `400` before a run is created on that route. The Hyperbot gateway route (`SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN` set) and JiuwenSwarm enforce both.
 
 The same policy is available without the CLI: pass `modelCallPolicy` as `{ "disableAuxiliaryCalls": true, "modelRequestRetries": 0 }` on the JSON input object or on `POST /api/sessions/:sessionId/runs`. A CLI flag overrides the input object, an unknown field or an out-of-range value is a `400`, and the run records what it was given in `modelCallPolicy`.
+### Per-run agent limits
+
+Four flags bound this run's main Agent without changing the session or the
+service. They are sent as `agentLimits` on the run request and frozen on the
+run row, so a later run on the same session starts from the session defaults
+again (the default behavior is unchanged).
+
+| Option | Effect |
+| --- | --- |
+| `--max-turns <n>` | Stop the run after `n` model turns (`1`–`128`); the run fails with the `turn-limit` code |
+| `--allowed-tools <a,b>` | Offer the model only these tools (comma-separated, exact names) |
+| `--no-subagents` | Withhold the subagent tools (`task`, `list_specialists`, `propose_remote_job`) |
+| `--no-human-input` | Never wait for a permission card: a privilege that would need one is refused at once; a non-interactive run no longer needs `--auto-approve` |
+
+A run that hits `--max-turns` ends `failed` with `errorCode: "turn-limit"` on
+its `run.failed` event. Limits an executor cannot honor are rejected with HTTP
+400 before the run starts (for example `--max-turns` on the JiuwenSwarm
+executor, or `--allowed-tools` on Hyperbot's fixed route).
 
 ### Local source mode
 
