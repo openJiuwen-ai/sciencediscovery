@@ -84,7 +84,7 @@ echo registry=https://registry.npmmirror.com >> .npmrc
 
 | 命令 | 原因 |
 | --- | --- |
-| `pnpm runner:binary` | SEA 单文件打包，Linux-only（`.mjs` 在非 Linux 平台自动跳过该步） |
+| `pnpm runner:binary` | SEA 单文件打包，Linux-only（`.mjs` 在非 Linux 平台自动跳过该步）；Windows / macOS 桌面打包需由 Linux 预构建供给 `services/runner/dist/sea/`（CI 由 `binary` 任务上传 `runner-sea-*` artifact 并提供） |
 | `start-stack.sh --mode docker` | 暂无 Windows 等价物；请用 WSL 运行原 bash 脚本 |
 
 Windows 侧已知行为差异：runner 沙箱依赖（bubblewrap/seatbelt）不存在，runner 以

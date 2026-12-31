@@ -41,7 +41,7 @@ Outputs live under:
 services/runner/dist/sea/
 ```
 
-They ship with the product and are not committed to source.
+They ship with the product and are not committed to source. Both the Windows and macOS desktop installers also carry the x64/arm64 Runner SEA artifacts (remote Linux host deployment depends on them); the SEA can only be built on Linux, so a macOS build must stage them under `services/runner/dist/sea/` first — built on Linux with `pnpm runner:binary`, or downloaded from the CI `binary` job's `runner-sea-*` artifacts. `build-mac.sh` verifies them before assembly and ships them in the payload.
 
 When connecting to a remote host:
 

@@ -112,6 +112,19 @@ echo "data dir OK: $DATA_DIR"
   || die "missing services/api/dist — run the repo build (pnpm build) first, then rerun"
 echo "repo build OK"
 
+# Linux Runner SEA preflight (#2940): the Linux x64/arm64 remote-Runner
+# binaries are built ONLY on Linux (pnpm runner:binary), and the macOS
+# payload now ships them like the Windows payload does. Fail before the
+# multi-hour build when they are not staged in the checkout; CI fetches them
+# from the binary job's runner-sea-* artifacts.
+for arch_dir in linux-x64 linux-arm64; do
+  for sea_file in sciencediscovery-runner sciencediscovery-runner.json; do
+    [ -s "$REPO_ROOT/services/runner/dist/sea/$arch_dir/$sea_file" ] \
+      || die "missing Linux Runner SEA asset: services/runner/dist/sea/$arch_dir/$sea_file — SEA is built on Linux only; run pnpm runner:binary on Linux (or download the CI runner-sea-* artifacts) and copy services/runner/dist/sea/ into this checkout, then rerun"
+  done
+done
+echo "runner SEA OK: linux-x64 + linux-arm64"
+
 # --- 1. darwin shell unit tests ---------------------------------------------
 step "1. darwin shell unit tests"
 ( cd "$SHELL_ROOT" && node --experimental-strip-types --no-warnings --test test/*.test.ts ) \
@@ -135,7 +148,7 @@ echo "shell bundle fresh: $(stat -f '%Sm' "$SHELL_ROOT/dist/main.cjs")"
 
 # --- 2. assemble darwin-arm64 payload ---------------------------------------
 step "2. assemble --platform darwin-arm64"
-( cd "$SHELL_ROOT" && node scripts/assemble-backend.mjs --platform darwin-arm64 ) \
+( cd "$SHELL_ROOT" && node scripts/assemble-backend.mjs --platform darwin-arm64 --expect-runner-sea ) \
   || die "assemble-backend failed"
 [ -f "$OUT_DIR/version.json" ] || die "assemble produced no version.json"
 
@@ -228,6 +241,22 @@ for rail in "${RAILS[@]}"; do
   else
     die "3c/3d: rail '$rail' ships no Python runtime ($RAIL_VENV or $RAIL_FROZEN)"
   fi
+done
+
+# 3e. Runner SEA spot check (#2940): the payload must carry both Linux
+# remote-Runner binaries (+ .json metadata) at the node_modules path that
+# executor's loadRunnerExecutable resolves; they are ELF (Linux) binaries
+# even though they ride inside the macOS .app.
+for arch_dir in linux-x64 linux-arm64; do
+  SEA_BIN="$OUT_DIR/backend/node_modules/@sciencediscovery/runner/dist/sea/$arch_dir/sciencediscovery-runner"
+  [ -f "$SEA_BIN" ] && [ -x "$SEA_BIN" ] \
+    || die "3e: missing Linux Runner SEA binary in payload: $SEA_BIN"
+  [ -s "$SEA_BIN.json" ] \
+    || die "3e: missing Linux Runner SEA metadata in payload: $SEA_BIN.json"
+  sea_type="$(file -b "$SEA_BIN")"
+  [[ "$sea_type" == *ELF* ]] \
+    || die "3e: expected a Linux ELF Runner SEA in payload: $SEA_BIN ($sea_type)"
+  echo "3e. Runner SEA '$arch_dir' present (ELF)"
 done
 
 # [D3 P3-5] codesign --deep timing note (mac full-chain day, see design D3):

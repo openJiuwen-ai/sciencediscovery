@@ -182,9 +182,15 @@ agent 侧的坑（都写进了脚本与 build-mac.sh 的输出里，但提前知
 - 网络不通 GitHub 时：micromamba 用
   `MICROMAMBA_SOURCE=<本地副本>`（脚本仍做 SHA256 校验）；**不要**设
   `SCIENCE_AGENT_PYPI_INDEX`（镜像缺包，教训 W22）；
-- macOS runner/本机的 `base64` 解码 `--decode` 与 `-D` 同义，不用改。
+- macOS runner/本机的 `base64` 解码 `--decode` 与 `-D` 同义，不用改；
+- 本机出包前必须已把 Linux Runner SEA（`linux-x64`、`linux-arm64` 两个架构的
+  `sciencediscovery-runner` 与 `.json`）放到 `services/runner/dist/sea/`：
+  SEA 只能在 Linux 上构建（`pnpm runner:binary`），macOS 本机无法生成，
+  可从 CI `binary` 任务上传的 `runner-sea-*` artifact 下载后解压进去。
+  `build-mac.sh` 第 0 步会预检并在缺失时直接失败（#2940）。
 
 ## 故障速查
+
 
 | 症状 | 根因 | 处置 |
 | --- | --- | --- |
@@ -193,3 +199,4 @@ agent 侧的坑（都写进了脚本与 build-mac.sh 的输出里，但提前知
 | Materialize step `secret is empty or not base64`（CI） | fork 上跑 / secret 没配 / base64 带了换行 | 主仓 dispatch；重出 base64（`base64 < file` 单行） |
 | `The timestamp service is not available` 签名中途死 | Apple TSA 限流（W23a/W23b 形态） | 确认 `signIgnore` 16 条模式在位（`test/mac-sign-ignore.test.ts`）；等 15 分钟重跑 |
 | `spctl rejected` | 签名/公证链某环实际没过 | 看 build 日志里第一个 FAIL 行，别只看 spctl |
+| `missing Linux Runner SEA asset: services/runner/dist/sea/...` | macOS 本机不能构建 SEA，且未从 Linux 供给 | 在 Linux 跑 `pnpm runner:binary` 或下载 CI `runner-sea-*` artifact，解压到 `services/runner/dist/sea/` 后重跑 |

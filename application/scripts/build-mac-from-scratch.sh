@@ -168,6 +168,23 @@ else
   echo "micromamba OK: $($MICROMAMBA_BIN --version)"
 fi
 
+# --- 5b. Linux Runner SEA preflight (#2940) -----------------------------------
+# The Linux x64/arm64 remote-Runner binaries cannot be built on macOS
+# (pnpm runner:binary is Linux-only) but the macOS payload must ship them.
+# Fail early when a real build is requested; the provision-only mode
+# (FROM_SCRATCH_SKIP_BUILD=1) skips this check because build-mac.sh runs its
+# own preflight before assembling.
+if [ -z "${FROM_SCRATCH_SKIP_BUILD:-}" ]; then
+  step "5b. Linux Runner SEA preflight (Linux-built assets)"
+  for arch_dir in linux-x64 linux-arm64; do
+    for sea_file in sciencediscovery-runner sciencediscovery-runner.json; do
+      [ -s "$REPO_ROOT/services/runner/dist/sea/$arch_dir/$sea_file" ] \
+        || die "missing Linux Runner SEA asset: services/runner/dist/sea/$arch_dir/$sea_file — build on Linux with pnpm runner:binary (or download the CI runner-sea-* artifacts) and copy services/runner/dist/sea/ into this checkout"
+    done
+  done
+  echo "runner SEA OK: linux-x64 + linux-arm64"
+fi
+
 # --- 6. the full release gate --------------------------------------------------
 if [ -n "${FROM_SCRATCH_SKIP_BUILD:-}" ]; then
   step "provision complete (FROM_SCRATCH_SKIP_BUILD set — skipping packaging)"

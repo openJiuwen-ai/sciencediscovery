@@ -520,7 +520,7 @@ test("Windows distribution gate builds the native Electron installer", async () 
   assert.match(job, /uv sync --locked --extra candidates/);
   assert.match(job, /node scripts\/jiuwenswarm\.mjs setup/);
   assert.match(job, /fetch-managed-micromamba\.mjs[\s\S]*--platform win32/);
-  assert.match(job, /actions\/download-artifact@v4[\s\S]*pattern: windows-runner-sea-\*/);
+  assert.match(job, /actions\/download-artifact@v4[\s\S]*pattern: runner-sea-\*/);
   assert.match(job, /merge-multiple: true/);
   assert.match(job, /shell: bash\n\s+run: bash scripts\/package-sd-windows\.sh dist --force/,
     "the Windows gate must use the local packaging entry point with prebuilt SEA assets");
@@ -609,6 +609,28 @@ test("Windows distribution gate builds the native Electron installer", async () 
   assert.equal(singleFile.missing, "error");
   assert.equal(singleFile.retention, 7, "same retention as the zipped upload");
   assert.equal(singleFile.overwrite, false);
+});
+
+test("macOS distribution gate downloads the Linux Runner SEA from the binary job (#2940)", async () => {
+  const ci = await readFile(join(defaultRepositoryRoot, ".github", "workflows", "ci.yml"), "utf8");
+  const job = workflowJobs(ci)["macos-desktop"];
+  assert.ok(job, "macos-desktop job was not found");
+  assert.match(job, /runs-on: macos-15/);
+  assert.match(job, /needs: \[policy, l1, binary\]/);
+  assert.match(job, /needs\.policy\.outputs\.macos_desktop == 'true'/);
+  assert.match(job, /actions\/checkout@v4[\s\S]*pattern: runner-sea-\*[\s\S]*path: services\/runner\/dist\/sea[\s\S]*merge-multiple: true/,
+    "the macOS payload ships the Linux-built Runner SEA, so the job must download the binary job's artifacts before assembly");
+  // download-artifact drops Unix file modes, and build-mac.sh step 3e requires
+  // -x on both ELF binaries, so the job must restore +x after downloading.
+  assert.match(job, /merge-multiple: true[\s\S]*chmod \+x[\s\S]*services\/runner\/dist\/sea\/linux-x64\/sciencediscovery-runner[\s\S]*services\/runner\/dist\/sea\/linux-arm64\/sciencediscovery-runner/,
+    "the macOS job must restore the executable bit on both downloaded Runner SEA binaries");
+  // The producer and both desktop consumers share one artifact prefix.
+  const seaUpload = artifactUploads(workflowJobs(ci)["binary"])
+    .find((upload) => upload.artifact?.startsWith("runner-sea-"));
+  assert.ok(seaUpload, "the binary job must upload the restaged Runner SEA under runner-sea-*");
+  assert.equal(seaUpload.artifact, "runner-sea-${{ matrix.sea_dir }}");
+  assert.equal(seaUpload.missing, "error");
+  assert.equal(seaUpload.retention, 7);
 });
 
 test("the Linux binary job uploads the binary as a single file next to the zipped release", async () => {
