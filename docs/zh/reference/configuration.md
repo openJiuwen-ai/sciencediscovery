@@ -16,6 +16,7 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_PORT` | `4310` | HTTP 端口 |
 | `SCIENCE_AGENT_AUTH_TOKEN` | 首次启动生成 | 浏览器/API bearer token；不设置时使用 `<数据目录>/secrets/auth-token` 中保存的值 |
 | `SCIENCE_DISCOVERY_DATA_DIR` | 均为 `.sciencediscovery-data`：仓库启动器相对仓库根目录解析，单文件 launcher 相对当前工作目录解析 | 项目、会话、工作区、密钥、服务环境。原 `SCIENCE_AGENT_DATA_DIR` 保留为带日志的兼容回退。 |
+| `SCIENCE_AGENT_DATA_DIR` | `.sciencediscovery-data` | `SCIENCE_DISCOVERY_DATA_DIR` 的旧兼容别名；两者同时设置时以 `SCIENCE_DISCOVERY_DATA_DIR` 为准并记录该选择。API 与启动器在启动时读取。 |
 | `SCIENCE_AGENT_LOG_LEVEL` | `INFO` | 运行日志级别阈值（`DEBUG` / `INFO` / `WARNING` / `ERROR`） |
 | `SCIENCE_AGENT_LOG_DIR` | `<数据目录>/logs` | 可选日志目录覆盖；通常保持默认以随数据目录持久化 |
 | `SCIENCE_AGENT_LOG_MAX_BYTES` | `10485760` | 单个类别日志滚动前的最大字节数 |
@@ -75,8 +76,58 @@ set -a && source .env && set +a
 | `SCIENCE_AGENT_SAMPLE_SESSION` | `1` | 在没有任何会话的数据目录中写入一个示例项目与示例会话（一次已完成的分析，含过程、运行记录与工作区）。数据目录中的标记文件保证删除示例后不会再次写入；已有会话的数据目录不受影响。设为 `0` 则首次启动为空 |
 | `SCIENCE_AGENT_PAPER_PYTHON_PATH` | `<data dir>/envs/paper/bin/python` | PDF worker Python |
 | `SCIENCE_AGENT_PAPER_WORKER_PATH` | `services/paper/paper_worker.py` | PDF worker 入口 |
+| `SCIENCE_AGENT_ACCOUNTS_URL` | `https://sciencediscovery.openjiuwen.com/accounts` | HUAWEI 账号服务地址。本地 API 在签发本地控制面令牌时会向该服务校验提交的账号令牌；留空则关闭登录（自定义模型路径仍可用），并让令牌路由保持失败关闭。API 启动时读取。 |
+| `VITE_ACCOUNTS_API` | `https://sciencediscovery.openjiuwen.com/accounts`（Desktop 生产构建默认值） | Desktop 构建时内联进 `apps/desktop` 产物的账号服务地址；应与 `SCIENCE_AGENT_ACCOUNTS_URL` 指向同一部署。显式留空会构建出关闭登录的版本；修改后需重新构建 `apps/desktop`（Docker：`--build-arg VITE_ACCOUNTS_API=...`）。 |
+| `SCIENCE_AGENT_PUBLIC_PORT` | `SCIENCE_AGENT_PORT`（`4310`） | 其他进程（例如 JiuwenSwarm adapter 会把 API 移到端口 + 100）挡在 API 前面时用户访问的公开端口；只有登录链接使用它。取值 1–65535 的整数；API 启动时读取。 |
+| `SCIENCE_AGENT_LEGACY_PORT` | API HTTP 端口 + 100（默认 `4310` 时为 `4410`） | adapter 占用公开端口时，JiuwenSwarm adapter/启动器使用的内部 API 监听端口；adapter 与启动器在启动时读取。 |
+| `SCIENCE_AGENT_MODEL_CATALOG_PATH` | `resources/model-catalog/models-dev.json`（相对仓库根目录） | 模型目录 JSON 快照路径，在首次刷新目录前和打包产物中作为离线回退；Docker 镜像固定为 `/opt/sciencediscovery/resources/model-catalog/models-dev.json`。API 启动时读取。 |
+| `SCIENCE_AGENT_GATEWAY_PYTHON_PATH` | 空（自动探测） | API 通过 stdio 启动内置 Python MCP 服务（biomed、UniProt、LLM Wiki）所用的解释器。留空时依次探测 `<数据目录>/envs/gateway`（Node 启动器为 `envs/sd-services`）、旧版 `data/` 与 `services/gateway/.venv` 布局以及 `PATH` 上的 `python`；都不可用时 API 会拒绝启动这些服务并说明如何准备环境。API 启动时设置，生成子进程时解析。 |
+| `SCIENCE_AGENT_API_MAX_OLD_SPACE_MB` | `3072`（整数 256–32768） | 启动脚本与打包启动器以 `--max-old-space-size` 传给 API Node 进程的 old-space 堆预算（MiB）；启动时在 `api_heap_budget` 日志行报告。由启动路径读取，API 自身不会用它改变堆限制。 |
+| `SCIENCE_AGENT_TRACE_CHAT_TIMING` | `0` | 设为 `1` 时，一次运行从 HTTP 入口到 `run.completed` 的每个阶段都会向 `run.log` 写入一行 `chat.timing`，包含 phase、category（`code` / `queue` / `model` / `network`）、`ms` 与 `sinceEntryMs`；不记录提示词、回答、工具参数或凭证。运行时检查。 |
+| `SCIENCE_AGENT_TRAJECTORY_MAX_EVENTS` | `120000`（整数 1000–5000000） | 轨迹视图最多保留的运行事件数；超出后丢弃最旧事件，视图会说明省略了多少条。构建轨迹视图时读取。 |
+| `SCIENCE_AGENT_LLM_MAX_TOKENS` | `65536` | 经模型网关、内置 Agent 循环以及未显式指定预算的辅助调用所使用的默认输出 token 上限（`max_tokens` / `max_output_tokens`）；必须为正整数。推理模型可调高；显式调用方预算在该上限内生效。解析模型客户端策略时读取。 |
+| `SCIENCE_AGENT_LLM_WIKI_URL` | 空（内置桥接回退到 `http://127.0.0.1:8100`） | 可选的 LLM Wiki HTTP origin，需能从 API 主机访问（例如 `http://127.0.0.1:8100`，不带 `/api/v1`）。留空时使用本地默认 origin，在被访问的 Wiki 服务响应前该来源保持不可用；还需在会话数据源中启用 LLM Wiki。通过 `PUT /api/mcp/llm-wiki/settings` 保存的值会覆盖环境变量，清空保存的 URL 会恢复部署环境值。 |
+| `SCIENCE_AGENT_LLM_WIKI_TOKEN` | 空 | LLM Wiki HTTP 服务的可选 bearer token；设置后由 API 与内置桥接发送。通过 API 保存的 LLM Wiki 设置优先于环境变量。 |
+| `SCIENCE_AGENT_CONTEXT_SECTION_MAX_CHARS` | `100000` | 动态上下文装配中单个非保护 section 的最大字符数（Node 原生循环）。正整数；受保护的 Identity、Governance 与 RunContract section 永不截断。 |
+| `SCIENCE_AGENT_CONTEXT_DATA_BUDGET_CHARS` | `500000` | 动态装配中 attachment/数据上下文的总字符预算（Node 原生循环）。正整数。 |
+| `SCIENCE_AGENT_CONTEXT_ATTACHMENT_MAX_CHARS` | `200000` | 动态上下文中单个 attachment 的最大字符数（Node 原生循环）。正整数。 |
+| `SCIENCE_AGENT_CONTEXT_CONTRIBUTED_MESSAGE_BUDGET_CHARS` | `100000` | Contributor 贡献消息中字符串内容的总字符预算（Node 原生循环）。正整数。 |
+| `SCIENCE_AGENT_CONTEXT_MAX_CONTRIBUTED_MESSAGES` | `50` | 单次调用中 Contributor 贡献消息的最大数量（Node 原生循环）。正整数。 |
+| `SCIENCE_AGENT_CONTEXT_MODEL_MAX_TOKENS` | 已解析模型上下文；回退为 `131072` | 模型上下文容量（含预留输出）的 token 覆盖值（Node 原生循环）。正整数；未设置时使用已配置模型或目录上下文窗口，回退为 `131072`。 |
+| `SCIENCE_AGENT_CONTEXT_OUTPUT_RESERVE_TOKENS` | 模型策略 `maxTokens`（默认 `65536`） | 动态上下文预算中为下一次模型响应保留的 token 数（Node 原生循环）。正整数，且必须小于有效模型上下文容量。 |
+| `SCIENCE_AGENT_CONTEXT_COMPACTION_PRESSURE_PERCENT` | `80` | 有效输入容量达到该百分比时开始历史压力处理（先投射旧工具结果正文，再总结旧的已结束步骤；Node 原生循环）。整数 1–100。 |
+| `SCIENCE_AGENT_CONTEXT_COMPACTION_RETAIN_PERCENT` | `16` | 总结时原样保留的近期规范历史后缀百分比（Node 原生循环）。整数 1–100，且必须小于压力百分比。 |
+| `SCIENCE_AGENT_CONTEXT_COMPACTION_TOOL_PREVIEW_BYTES` | `2048` | 压缩已存工具结果时保留的 head/tail 预览总字节数（Node 原生循环）。正整数。 |
+| `SCIENCE_AGENT_CONTEXT_COMPACTION_SUMMARY_RETRIES` | `1` | 模型 checkpoint 未缩短源片段时在确定性裁剪前的额外重试次数（Node 原生循环）。非负整数。 |
+| `SCIENCE_AGENT_CONTEXT_WINDOW_MESSAGES` | 未设置 | 历史窗口中可选的最大调用消息数（Node 原生循环）。正整数；留空表示无显式上限，同时设置轮次上限时轮次优先。 |
+| `SCIENCE_AGENT_CONTEXT_WINDOW_ROUNDS` | 未设置 | 历史窗口中可选的最大近期用户轮次数（Node 原生循环）。正整数；同时设置消息上限时优先于消息上限。 |
+| `SCIENCE_AGENT_CONTEXT_WINDOW_TOKENS` | 未设置 | 可选的大致完整输入 token 上限，涵盖 System Prompt、工具与历史（Node 原生循环）。正整数；与模型上下文减输出预留共同决定有效输入上限。 |
+| `SCIENCE_AGENT_TOOL_OUTPUT_RETENTION_BYTES` | `8192` | 统一工具输出边界：超过该字节数的结果会获得持久化引用；正整数。 |
+| `SCIENCE_AGENT_TOOL_OUTPUT_MAX_BYTES` | `51200` | 超过该字节数的工具结果会立即以 head/tail 预览加引用的形式返回；正整数。 |
+| `SCIENCE_AGENT_TOOL_OUTPUT_MAX_LINES` | `2000` | 超过该行数的工具结果会立即以 head/tail 预览加引用的形式返回；正整数。 |
+| `SCIENCE_AGENT_TOOL_OUTPUT_READ_ADVISORY_BYTES` | `65536` | 重复读取已存工具输出时发出提示信息的累计读取字节阈值；正整数，且不能大于强提示阈值。仍允许继续读取。 |
+| `SCIENCE_AGENT_TOOL_OUTPUT_READ_STRONG_ADVISORY_BYTES` | `98304` | 重复读取已存工具输出时发出强提示信息的累计读取字节阈值；正整数，且不小于提示阈值。仍允许继续读取。 |
+| `SCIENCE_AGENT_HYPERBOT_URL` | `http://127.0.0.1:8701`（外部连接示例） | `SCIENCE_AGENT_EXECUTOR=hyperbot` 时使用的 Hyperbot Headless 服务地址；打包启动器会注入自己的回环地址。远程地址必须用 HTTPS，允许回环 HTTP，拒绝 URL 中携带凭证。环境变量优先于已保存的连接设置。 |
+| `SCIENCE_AGENT_HYPERBOT_TOKEN` | 空 | 上述连接所需的已配置 Hyperbot 应用 token。环境变量优先于已保存的连接设置。 |
+| `SCIENCE_AGENT_HYPERBOT_BOT_ID` | 空 | 绑定文件中的 Hyperbot `botId`，用于检查 Bot 的原生工具授权。可选；环境变量优先于已保存的连接设置。 |
+| `SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE` | `science-gateway`（打包默认值；外部连接必填） | Hyperbot 运行使用的模型路由。环境变量优先于已保存的连接设置。 |
+| `SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN` | 空 | ScienceDiscovery 与 Hyperbot 之间共享的模型网关专用 token；设置后替代固定 `SCIENCE_AGENT_HYPERBOT_MODEL`。至少 24 个可打印非空白字符，且必须与应用 token 不同。 |
+| `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG` | 未设置（打包启动器注入 `science-tools`） | 提交给 Hyperbot 的工具目录 ID，使两侧共享 ScienceDiscovery 工具目录；需与目录版本一起设置，且必须是合法引用。 |
+| `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG_VERSION` | `1` | 与 `SCIENCE_AGENT_HYPERBOT_TOOL_CATALOG` 配对的版本；设置目录 ID 时必须是合法引用。 |
+| `SCIENCE_AGENT_JIUWENSWARM_OVERRIDES` | 未设置 | 设为 `1` 才允许 adapter 接受显式配置的 `JIUWENSWARM_*` 端点与运行根目录；直接启动 JiuwenSwarm adapter 时需要，启动器通常会设置。只能使用 SD 自有的目录与端点。adapter 启动时读取。 |
+| `JIUWENSWARM_HOME` | 源码启动器默认 `$HOME/.sciencediscovery/jiuwenswarm`（相对路径相对仓库根目录解析）；打包启动器使用 `<数据目录>/jiuwenswarm-home` | 内置 JiuwenSwarm 的运行根目录，保存实例注册表、具名工作区与日志；必须是 SD 自有目录，并配合 `SCIENCE_AGENT_JIUWENSWARM_OVERRIDES=1` 生效。启动时读取。 |
+| `JIUWENSWARM_GATEWAY_URL` | 由启动器解析，例如 `ws://127.0.0.1:20001/tui` | adapter 使用的 JiuwenSwarm TUI 网关 WebSocket 端点；通常由栈启动器在选定端口后解析，仅在 `SCIENCE_AGENT_JIUWENSWARM_OVERRIDES=1` 时接受显式覆盖。adapter 启动时读取。 |
+| `JIUWENSWARM_MGMT_URL` | 由启动器解析，例如 `ws://127.0.0.1:20000/ws` | adapter 使用的 JiuwenSwarm 管理 WebSocket 端点；通常由栈启动器在选定端口后解析，仅在 `SCIENCE_AGENT_JIUWENSWARM_OVERRIDES=1` 时接受显式覆盖。adapter 启动时读取。 |
+| `SCIENCE_AGENT_ADAPTER_TOOL_TIMEOUT_S` | `3600` | JiuwenSwarm adapter 允许单次工具调用耗时的上限，单位为秒（JiuwenSwarm 自身限制为 30 秒）。adapter 启动时读取；整数。 |
+| `SCIENCE_AGENT_ADAPTER_DEBUG` | `0` | adapter 诊断：`1` 将每次运行的所有工具事件打印到 stderr；`2` 还会打印每个模型请求消息的前 1500 个字符。其他值关闭。adapter 启动时读取。 |
+| `SCIENCE_AGENT_JIUWENSWARM_DEBUG` | `0` | 设为 `1` 时，API 的 JiuwenSwarm 工具桥接会将每次工具调用与响应摘要打印到 API 控制台。运行时检查。 |
+| `SCIENCE_AGENT_EVOLVE_URL` | 空（本地启动器会启动内置 sidecar 并注入其回环 URL） | API 使用的 Evolve 搜索 sidecar 回环地址；显式设置可指向外部 Evolve 服务。留空时由本地启动器管理并启动内置 sidecar。API 启动时读取。 |
+| `SCIENCE_AGENT_EVOLVE_INTERNAL_TOKEN` | API 加载器中为空（本地栈设为 `sciencediscovery-evolve-local`；打包启动器随机生成） | API 与 Evolve sidecar 共享的 bearer token。未设置时 sidecar 将回环绑定本身视为本地开发边界。API 与 sidecar 在启动时读取。 |
+| `SCIENCE_AGENT_EVOLVE_UNISOLATED` | `0` | 布尔开关（`1`、`true`、`yes` 或 `on`），允许 Evolve 在没有隔离后端的情况下执行候选；仅 Windows 桌面会设置，且运行仍需用户确认。其他布尔写法会被拒绝；缺省或 false 要求沙箱隔离。 |
 
 Ascend NPU Broker 面向需要访问宿主 Ascend 设备的部署，且需要管理员明确开启。没有 Ascend NPU、未安装 CANN/MindSpore，或不希望 Agent 调用宿主 NPU 时，请保持 `SCIENCE_AGENT_NPU_BROKER=0`；此时工具表不会包含 `run_npu_job`。本地模式启用后仍使用正常启动入口。启用 Broker 前，应先创建并验证至少一个可导入所需 CANN/MindSpore 栈的 ScienceDiscovery 包含 Python 的托管科学环境。内置 NPU workload（包括 `npu.smoke_test`）用 `environment_list` 返回的 `environment_id` 选择环境；省略时由 API 解析 Session 所选环境。API 选择该环境最新版 Revision，供 Broker 内部执行与审计；Agent 不能选择历史版本，`environment_revision_id` 会被拒绝。`SCIENCE_AGENT_NPU_WORKLOAD_CONFIG` 留空时使用仓内默认白名单，当前包含 `npu.smoke_test` 与 `antibody.protenix.v1`；如需新增模型，提供自定义 JSON 白名单并固定 entrypoint，而不是让 Agent 传任意命令。`SCIENCE_AGENT_NPU_PYTHON` 仅保留给显式使用 `${python}` 的自定义白名单；仓内默认白名单使用 `${managedPython}`，不会读取它。修改白名单 JSON 等价于修改可执行代码入口，应作为部署变更审查；模型权重、数据库、HMMER、CANN、MindScience checkout 等站点资产不进入仓库，通常通过上面的环境变量或 workload 配置引用。
+
+构建期与内部变量有意不列入上面的用户配置表：`SD_BUILD_APP_VERSION`、`SD_BUILD_COMMIT` 与 `SD_BUILD_AT` 是桌面壳和打包启动器从构建清单注入的构建标识；`SD_SD_SERVICES_FREEZE` 与 `SCIENCE_AGENT_SD_SERVICES_EXE` 是冻结服务轨道的打包/验证内部开关；`SCIENCE_AGENT_EVOLVE_CONTROL_URL` 与 `SCIENCE_AGENT_EVOLVE_CONTROL_TOKEN` 是启动器为内置 Evolve sidecar 管理的回环控制通道；`SCIENCE_AGENT_LLM_BASE_URL`、`SCIENCE_AGENT_LLM_MODEL` 与 `SCIENCE_AGENT_LLM_API_TOKEN` 仅供真实模型 smoke 测试和 CI 使用，应用本身从模型注册表读取模型配置。
 
 浏览器仅将本地服务访问令牌保存在 local storage。模型凭证只存在于后端存储。
 
