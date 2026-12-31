@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { planGroups, schedule, utWorkers, stWorkers, SWARM, UT_WORKERS, ST_WORKERS, SlotUnavailableError } from '../scheduler.mjs';
+import { planGroups, schedule, utWorkers, stWorkers, workerTimeoutMs, SWARM, UT_WORKERS, ST_WORKERS, SlotUnavailableError } from '../scheduler.mjs';
 import { startSwarm, swarmVariables, withoutSwarm } from '../swarm.mjs';
 import { invokeWorker } from '../process.mjs';
 
@@ -18,6 +18,13 @@ function scope(t) {
 
 const entry = (source, name, tags = [], runner = 'node') =>
   ({ id: `${source}::${name}`, source, runner, tags: ['category:ut', ...tags] });
+
+test('a long starter setup leaves time for siblings without multiplying the shared setup budget', () => {
+  const ordinary = entry('runner.test.ts', 'ordinary');
+  const starter = { ...ordinary, testTimeoutMs: 900_000 };
+  assert.equal(workerTimeoutMs([ordinary]), 600_000);
+  assert.equal(workerTimeoutMs([starter, ordinary, starter]), 1_500_000);
+});
 
 test('one UT worker count, sized for the public runner, may be narrowed but never widened', () => {
   // Public GitHub-hosted ubuntu-latest: 4 vCPUs, 16 GB RAM. Local runs schedule the same.

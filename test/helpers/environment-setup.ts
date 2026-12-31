@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {
-  STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS,
+  STARTER_SETUP_TIMEOUT_MS,
 } from "../../packages/schema/src/starter-bootstrap-timing.ts";
 import { MANAGED_ENVIRONMENT_DISABLED } from "../support/tagged/retry.mjs";
 
@@ -18,6 +18,7 @@ export interface EnvironmentSetupComponentStatus {
 }
 
 export interface EnvironmentSetup {
+  phase?: string;
   components?: {
     conda?: EnvironmentSetupComponentStatus;
     micromamba?: EnvironmentSetupComponentStatus;
@@ -39,11 +40,8 @@ export function assertScientificEnvironmentReady(setup: EnvironmentSetup, step: 
 /** Other journeys keep the original cutoff so a stuck setup still fails inside their shorter test timeout. */
 export const DEFAULT_ENVIRONMENT_SETUP_TIMEOUT_MS = 180_000;
 
-/** J5 waits past the full 3-attempt Runner bootstrap window and its backoff, with margin. */
-export const J5_ENVIRONMENT_SETUP_TIMEOUT_MS = Math.max(
-  600_000,
-  STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS + 30_000,
-);
+export { STARTER_SETUP_TIMEOUT_MS };
+export const J5_ENVIRONMENT_SETUP_TIMEOUT_MS = STARTER_SETUP_TIMEOUT_MS;
 /** Time J5 allows the real model run after the managed Python base is ready. */
 export const J5_RUN_TIMEOUT_MS = 540_000;
 /** J5's Playwright timeout covers readiness, the run wait and setup/artifact overhead. */

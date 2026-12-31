@@ -26,7 +26,7 @@ import { profiles, slices, nodeSources, nodeExtraSources, pythonProjects, python
 import { preflightPlan } from './probes.mjs';
 import { executionConfig } from './execution.mjs';
 import { checks } from './checks.mjs';
-import { planGroups, schedule, utWorkers, stWorkers, SWARM, SWARM_TAG, SlotUnavailableError } from './scheduler.mjs';
+import { planGroups, schedule, utWorkers, stWorkers, workerTimeoutMs, SWARM, SWARM_TAG, SlotUnavailableError } from './scheduler.mjs';
 import { startSwarm, withoutSwarm } from './swarm.mjs';
 import { availableParallelism, tmpdir, totalmem } from 'node:os';
 
@@ -500,7 +500,7 @@ export async function main(args=process.argv.slice(2)) {
       try {
         return await execute({root,cwd,plan:subplan(plan,entries),outputDir:directory,
           python:project?python(project):undefined,pytestPlugins:project?pythonPlugins[project]??[]:[],coverageDir:!project&&coverage?join(coverageDir,'node'):undefined,coverageName:group.name,
-          nodeImports:['tsx'],env:recording?recording.env(base):base,timeoutMs:600_000,signal:controller.signal});
+          nodeImports:['tsx'],env:recording?recording.env(base):base,timeoutMs:workerTimeoutMs(entries),signal:controller.signal});
       } finally {
         const durationMs=Date.now()-startedAt.getTime();
         timings.push({group:label,index:index+1,runner:group.runner,resource:group.resource,...(held?{instance:held}:{}),startedAt,durationMs});

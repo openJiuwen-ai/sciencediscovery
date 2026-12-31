@@ -29,7 +29,7 @@ import { STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS } from "../../packages/schema/sr
 const specPath = resolve(dirname(fileURLToPath(import.meta.url)), "../e2e/packaged-l5-windows-test.spec.ts");
 const specSource = readFileSync(specPath, "utf8");
 
-test("J5 packaged Windows L5 bounds cover startup, full bootstrap readiness window and run wait", () => {
+test("J5 and SRBench packaged Windows L5 bounds cover startup, full bootstrap readiness window and run wait", () => {
   assert.equal(PACKAGED_L5_J5_RUN_WAIT_MS, 600_000);
   assert.equal(PACKAGED_L5_CLIENT_STARTUP_TIMEOUT_MS, 240_000);
   assert.ok(
@@ -61,13 +61,17 @@ test("J5 packaged Windows L5 bounds cover startup, full bootstrap readiness wind
   const j5Start = specSource.indexOf('test("J5-statistical-analysis-and-report"');
   const ideaStart = specSource.indexOf('test("idea-tree-water-treatment-catalyst-research"');
   assert.ok(j5Start > 0 && ideaStart > j5Start, "expected both packaged L5 test declarations");
-  const j5Source = specSource.slice(j5Start, ideaStart);
-  assert.match(j5Source, /test\.setTimeout\(PACKAGED_L5_J5_TEST_TIMEOUT_MS\);/u);
-  assert.match(j5Source, /waitForRunnerShellReadiness\(/u);
-  assert.match(j5Source, /waitForSubmittedRunCompleted\([\s\S]*?PACKAGED_L5_J5_RUN_WAIT_MS,\s*info\)/u);
+  const srbenchStart = specSource.indexOf('test("evolve-srbench-symbolic-regression"');
+  assert.ok(srbenchStart > ideaStart);
+  assert.match(specSource, /async function requireManagedShell\([\s\S]*?await waitForRunnerShellReadiness\(/u);
+  for (const journey of [specSource.slice(j5Start, ideaStart), specSource.slice(srbenchStart)]) {
+    assert.match(journey, /test\.setTimeout\(PACKAGED_L5_J5_TEST_TIMEOUT_MS\);/u);
+    assert.match(journey, /await requireManagedShell\([\s\S]*?await openNewDraftAndSubmit\(/u);
+    assert.match(journey, /waitForSubmittedRunCompleted\([\s\S]*?PACKAGED_L5_J5_RUN_WAIT_MS,\s*info\)/u);
+  }
 
-  const ideaSource = specSource.slice(ideaStart);
-  assert.match(ideaSource, /test\.setTimeout\(900_000\);/u);
+  const ideaSource = specSource.slice(ideaStart, srbenchStart);
+  assert.match(ideaSource, /test\.setTimeout\(7_200_000\);/u);
   assert.match(ideaSource, /waitForSubmittedRunCompleted\([\s\S]*?600_000,\s*info\)/u);
 });
 

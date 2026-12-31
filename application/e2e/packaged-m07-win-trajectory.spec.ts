@@ -468,9 +468,15 @@ test.describe("packaged-installed M07-03 trajectory (windows-amd64)", { tag: tag
       const launched = await launchConfiguredClient({ userDataDir, dataDir, portEpoch: epoch, stub, info });
       client = launched.client;
       const win = launched.win;
+      // An empty session opens on the landing page. Its title bar only appears
+      // once there is a conversation, so identify it by the seeded ID first.
+      await win.locator(".side-session").getByText("真实回合轨迹", { exact: true }).click();
+      const main = win.locator("main[data-session-id]");
+      await expect(main).toHaveAttribute("data-session-id", seeded.sessions.base, { timeout: 30_000 });
+      await expect(main.locator(".landing #composer-textarea")).toBeEditable({ timeout: 30_000 });
       await ensureSelectedModel(client, win, stub);
-      await selectSession(win, "真实回合轨迹");
       await sendTurn(win, "M07 WIN-11 BASE PROMPT", "M07_WIN_11_REPLY");
+      await expect(main.locator(".task-head-title")).toHaveText("真实回合轨迹", { timeout: 30_000 });
       const baseRuns = await waitForRunStatus(client, seeded.sessions.base, "completed");
       expect(baseRuns.some((run) => run.status === "completed")).toBe(true);
 

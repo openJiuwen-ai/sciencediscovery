@@ -168,6 +168,16 @@ test('ci.yml wires merge-queue self-hosted routing, cache toggles and idempotent
   assert.doesNotMatch(jobs.binary, /self-hosted/);
 });
 
+test('ST installs and checks the pinned native Codex dependency before pnpm can auto-install for ci:st', () => {
+  const steps = jobs.st.split(/\n      - /u);
+  const install = steps.findIndex(step => step.includes('pnpm install --frozen-lockfile'));
+  const run = steps.findIndex(step => step.includes('pnpm ci:st '));
+  assert.ok(install >= 0 && install < run, 'set the download budget on the first install');
+  const timeout = steps[install].match(/PNPM_CONFIG_FETCH_TIMEOUT:\s*"?(\d+)/u);
+  assert.ok(Number(timeout?.[1]) > 60_000, 'allow native tarballs more than the default minute');
+  assert.match(steps[install], /pnpm install --frozen-lockfile[\s\S]*@openai\/codex-linux-\$\{process\.arch\}[\s\S]*constants\.X_OK/u);
+});
+
 test('merge-queue L3 workers use the heavy self-hosted pool only with both toggles, and clear their workspace', () => {
   // `queue` is CI_SELF_HOSTED_MERGE_QUEUE, `real` the separate opt-in CI_SELF_HOSTED_REAL_E2E.
   const evaluate = (expression, { event, queue, real, shard = 'basic', allowSelfHosted = true }) => runInNewContext(expression, {

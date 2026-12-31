@@ -28,13 +28,13 @@ export function systemEpoch(overrides: Partial<PermissionEpoch> = {}): Permissio
     mounts: [{ source: "workspace", mode: "read-write" }], networkPolicy: "none", reason: "owned integration",
     secretRefs: [], sessionId: executionOwner.sessionId, ...overrides };
 }
-export async function observe<T>(read: () => Promise<T>, accept: (value: T) => boolean, description: string, timeoutMs = 30_000): Promise<T> {
+export async function observe<T>(read: () => Promise<T>, accept: (value: T) => boolean, description: string, timeoutMs = 30_000, intervalMs = 25): Promise<T> {
   const deadline = Date.now() + timeoutMs;
   let value: T;
   do {
     value = await read();
     if (accept(value)) return value;
-    await new Promise(resolveWait => setTimeout(resolveWait, 25));
+    await new Promise(resolveWait => setTimeout(resolveWait, intervalMs));
   } while (Date.now() < deadline);
   throw new Error(`${description}: ${JSON.stringify(value!)}`);
 }

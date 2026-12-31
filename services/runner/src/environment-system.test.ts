@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { promisify } from "node:util";
+import { STARTER_SETUP_TIMEOUT_MS } from "@sciencediscovery/schema";
 import type { Environment, EnvironmentRevision, RunnerHealth, ScientificEnvironmentSetup, ScientificExecutionResult } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { observe, runnerProcess } from "../../../test/helpers/runner-process.js";
@@ -19,13 +20,31 @@ const { before, after, test } = createTest(import.meta.url, { tags: ["category:s
 let root: string;
 const provisioner = process.env.SCIENCE_AGENT_TEST_MICROMAMBA;
 const channels = [process.env.SCIENCE_AGENT_TEST_CONDA_CHANNEL || "conda-forge"];
+const starterEnv: NodeJS.ProcessEnv = {};
+// Any selected case can be first to install the shared starter. Keep the case deadline static for tagged collection.
+const environmentTestTimeout = 900_000;
 const run = promisify(execFile);
-before(async () => { assert.ok(provisioner, "provide actual pinned micromamba executable"); root = await mkdtemp(resolve(tmpdir(), "sd-real-env-system-")); });
+before(async () => {
+  assert.ok(provisioner, "provide actual pinned micromamba executable");
+  root = await mkdtemp(resolve(tmpdir(), "sd-real-env-system-"));
+  // All Runner processes reopen the same starter. Keep the archives available
+  // for clones, without writing the post-link test's local channel to CI cache.
+  const cache = process.env.SCIENCE_AGENT_TEST_STARTER_CACHE;
+  if (cache && channels[0] === "conda-forge") {
+    const packages = resolve(root, "starter-pkgs");
+    await run("cp", ["-a", "--reflink=auto", "--", cache, packages]);
+    starterEnv.CONDA_PKGS_DIRS = packages;
+  }
+});
 after(async () => { if (root) await rm(root, { recursive: true, force: true }); });
+async function awaitStarter(runner: Awaited<ReturnType<typeof runnerProcess>>) {
+  const setup = await observe(async () => (await runner.request("/environment-setup")).json() as Promise<ScientificEnvironmentSetup>,
+    value => ["ready", "failed", "disabled"].includes(value.state), "actual conda starter setup", STARTER_SETUP_TIMEOUT_MS, 1_000);
+  assert.equal(setup.state, "ready", JSON.stringify(setup) + runner.output());
+}
 async function ready(t: TestContext, allowedChannels = channels) {
-  const runner = await runnerProcess(t, { scientificEnvsEnabled: true, scientificAllowedChannels: allowedChannels, provisionerPath: provisioner }, root);
-  await observe(async () => (await runner.request("/environment-setup")).json() as Promise<ScientificEnvironmentSetup>, value => ["ready", "failed"].includes(value.state), "actual managed setup settles", 240_000)
-    .then(value => assert.equal(value.state, "ready", JSON.stringify(value) + runner.output()));
+  const runner = await runnerProcess(t, { scientificEnvsEnabled: true, scientificAllowedChannels: allowedChannels, provisionerPath: provisioner }, root, undefined, starterEnv);
+  await awaitStarter(runner);
   return runner;
 }
 async function task(runner: Awaited<ReturnType<typeof ready>>, name: string) {
@@ -49,7 +68,7 @@ async function install(runner: Awaited<ReturnType<typeof ready>>, environment: E
   assert.equal(response.status, 201, await response.clone().text()); return await responseJson<EnvironmentRevision>(response);
 }
 
-test("R2-SVC-008 real pinned provisioner HTTP failures and retries agree with setup, runtime revision and restart", { timeout: 300_000 }, async t => {
+test("R2-SVC-008 real pinned provisioner HTTP failures and retries agree with setup, runtime revision and restart", { timeout: environmentTestTimeout }, async t => {
   const bytes = await readFile(requireValue(provisioner, "provisioner")); let mode: "bad" | "transient" | "good" = "bad", requests = 0;
   const server = createServer((_request, response) => { requests++;
     if (mode === "bad") response.end("not the pinned executable");
@@ -59,7 +78,11 @@ test("R2-SVC-008 real pinned provisioner HTTP failures and retries agree with se
   await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
   t.after(async () => { server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); });
   const config = { scientificEnvsEnabled: true, scientificAllowedChannels: channels };
-  const environment = { SCIENCE_AGENT_MICROMAMBA_BASE_URL: `http://127.0.0.1:${boundPort(server)}` };
+  // Keep the provisioner HTTP checks and online solver.
+  const environment = {
+    ...starterEnv,
+    SCIENCE_AGENT_MICROMAMBA_BASE_URL: `http://127.0.0.1:${boundPort(server)}`,
+  };
   const runner = await runnerProcess(t, config, root, undefined, environment);
   const failed = await observe(async () => (await runner.request("/environment-setup")).json() as Promise<ScientificEnvironmentSetup>, value => value.state === "failed", "bad hash reaches real setup failure");
   assert.match(JSON.stringify(failed), /not the pinned release|SHA-256/u); assert.equal(requests, 1, "bad hash is single-shot");
@@ -67,8 +90,8 @@ test("R2-SVC-008 real pinned provisioner HTTP failures and retries agree with se
   const failedHealth = await responseJson<RunnerHealth>(await runner.request("/health")); assert.equal(failedHealth.scientificEnvs.available, false);
   mode = "transient"; requests = 0;
   assert.equal((await runner.request("/environment-setup", "POST", { confirmed: true })).status, 202);
-  const configured = await observe(async () => (await runner.request("/environment-setup")).json() as Promise<ScientificEnvironmentSetup>, value => ["ready", "failed"].includes(value.state), "actual conda starter setup", 240_000);
-  assert.equal(configured.state, "ready", JSON.stringify(configured) + runner.output()); assert.equal(requests, 3);
+  await awaitStarter(runner);
+  assert.equal(requests, 3);
   const environments = await (await runner.request("/environments")).json() as Environment[];
   const revision = environments.find(value => value.id === "starter-python")!.currentRevisionId;
   const response = await runner.request("/execute", "POST", { sessionId: "system-session", agentId: "main", executionId: "managed-python-ready", workspaceRoot: runner.workspace,
@@ -82,7 +105,7 @@ test("R2-SVC-008 real pinned provisioner HTTP failures and retries agree with se
   assert.equal(requests, beforeRestart, "restart validates installed provisioner without downloading again");
 });
 
-test("R2C-RUN-014 actual managed environment install waits for reader and later queued Shell uses committed revision", { timeout: 300_000 }, async t => {
+test("R2C-RUN-014 actual managed environment install waits for reader and later queued Shell uses committed revision", { timeout: environmentTestTimeout }, async t => {
   const runner = await ready(t), environment = await task(runner, "Reader writer real environment"), filename = await wheel(runner, "1.0.0");
   assert.equal((await runner.submit("env-reader", "echo entered > env-entered; while [ ! -e env-release ]; do sleep .05; done; python -c 'print(123)'", { environmentId: environment.id })).status, 202);
   await observe(() => readFile(resolve(runner.workspace, "env-entered"), "utf8").catch(() => ""), text => text === "entered\n", "actual managed reader holds prefix");
@@ -100,7 +123,7 @@ test("R2C-RUN-014 actual managed environment install waits for reader and later 
   assert.equal(later.result?.environmentRevisionId, revision.id); assert.equal(later.result?.stdout, "1.0.0\n");
 });
 
-test("a real Conda uninstall publishes a revision without the dependency and retains the former lock after restart", { timeout: 300_000 }, async t => {
+test("a real Conda uninstall publishes a revision without the dependency and retains the former lock after restart", { timeout: environmentTestTimeout }, async t => {
   const runner = await ready(t);
   const environment = await task(runner, "Uninstall managed dependency");
   const beforePath = `/environment-revisions/${environment.currentRevisionId}/snapshot`;
@@ -135,7 +158,7 @@ test("a real Conda uninstall publishes a revision without the dependency and ret
   assert.equal(await usePython(reopened, "socks-after-restart", "False\n"), revision.id);
 });
 
-test("R2C-RUN-013 actual managed revision drift refuses old recovery continuation before user code", { timeout: 300_000 }, async t => {
+test("R2C-RUN-013 actual managed revision drift refuses old recovery continuation before user code", { timeout: environmentTestTimeout }, async t => {
   const runner = await ready(t), environment = await task(runner, "Recovery actual environment");
   await copyFile(new URL("../workloads/recovery-fixture.py", import.meta.url), resolve(runner.workspace, "recovery-fixture.py"));
   await writeFile(resolve(runner.workspace, "input.json"), "[3,5,7,11]\n"); await writeFile(resolve(runner.workspace, "config.json"), '{"multiplier":2}\n');
@@ -150,7 +173,7 @@ test("R2C-RUN-013 actual managed revision drift refuses old recovery continuatio
   assert.equal(JSON.stringify(await runner.get(parent.id)), evidence);
 });
 
-test("R2C-RUN-015 actual micromamba post-link mutation interrupted by SIGKILL stays failed after restart until repair", { timeout: 300_000 }, async t => {
+test("R2C-RUN-015 actual micromamba post-link mutation interrupted by SIGKILL stays failed after restart until repair", { timeout: environmentTestTimeout }, async t => {
   const packageRoot = resolve(root, "owned-conda-package"), entered = resolve(root, "post-link-entered"), release = resolve(root, "post-link-release");
   await mkdir(resolve(packageRoot, "info"), { recursive: true }); await mkdir(resolve(packageRoot, "bin"));
   const name = "owned-st-mutation", filename = `${name}-1.0-0.tar.bz2`;

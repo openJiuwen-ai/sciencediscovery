@@ -9,6 +9,7 @@ import {
   STARTER_BOOTSTRAP_RETRY_BASE_MS,
   STARTER_BOOTSTRAP_RETRY_MAX_MS,
   STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS,
+  STARTER_SETUP_TIMEOUT_MS,
   starterBootstrapRetryDelayCeilingMs,
 } from "./starter-bootstrap-timing.js";
 
@@ -32,6 +33,7 @@ test("starter bootstrap timing covers three attempts and derives the retry backo
       + starterBootstrapRetryDelayCeilingMs(2),
   );
   assert.equal(STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS, 543_000);
+  assert.ok(STARTER_SETUP_TIMEOUT_MS >= STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS + 30_000);
   assert.ok(STARTER_BOOTSTRAP_WORST_CASE_WINDOW_MS > 3 * 180_000,
     "the window includes retry backoff beyond the three command timeouts");
 });
