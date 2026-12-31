@@ -34,7 +34,9 @@ This section is just those two pages: install first, then follow the walkthrough
 
 - [Agent backends](reference/agent-backends.md) — Hyperbot defaults, JiuwenSwarm/native switches, tools, planning, Skills, and subagents.
 - [CLI](reference/cli.md) — command and behavior reference for `serve`, `run`, `extract`, `update`, and `version`.
+- [Execution and workspaces](reference/execution-workspaces.md)
 - [Built-in research capabilities](reference/builtin-research-capabilities.md)
+- [Research evidence packages](reference/research-package.md)
 - [Configuration](reference/configuration.md)
 - [REST API](reference/rest-api.md)
 - [Runtime behavior and limits](reference/runtime-behavior.md)
