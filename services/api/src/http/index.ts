@@ -3393,6 +3393,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       }
       const remoteHostMatch = url.pathname.match(/^\/api\/remote-hosts\/([^/]+)$/);
       if (remoteHostMatch && request.method === "DELETE") {
+        const host = store.getRemoteHost(remoteHostMatch[1]!);
+        if (!host) return sendError(response, 404, "Remote host not found");
         await store.deleteRemoteHost(remoteHostMatch[1]!);
         await remoteCompute.disconnectRunner(remoteHostMatch[1]!);
         sendJson(response, 200, { deleted: remoteHostMatch[1] });
