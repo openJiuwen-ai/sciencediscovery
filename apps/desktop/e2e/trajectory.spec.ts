@@ -509,7 +509,6 @@ test("E2E-M07-GAP-06 switching Sessions resets trajectory query, fold, duration 
   await expect(board.locator(".trajectory-row[data-kind='assistant']")).toHaveCount(0);
   await board.getByRole("searchbox").fill("run_shell");
   await expect(board.locator(".trajectory-row[data-kind='tool']")).toHaveCount(1);
-  await board.getByRole("searchbox").fill("");
   await board.getByRole("button", { name: "时长", exact: true }).click();
   await expect(board.getByRole("button", { name: "时长", exact: true })).toHaveAttribute("aria-pressed", "true");
   const track = board.locator(".trajectory-timeline-track").first();
@@ -520,6 +519,9 @@ test("E2E-M07-GAP-06 switching Sessions resets trajectory query, fold, duration 
   await page.mouse.move(box.x + box.width * 0.4, box.y + box.height / 2, { steps: 4 });
   await page.mouse.up();
   await expect(board.locator(".trajectory-timeline-selection")).toHaveCount(1);
+  await board.getByRole("searchbox").fill("run_shell");
+  await expect(board.getByRole("searchbox")).toHaveValue("run_shell");
+  await expect(board.locator(".trajectory-row[data-kind='tool']")).toHaveCount(1);
 
   // Switching Sessions returns to the conversation view and a fresh board.
   await page.locator(".side-session-name", { hasText: TITLE_B }).click();
