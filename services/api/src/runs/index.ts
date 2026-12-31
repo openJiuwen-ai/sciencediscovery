@@ -195,7 +195,7 @@ import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
 
 import { isAwaitingQueueSlot, isDeliveredRun, isRunnableQueuedRun, isSchedulableRun, SessionStore, SessionStoreHttpError } from "../store.js";
 import { RunnerClient } from "@sciencediscovery/executor";
-import { classifyRunFailure, runFailureMessage } from "../run-failure.js";
+import { classifyRunFailure, runFailureMessage, stopReasonOfFailure } from "../run-failure.js";
 import { runnerNpuBrokerEnabled } from "./runner-health.js";
 import { ProvenanceRecorder } from "@sciencediscovery/provenance";
 import { syncScientificEnvironmentCatalog } from "../scientific-environment-catalog.js";
@@ -226,6 +226,15 @@ import {
 import { MAX_PAPER_PDF_BYTES, PaperService } from "../papers.js";
 import { closedInterruptedContext, closedModelContext } from "./model-context.js";
 import { collectForegroundExecutionDelivery } from "./subagent-foreground-executions.js";
+import {
+  appendTurnText,
+  beginTurn,
+  completedStopReason,
+  createFinalReplyTracker,
+  markTurnTruncated,
+  resetCurrentTurn,
+  resolveFinalReply,
+} from "./final-reply.js";
 import { RemoteComputeClient } from "@sciencediscovery/executor";
 import { effectiveModelTurns } from "@sciencediscovery/runtime-core";
 import { classifySubagentFailure } from "@sciencediscovery/specialist";
@@ -467,7 +476,7 @@ export function buildSubagentToolStep(event: ToolExecutionEndRunEvent, runningSt
 }
 import { generateRefinedSessionTitle } from "../session-naming.js";
 import { executionNoticesForToolResults, notificationPrompt, runtimeNotice } from "../notification-dispatch.js";
-import { reopenSubagentForContinuation, settleSubagentContinuation, SUBAGENT_RESTART_PLACEHOLDER_ERROR } from "../subagent-continuation.js";
+import { continuationRunOutcome, reopenSubagentForContinuation, settleSubagentContinuation, SUBAGENT_RESTART_PLACEHOLDER_ERROR } from "../subagent-continuation.js";
 import type { NotificationBatch } from "../agent-notifications.js";
 
 import { type ServerConfig } from "../bootstrap/config.js";
@@ -1495,6 +1504,7 @@ async function executeAgentRun(
       files: await terminalWorkspaceFiles(store, sessionId),
       reason: "Run cancelled",
       runId,
+      stopReason: "cancelled",
       type: "run.cancelled",
     });
     activeRunAbortControllers.delete(runId);
@@ -1957,6 +1967,7 @@ async function executeAgentRun(
       files: await terminalWorkspaceFiles(store, sessionId),
       reason: "Run cancelled",
       runId,
+      stopReason: "cancelled",
       type: "run.cancelled",
     });
     activeRunAbortControllers.delete(runId);
@@ -1992,6 +2003,7 @@ async function executeAgentRun(
       files: await terminalWorkspaceFiles(store, sessionId),
       reason: "Run cancelled",
       runId,
+      stopReason: "cancelled",
       type: "run.cancelled",
     });
     if (activeSessions.get(sessionId)?.runId === runId) activeSessions.delete(sessionId);
@@ -2021,6 +2033,10 @@ async function executeAgentRun(
   });
   let assistantText = "";
   let turnTruncated = false;
+  // Kept beside `assistantText`, never derived from it: the scorer's final
+  // reply is the last model turn's text, while `assistantText` stays what the
+  // transcript displays. See `./final-reply.ts`.
+  const finalReply = createFinalReplyTracker();
   let workspaceSnapshot = new Map<string, string>();
   let workspaceRefreshQueue = Promise.resolve();
   const flushWorkspaceRefresh = async () => {
@@ -3830,6 +3846,9 @@ async function executeAgentRun(
       turnNumber += 1;
       modelTurnStartMs = performance.now();
       modelFirstTextMs = undefined;
+      // The turn that just ended is settled here: the executors emit no
+      // separate "turn ended" event, so the next `turn_start` is its boundary.
+      beginTurn(finalReply, turnNumber);
       void publish({ phase: "thinking", turn: turnNumber, type: "agent.phase" });
     }
     if (event.type === "response_start") {
@@ -3849,7 +3868,10 @@ async function executeAgentRun(
         type: "assistant.thinking.delta",
       });
     }
-    if (event.type === "turn_truncated") turnTruncated = true;
+    if (event.type === "turn_truncated") {
+      turnTruncated = true;
+      markTurnTruncated(finalReply);
+    }
     if (event.type === "turn_continued") {
       void publish({ type: "turn.continued", ...(event.stalled ? { stalled: true } : {}) });
     }
@@ -3859,6 +3881,7 @@ async function executeAgentRun(
         spanChatTiming(runId, "model.first_token", "model", modelTurnStartMs);
       }
       assistantText += event.assistantMessageEvent.delta;
+      appendTurnText(finalReply, event.assistantMessageEvent.delta);
       void publish({
         delta: event.assistantMessageEvent.delta,
         responseId: event.assistantMessageEvent.responseId,
@@ -3913,6 +3936,7 @@ async function executeAgentRun(
         assertRunActive();
         assistantText = "";
         turnTruncated = false;
+        resetCurrentTurn(finalReply);
         await emit({ phase: "thinking", turn: turnNumber, type: "agent.phase" });
       },
     } : {}),
@@ -4022,9 +4046,25 @@ async function executeAgentRun(
       const child = await agentOptions.runSubagent!(continuation.input, requestExecution.abortSignal);
       const message = await store.appendMessage(sessionId, "assistant", `Subagent ${child.input.description}: ${subagentFinalText(child) ?? child.error ?? child.status}`, selectedModel);
       await store.updateSessionRun(sessionId, runId, { assistantMessageId: message.id });
-      await emit({ files: await listWorkspaceFiles(store, sessionId), message, type: "run.completed" });
-      const outcome = continuationTurnStatus ?? child.status;
-      return outcome === "completed" ? "completed" : outcome === "cancelled" ? "cancelled" : "failed";
+      // The outcome decides the terminal event. `runSubagent` records a child
+      // failure — a timeout, the turn cap, a failed result validation, a
+      // cancellation — on the child and returns normally, so a `completed` /
+      // `no_answer` event emitted before the outcome is known would tell a
+      // scorer the model never answered while the stored run is failed.
+      const outcome = continuationRunOutcome(child, continuationTurnStatus);
+      const files = await listWorkspaceFiles(store, sessionId);
+      if (outcome.status === "cancelled") {
+        await emit({ files, finalReply: null, reason: "Subagent run cancelled", runId, stopReason: "cancelled", type: "run.cancelled" });
+        return "cancelled";
+      }
+      if (outcome.status === "failed") {
+        await emit({ error: outcome.error, errorCode: outcome.errorCode, files, finalReply: null, stopReason: outcome.stopReason, type: "run.failed" });
+        return "failed";
+      }
+      // The main agent produced no text on this path: the message is the
+      // child's status, not a reply, so a scorer must read this as no answer.
+      await emit({ files, finalReply: null, message, stopReason: "no_answer", type: "run.completed" });
+      return "completed";
     }
     lastAgentUsage = unreportedModelUsage();
     taskInvocationAttempted = true;
@@ -4186,10 +4226,12 @@ async function executeAgentRun(
     finishChatTiming(runId, "completed");
     await emit({
       files: await listWorkspaceFiles(store, sessionId),
+      finalReply: resolveFinalReply(finalReply),
       // Re-read so the streamed run.completed carries the chip references
       // back-filled onto the message — the live transcript then renders chips
       // without waiting for a reload.
       message: (await store.readMessages(sessionId)).find((entry) => entry.id === message.id) ?? message,
+      stopReason: completedStopReason(finalReply),
       type: "run.completed",
     });
     // The optional JiuwenSwarm executor does not yet expose the committed
@@ -4290,8 +4332,10 @@ async function executeAgentRun(
       if (draft) await store.updateSessionRun(sessionId, runId, { assistantMessageId: draft.id });
       await emit({
         files: await terminalWorkspaceFiles(store, sessionId),
+        finalReply: resolveFinalReply(finalReply),
         reason: "Run cancelled",
         runId,
+        stopReason: "cancelled",
         type: "run.cancelled",
       });
       return "cancelled";
@@ -4352,6 +4396,8 @@ async function executeAgentRun(
       error: runFailureMessage(error),
       errorCode: classifyRunFailure(error),
       files: await terminalWorkspaceFiles(store, sessionId),
+      finalReply: resolveFinalReply(finalReply),
+      stopReason: stopReasonOfFailure(error),
       type: "run.failed",
     });
     // Persisted here as well as emitted: this exit *returns* "failed" instead
@@ -4476,6 +4522,7 @@ export async function cancelQueuedRunBeforeExecution(
     files: await terminalWorkspaceFiles(store, sessionId),
     reason: "Run cancelled before execution",
     runId,
+    stopReason: "cancelled",
     type: "run.cancelled",
   });
   await publishRunEvent(store, sessionId, runId, { reason: "Run cancelled before execution", run: cancelled, status: "cancelled", type: "run.status" });
@@ -4520,6 +4567,7 @@ export async function cancelCurrentSessionRun(
         files: await terminalWorkspaceFiles(store, sessionId),
         reason: "Configuration wait cancelled",
         runId: active.id,
+        stopReason: "cancelled",
         type: "run.cancelled",
       });
       await publishRunEvent(store, sessionId, active.id, { reason: "Configuration wait cancelled", run: cancelled, status: "cancelled", type: "run.status" });
@@ -5921,6 +5969,7 @@ export function scheduleSessionRuns(
               files: await terminalWorkspaceFiles(store, sessionId),
               reason: "Automatic wake cancelled",
               runId: next.id,
+              stopReason: "cancelled",
               type: "run.cancelled",
             });
             // [SD-PERF] the run is cancelled before execution — close this
@@ -5982,8 +6031,8 @@ export function scheduleSessionRuns(
           status = cancelledRuns.has(next.id) ? "cancelled" : "failed";
           const files = await terminalWorkspaceFiles(store, sessionId);
           await emit(status === "cancelled"
-            ? { files, reason: "Run cancelled", runId: next.id, type: "run.cancelled" }
-            : { error, errorCode: classifyRunFailure(reason), files, type: "run.failed" });
+            ? { files, reason: "Run cancelled", runId: next.id, stopReason: "cancelled", type: "run.cancelled" }
+            : { error, errorCode: classifyRunFailure(reason), files, stopReason: stopReasonOfFailure(reason), type: "run.failed" });
         } finally {
           // The publisher has already reported anything it could not store, so
           // neither the flush nor the drain may fail the teardown: the run still
@@ -6559,6 +6608,7 @@ export async function cancelSessionRun(
         files: await terminalWorkspaceFiles(store, sessionId),
         reason: "Configuration wait cancelled",
         runId,
+        stopReason: "cancelled",
         type: "run.cancelled",
       });
       await publishRunEvent(store, sessionId, runId, { reason: "Configuration wait cancelled", run: cancelled, status: "cancelled", type: "run.status" });

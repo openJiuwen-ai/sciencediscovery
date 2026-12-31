@@ -302,6 +302,27 @@ export async function runCommand(context: RunContext, log: (message: string) => 
   let finalError: string | undefined;
   let finalFiles: unknown[] | undefined;
   let finalMessageContent: string | undefined;
+  // Why the run stopped and the main agent's last-turn reply, both read from
+  // the terminal event. Declared here rather than imported from
+  // `@sciencediscovery/schema`: the launcher is bundled on its own and must
+  // not depend on the workspace packages (see `control-plane-client.ts`).
+  let finalStopReason: string | undefined;
+  let finalReplyText: string | undefined;
+  const readStopFields = (event: Record<string, unknown>) => {
+    if (typeof event.stopReason === "string") finalStopReason = event.stopReason;
+    const reply = event.finalReply as { text?: unknown } | null | undefined;
+    finalReplyText = reply && typeof reply.text === "string" ? reply.text : undefined;
+  };
+  /**
+   * The `stopReason` for the `result` record. A run the CLI itself gave up on
+   * is `timeout` whatever the backend last said. An older backend that sends
+   * no `stopReason` is mapped from the status so the field is never empty.
+   */
+  const resolveStopReason = (): string => {
+    if (timedOut) return "timeout";
+    if (finalStopReason) return finalStopReason;
+    return finalStatus === "completed" ? "completed" : finalStatus === "cancelled" ? "cancelled" : "failure";
+  };
   let hasStreamedDelta = false;
   let timedOut = false;
   const abortController = new AbortController();
@@ -441,12 +462,14 @@ export async function runCommand(context: RunContext, log: (message: string) => 
         finalStatus = "completed";
         finalFiles = event.files as unknown[];
         finalMessageContent = (event.message as { content?: string } | undefined)?.content;
+        readStopFields(event);
         if (outputMode !== "text") process.stdout.write(JSON.stringify(event) + "\n");
         break;
       case "run.failed":
         sawTerminal = true;
         finalStatus = "failed";
         finalError = String(event.error);
+        readStopFields(event);
         if (outputMode === "text") {
           // 汇总阶段输出
         } else {
@@ -459,6 +482,7 @@ export async function runCommand(context: RunContext, log: (message: string) => 
       case "run.cancelled":
         sawTerminal = true;
         finalStatus = "cancelled";
+        readStopFields(event);
         if (outputMode !== "text") process.stdout.write(JSON.stringify(event) + "\n");
         break;
       default:
@@ -472,15 +496,56 @@ export async function runCommand(context: RunContext, log: (message: string) => 
     handleEvent(event);
   }, signal);
 
+  /**
+   * Replay the persisted event history of a finished run and hand it to the
+   * normal event path, so the structured terminal event (`stopReason`,
+   * `finalReply`) is what the `result` record is built from. Returns whether a
+   * terminal event was seen; any replay failure is left to the caller's
+   * synthetic fallback.
+   *
+   * The replay resumes from `lastSequence`, not from the start: the frames
+   * before it were already printed by the live subscription, and re-emitting
+   * them would duplicate the partial assistant answer and status lines.
+   *
+   * An empty live stream (`lastSequence === 0`) is replayed from its own
+   * cursor all the same: it only means the first subscription delivered no
+   * frame — an SSE request that failed outright delivers none — not that no
+   * history was persisted, and the `sequence <= lastSequence` guard already
+   * keeps the printed frames from repeating.
+   */
+  const replayTerminal = async (signal: AbortSignal): Promise<boolean> => {
+    try {
+      await client.subscribeRunEvents(sessionId, run.id, lastSequence, (event, sequence) => {
+        if (sequence !== undefined && sequence <= lastSequence) return;
+        if (sequence !== undefined) lastSequence = sequence;
+        handleEvent(event);
+      }, signal);
+    } catch {
+      // A replay that delivered the terminal frame and then broke off (a
+      // connection reset, the recovery deadline) has done its job. Reporting
+      // `false` here would make the caller synthesise a second terminal event
+      // on top of the one already printed, duplicating the line and dropping
+      // the structured outcome it carried.
+    }
+    return sawTerminal;
+  };
+
   const reconcile = async () => {
     // The status endpoint confirms failures/cancellations but does not carry
     // the answer or files. Replay events to recover a completed result.
     const recoverySignal = AbortSignal.any([abortController.signal, AbortSignal.timeout(5_000)]);
     const persisted = await client.getRun(sessionId, run.id, recoverySignal);
-    if (persisted.status === "failed" || persisted.status === "interrupted") {
-      handleEvent({ type: "run.failed", error: persisted.error ?? `Run ${persisted.status}` });
-    } else if (persisted.status === "cancelled") {
-      handleEvent({ type: "run.cancelled" });
+    if (persisted.status === "failed" || persisted.status === "interrupted" || persisted.status === "cancelled") {
+      // The persisted terminal event carries the structured outcome (`stopReason`,
+      // `finalReply`) for all three endings: a bare synthetic failure would report
+      // every failure as `failure`, and a synthetic cancellation would drop the
+      // reply the model had produced before the cancel. Replay the finite history
+      // first and synthesise only if it yields no terminal event.
+      if (!(await replayTerminal(recoverySignal))) {
+        handleEvent(persisted.status === "cancelled"
+          ? { type: "run.cancelled" }
+          : { type: "run.failed", error: persisted.error ?? `Run ${persisted.status}` });
+      }
     } else {
       // Completed Runs have only a finite replay. A live reconnected Run has
       // the same CLI deadline as the first subscription.
@@ -556,6 +621,11 @@ export async function runCommand(context: RunContext, log: (message: string) => 
         runId: run.id,
         sessionId,
         status: timedOut ? "timed_out" : finalStatus,
+        stopReason: resolveStopReason(),
+        finalReply: finalReplyText ?? null,
+        // The whole run's assistant text. A later turn's answer and an earlier
+        // turn's draft are in here together, and when the model never answered
+        // this is a system notice, so read `finalReply` for the answer.
         content: finalMessageContent ?? null,
         files: finalFiles ?? null,
         error: finalError ?? null,

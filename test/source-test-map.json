@@ -6318,6 +6318,23 @@
       ]
     },
     {
+      "source": "services/api/src/runs/final-reply.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/final-reply.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/runs/final-reply.st.test.ts",
+          "layer": "st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/runs/idle-deadline.ts",
       "risk": "P2",
       "owner": "api",
@@ -7365,6 +7382,18 @@
           "source": "packages/schema/src/workspace-ignore.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/subagent-continuation.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/subagent-continuation.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
         }
       ]
     }

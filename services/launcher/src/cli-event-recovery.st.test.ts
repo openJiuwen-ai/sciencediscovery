@@ -145,24 +145,52 @@ test("a lower or nonnumeric received event ID does not rewind the launched CLI r
 });
 
 test("an interrupted durable run settles through the status endpoint after an empty stream", async t => {
+  // The first subscription delivered no frame, which is also what an SSE
+  // request that failed outright looks like, so the persisted history is
+  // replayed from its own cursor all the same; it holds no terminal frame
+  // here, and the synthetic failure is printed exactly once.
   const fixture = await lab(t, { persisted: "interrupted", stream(response) { events(response); response.end(); } });
   const output = await fixture.invoke();
   assert.equal(output.code, 1, output.stderr);
-  assert.deepEqual(fixture.cursors(), ["0"]);
+  assert.deepEqual(fixture.cursors(), ["0", "0"]);
   assert.equal(fixture.requests.filter(entry => entry.path === runPath).length, 1);
   assert.equal(result(output).status, "failed");
   assert.equal(result(output).error, "Owned run interrupted during restart");
+  assert.equal(lines(output).filter(line => line.type === "error").length, 1);
 });
 
-test("a stored cancellation after stream disconnect returns exit 130 without requesting another event stream", async t => {
-  const fixture = await lab(t, { persisted: "cancelled", stream(response) {
+test("#3171 a failed run whose first stream delivered no frame is settled by the replayed failure, not a synthetic one", async t => {
+  const fixture = await lab(t, { persisted: "failed", stream(response, count) {
     events(response);
-    response.end(frame(1, { type: "run.started" }));
+    if (count === 1) { response.end(); return; }
+    response.end(frame(1, { type: "run.failed", error: "Unrecovered output limit", errorCode: "semantic-error", finalReply: null, stopReason: "token_truncated" }));
+  } });
+  const output = await fixture.invoke();
+  assert.equal(output.code, 1, output.stderr);
+  assert.deepEqual(fixture.cursors(), ["0", "0"]);
+  const record = result(output);
+  assert.equal(record.status, "failed");
+  assert.equal(record.error, "Unrecovered output limit");
+  assert.equal(record.stopReason, "token_truncated", "the synthetic fallback could only have said failure");
+  assert.equal(lines(output).filter(line => line.type === "error").length, 1);
+});
+
+test("a stored cancellation after stream disconnect replays the persisted cancellation and keeps the reply produced before the cancel", async t => {
+  // A cancellation is replayed like every other terminal status: the synthetic
+  // event carries no reply, and only the replayed frame has the text the model
+  // produced before the cancel.
+  const fixture = await lab(t, { persisted: "cancelled", stream(response, count) {
+    events(response);
+    response.end(frame(1, { type: "run.started" }) + (count === 1 ? "" : frame(2, { type: "run.cancelled", reason: "Run cancelled", runId: run,
+      finalReply: { text: "Stopped mid-way.", turn: 1 }, stopReason: "cancelled" })));
   } });
   const output = await fixture.invoke();
   assert.equal(output.code, 130, output.stderr);
-  assert.deepEqual(fixture.cursors(), ["0"]);
-  assert.equal(result(output).status, "cancelled");
+  assert.deepEqual(fixture.cursors(), ["0", "1"], "the replay starts after the frame the live stream delivered");
+  const record = result(output);
+  assert.equal(record.status, "cancelled");
+  assert.equal(record.stopReason, "cancelled");
+  assert.equal(record.finalReply, "Stopped mid-way.");
   assert.equal(lines(output).filter(line => line.type === "run.cancelled").length, 1);
 });
 
@@ -231,4 +259,72 @@ test("text mode emits final tool output on stderr while suppressing repeated pro
   assert.equal(output.stdout.trim(), solution);
   assert.ok(!output.stderr.includes("Progress scratch"));
   assert.ok(output.stderr.includes("Final tool summary"));
+});
+
+test("the result record carries the final reply and stop reason from the terminal event", async t => {
+  const fixture = await lab(t, { stream(response) {
+    events(response);
+    response.end(frame(1, { type: "assistant.delta", delta: "I suggest A. " })
+      + frame(2, { type: "assistant.delta", delta: "I choose B." })
+      + frame(3, { type: "run.completed", message: { content: "I suggest A. I choose B." }, files: [],
+        finalReply: { text: "I choose B.", turn: 2 }, stopReason: "completed" }));
+  } });
+  const output = await fixture.invoke();
+  assert.equal(output.code, 0, output.stderr);
+  const record = result(output);
+  assert.equal(record.stopReason, "completed");
+  assert.equal(record.finalReply, "I choose B.");
+  // `content` is unchanged: still the whole run's text, for display.
+  assert.equal(record.content, "I suggest A. I choose B.");
+});
+
+test("an older backend that sends no stop fields still yields a result with a mapped stop reason", async t => {
+  const fixture = await lab(t, { stream(response) { events(response); response.end(complete()); } });
+  const output = await fixture.invoke();
+  assert.equal(output.code, 0, output.stderr);
+  const record = result(output);
+  assert.equal(record.stopReason, "completed");
+  assert.equal(record.finalReply, null);
+  assert.equal(record.content, solution);
+});
+
+test("a run that completed without an answer reports no_answer and a null final reply next to the system notice", async t => {
+  const fixture = await lab(t, { stream(response) {
+    events(response);
+    response.end(frame(1, { type: "run.completed", message: { content: "The run completed without a text response." }, files: [],
+      finalReply: null, stopReason: "no_answer" }));
+  } });
+  const output = await fixture.invoke();
+  assert.equal(output.code, 0, output.stderr);
+  const record = result(output);
+  assert.equal(record.status, "completed");
+  assert.equal(record.stopReason, "no_answer");
+  assert.equal(record.finalReply, null);
+  assert.equal(record.content, "The run completed without a text response.");
+});
+
+test("a run that ran out of turns reports turn_limit rather than a generic failure", async t => {
+  const fixture = await lab(t, { stream(response) {
+    events(response);
+    response.end(frame(1, { type: "run.failed", error: "Agent exceeded maxTurns=24", errorCode: "semantic-error",
+      finalReply: { text: "Partial answer.", turn: 24 }, stopReason: "turn_limit" }));
+  } });
+  const output = await fixture.invoke();
+  assert.equal(output.code, 1, output.stderr);
+  const record = result(output);
+  assert.equal(record.status, "failed");
+  assert.equal(record.stopReason, "turn_limit");
+  assert.equal(record.finalReply, "Partial answer.");
+});
+
+test("a cancelled run reports the reply produced before the cancel", async t => {
+  const fixture = await lab(t, { stream(response) {
+    events(response);
+    response.end(frame(1, { type: "run.cancelled", reason: "Run cancelled", finalReply: { text: "Stopped mid-way.", turn: 1 }, stopReason: "cancelled" }));
+  } });
+  const output = await fixture.invoke();
+  assert.equal(output.code, 130, output.stderr);
+  const record = result(output);
+  assert.equal(record.stopReason, "cancelled");
+  assert.equal(record.finalReply, "Stopped mid-way.");
 });
