@@ -26,7 +26,7 @@ Bundled integration does not guarantee service availability, unrestricted downlo
 | Citation and numerical checks | `citation-reviewer`, `computation-reviewer` | Check source support and numerical consistency |
 | Material-design exploration | `creative-material-design`, `assessment-screening`, `insight-aggregator` | Propose candidates, assess perspectives, and summarize feedback |
 | Autonomous research and artifact improvement | `idea-tree-team`, `evolve-design` | Prepare Idea Tree inputs and design/launch artifact evolution |
-| Structures and antibody workflows | `structure-pocket-inspection`, `antibody-design` | Inspect structures and organize antibody-design workflows |
+| Structures and antibody workflows | `structure-pocket-inspection`, `pdb-structure-qc`, `protenix-input-builder`, `foldmetrics-confidence-report`, `pdb-interface-contacts`, `antibody-design` | Inspect, quality-check and analyze structures, build Protenix inference inputs, summarize prediction confidence, and organize antibody-design workflows |
 | Reusable methods | `skill-creator` | Draft reviewable Skill packages |
 
 A Skill being installed or available does not mean the model used it in a particular run. Inspect execution records and outputs.
