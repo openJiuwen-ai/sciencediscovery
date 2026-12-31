@@ -1,0 +1,283 @@
+diff --git a/apps/desktop/e2e/m07-gap-issue-09-sourcefile-backslash.spec.ts b/apps/desktop/e2e/m07-gap-issue-09-sourcefile-backslash.spec.ts
+new file mode 100644
+index 000000000..e9c2c0219
+--- /dev/null
++++ b/apps/desktop/e2e/m07-gap-issue-09-sourcefile-backslash.spec.ts
+@@ -0,0 +1,145 @@
++// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++/**
++ * E2E-META
++ * Purpose: Strict gap candidate (G-M07-09): a SourceFile whose name/path carries Windows backslash directories must resolve its basename, match the same-named Artifact and preview it instead of showing the whole path or missing.
++ * Steps:
++ *   1. Open a report citing Evidence whose provenance contains a SourceFile named subdir\data.csv while the Session catalog holds a data.csv artifact.
++ *   2. Open 溯源 and assert the SourceFile card title is data.csv and the artifact preview loads.
++ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
++ * Type: mocked
++ * LLM: none
++ * WebSearch: none
++ * PaperSources: none
++ * MCP: none
++ * OtherExternal: none
++ * Credentials: fixture access token only
++ * CostSideEffects: isolated browser state only
++ */
++
++import { expect, test, type JsonRecord } from "@playwright/test";
++
++import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSessionWithTranscript } from "./fixtures.js";
++
++const SESSION = "session-1";
++const TITLE = "反斜杠文件";
++const EVIDENCE_ID = "evidence-backslash";
++
++function reportOutput(): JsonRecord {
++  return {
++    artifact: {
++      createdAt: "2026-10-01T08:00:00.000Z",
++      createdInSessionId: SESSION,
++      createdInSessionTitle: TITLE,
++      currentVersion: 1,
++      id: "artifact-report",
++      kind: "markdown",
++      logicalName: "report.md",
++      name: "report.md",
++      origin: "run",
++      projectId: "project-1",
++      sessionId: SESSION,
++      updatedAt: "2026-10-01T09:00:00.000Z",
++    },
++    version: {
++      artifactId: "artifact-report",
++      content: { hash: "sha256:report", size: 20 },
++      createdAt: "2026-10-01T09:00:00.000Z",
++      executionRunIds: [],
++      id: "report-v1",
++      inputArtifactVersionIds: [],
++      mediaType: "text/markdown",
++      projectId: "project-1",
++      references: [{ id: EVIDENCE_ID, kind: "evidence", label: "e1" }],
++      sessionId: SESSION,
++      sourcePath: "/runs/report.md",
++      version: 1,
++    },
++  };
++}
++
++test("G-M07-09 a SourceFile with backslash directories resolves its basename and matches the Artifact", async ({ page }) => {
++  test.setTimeout(60_000);
++  await page.setViewportSize({ height: 900, width: 1280 });
++  await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [TOKEN_STORAGE_KEY, TOKEN] as const);
++  const evidence: JsonRecord = {
++    label: "Evidence",
++    id: EVIDENCE_ID,
++    sessionId: SESSION,
++    createdAt: "2026-10-01T10:00:00.000Z",
++    excerpt: "证据",
++    extra: { content: "证据内容。", evidence_id: EVIDENCE_ID, evidence_type: "measurement", locator: "图 1" },
++  };
++  const sourceFile: JsonRecord = {
++    label: "SourceFile",
++    id: `source_file:session:${SESSION}:data.csv`,
++    extra: { name: "subdir\\data.csv", path: "subdir\\data.csv" },
++  };
++  await installMockApi(page, {
++    artifactContents: {
++      "data-v1": "a,b\n1,2\n",
++      "report-v1": "# 报告\n\n见 [e1]。\n",
++    },
++    artifactVersions: {
++      [`${SESSION}|artifact-data`]: [{
++        artifactId: "artifact-data", content: { hash: "sha256:data", size: 10 },
++        createdAt: "2026-10-01T09:00:00.000Z", executionRunIds: [], id: "data-v1",
++        inputArtifactVersionIds: [], mediaType: "text/csv", projectId: "project-1",
++        sessionId: SESSION, sourcePath: "/runs/data.csv", version: 1,
++      }],
++    },
++    artifactsBySession: { [SESSION]: [reportOutput()] },
++    fileStatusByPath: { "subdir\\data.csv": 404 },
++    memory: {
++      chains: {
++        [`${EVIDENCE_ID}|viewSourcePaper`]: { edges: [], nodes: [evidence, sourceFile], total: 2, truncated: false },
++      },
++      hits: [evidence],
++      pages: { [`${SESSION}|Evidence`]: { hits: [evidence] } },
++    },
++    sessionArtifacts: {
++      [SESSION]: [{
++        createdAt: "2026-10-01T08:00:00.000Z",
++        currentVersion: 1,
++        id: "artifact-data",
++        kind: "dataset",
++        logicalName: "data.csv",
++        name: "data.csv",
++        projectId: "project-1",
++        sessionId: SESSION,
++        updatedAt: "2026-10-01T09:00:00.000Z",
++      }],
++    },
++    sessions: [makeSessionWithTranscript({ id: SESSION, title: TITLE })],
++  });
++  await page.goto("/");
++  await expect(page.locator("#composer-textarea")).toBeVisible();
++  await page.locator(".side-session-name", { hasText: TITLE }).click();
++  await expect(page.locator(".task-head-title")).toHaveText(TITLE);
++  const panel = page.locator(".workspace-panel");
++  if (!(await panel.isVisible().catch(() => false))) await page.getByRole("button", { name: "工作区面板" }).click();
++  await panel.getByRole("tab", { name: "产物" }).click();
++  await panel.getByRole("button", { name: "report.md" }).click();
++  await expect(panel.locator(".graph-chip").filter({ hasText: "e1" })).toBeVisible();
++  await panel.locator(".graph-chip").filter({ hasText: "e1" }).first().click();
++  const card = page.locator(".memory-dialog");
++  await expect(card).toBeVisible();
++  await card.getByRole("button", { name: "溯源" }).click();
++  const sourceCard = card.locator(".evidence-source-paper").filter({ hasText: "上传文件" });
++  await expect(sourceCard).toHaveCount(1);
++  await expect(sourceCard.locator(".evidence-source-paper-title")).toHaveText("data.csv");
++  await expect(sourceCard).toContainText("下载 data.csv");
++  await expect(sourceCard).not.toContainText("文件预览读取失败");
++});
+diff --git a/apps/desktop/e2e/m07-gap-issue-17-malformed-sourcefile.spec.ts b/apps/desktop/e2e/m07-gap-issue-17-malformed-sourcefile.spec.ts
+new file mode 100644
+index 000000000..1e3826881
+--- /dev/null
++++ b/apps/desktop/e2e/m07-gap-issue-17-malformed-sourcefile.spec.ts
+@@ -0,0 +1,126 @@
++// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++/**
++ * E2E-META
++ * Purpose: Strict gap candidate (G-M07-17): a malformed SourceFile node id without a Session segment must not fall back to reading the report Session's same-named workspace file.
++ * Steps:
++ *   1. Open a report citing Evidence whose provenance contains a SourceFile with a malformed id and a data.csv path.
++ *   2. Open 溯源 and assert no workspace file read is issued for the report Session and the preview is not treated as resolved.
++ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
++ * Type: mocked
++ * LLM: none
++ * WebSearch: none
++ * PaperSources: none
++ * MCP: none
++ * OtherExternal: none
++ * Credentials: fixture access token only
++ * CostSideEffects: isolated browser state only
++ */
++
++import { expect, test, type JsonRecord } from "@playwright/test";
++
++import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSessionWithTranscript } from "./fixtures.js";
++
++const REPORT_SESSION = "session-1";
++const TITLE = "畸形文件归属";
++const EVIDENCE_ID = "evidence-malformed";
++
++function reportOutput(): JsonRecord {
++  return {
++    artifact: {
++      createdAt: "2026-10-01T08:00:00.000Z",
++      createdInSessionId: REPORT_SESSION,
++      createdInSessionTitle: TITLE,
++      currentVersion: 1,
++      id: "artifact-report",
++      kind: "markdown",
++      logicalName: "report.md",
++      name: "report.md",
++      origin: "run",
++      projectId: "project-1",
++      sessionId: REPORT_SESSION,
++      updatedAt: "2026-10-01T09:00:00.000Z",
++    },
++    version: {
++      artifactId: "artifact-report",
++      content: { hash: "sha256:report", size: 20 },
++      createdAt: "2026-10-01T09:00:00.000Z",
++      executionRunIds: [],
++      id: "report-v1",
++      inputArtifactVersionIds: [],
++      mediaType: "text/markdown",
++      projectId: "project-1",
++      references: [{ id: EVIDENCE_ID, kind: "evidence", label: "e1" }],
++      sessionId: REPORT_SESSION,
++      sourcePath: "/runs/report.md",
++      version: 1,
++    },
++  };
++}
++
++test("G-M07-17 a malformed SourceFile id cannot read the report Session's same-named file", async ({ page }) => {
++  test.setTimeout(60_000);
++  await page.setViewportSize({ height: 900, width: 1280 });
++  await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [TOKEN_STORAGE_KEY, TOKEN] as const);
++  const evidence: JsonRecord = {
++    label: "Evidence",
++    id: EVIDENCE_ID,
++    sessionId: REPORT_SESSION,
++    createdAt: "2026-10-01T10:00:00.000Z",
++    excerpt: "证据",
++    extra: { content: "证据内容。", evidence_id: EVIDENCE_ID, evidence_type: "measurement", locator: "图 1" },
++  };
++  const malformedSourceFile: JsonRecord = {
++    label: "SourceFile",
++    id: "source_file:data.csv",
++    extra: { name: "data.csv", path: "data.csv" },
++  };
++  await installMockApi(page, {
++    artifactContents: { "report-v1": "# 报告\n\n见 [e1]。\n" },
++    artifactsBySession: { [REPORT_SESSION]: [reportOutput()] },
++    memory: {
++      chains: {
++        [`${EVIDENCE_ID}|viewSourcePaper`]: { edges: [], nodes: [evidence, malformedSourceFile], total: 2, truncated: false },
++      },
++      hits: [evidence],
++      pages: { [`${REPORT_SESSION}|Evidence`]: { hits: [evidence] } },
++    },
++    sessions: [makeSessionWithTranscript({ id: REPORT_SESSION, title: TITLE })],
++  });
++  const reportFileReads: string[] = [];
++  page.on("request", (request) => {
++    const url = new URL(request.url());
++    if (request.method() === "GET" && url.pathname === `/api/sessions/${REPORT_SESSION}/file`) {
++      reportFileReads.push(url.searchParams.get("path") ?? "");
++    }
++  });
++  await page.goto("/");
++  await expect(page.locator("#composer-textarea")).toBeVisible();
++  await page.locator(".side-session-name", { hasText: TITLE }).click();
++  await expect(page.locator(".task-head-title")).toHaveText(TITLE);
++  const panel = page.locator(".workspace-panel");
++  if (!(await panel.isVisible().catch(() => false))) await page.getByRole("button", { name: "工作区面板" }).click();
++  await panel.getByRole("tab", { name: "产物" }).click();
++  await panel.getByRole("button", { name: "report.md" }).click();
++  await expect(panel.locator(".graph-chip").filter({ hasText: "e1" })).toBeVisible();
++  await panel.locator(".graph-chip").filter({ hasText: "e1" }).first().click();
++  const card = page.locator(".memory-dialog");
++  await expect(card).toBeVisible();
++  await card.getByRole("button", { name: "溯源" }).click();
++  await expect(card.locator(".evidence-source-paper-title")).toHaveText("data.csv");
++  await page.waitForTimeout(400);
++  expect(reportFileReads, "a malformed SourceFile id must not read the report Session's workspace").toEqual([]);
++  await expect(card.locator(".evidence-source-paper").filter({ hasText: "下载 data.csv" })).toHaveCount(0);
++});

@@ -50,14 +50,12 @@ jobs:
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync } from 'node:fs';
-          import { probeRunnerAvailability } from './.ci/runner-availability.mjs';
 
-          const availability = await probeRunnerAvailability();
-          const useSelfHosted = availability.heavy === 'X64';
-          const runner = useSelfHosted
-            ? ['self-hosted', 'Linux', 'X64', 'sciencediscovery']
-            : 'ubuntu-latest';
-          console.log(`external-st runner probe: heavy=${availability.heavy ?? 'none'} (${availability.reason}) -> ${JSON.stringify(runner)}`);
+          // The availability probe is disabled repo-wide: standard and sdk run on
+          // the self-hosted heavy pool with no hosted fallback.
+          const useSelfHosted = true;
+          const runner = ['Linux', 'X64', 'sciencediscovery'];
+          console.log(`external-st runner: self-hosted heavy pool (no hosted fallback) -> ${JSON.stringify(runner)}`);
           appendFileSync(process.env.GITHUB_OUTPUT, `runner=${JSON.stringify(runner)}\n`);
           appendFileSync(process.env.GITHUB_OUTPUT, `self_hosted=${useSelfHosted}\n`);
           NODE
@@ -68,7 +66,7 @@ jobs:
     if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag') }}
     # Ubuntu 26.04's hosted image denies the OpenSSH preauth chroot inside
     # Bubblewrap. Keep the isolated SSH fixture on 24.04 without changing AppArmor;
-    # standard and sdk prefer the self-hosted heavy pool and fall back to ubuntu-latest.
+    # standard and sdk run on the self-hosted heavy pool with no hosted fallback.
     runs-on: ${{ matrix.fixture == 'privileged' && 'ubuntu-24.04' || fromJSON(needs.probe.outputs.runner || '"ubuntu-latest"') }}
     timeout-minutes: 120
     env:
@@ -97,6 +95,9 @@ jobs:
       - name: Provision Linux system test fixtures
         env:
           ST_FIXTURE: ${{ matrix.fixture }}
+          # Self-hosted fixtures reuse the pinned micromamba package from the
+          # persistent local cache volume instead of downloading it again.
+          BINARY_CACHE_DIR: ${{ matrix.fixture == 'privileged' && format('{0}/binary-cache', runner.temp) || '/ci-cache/binary-cache' }}
         run: |
           if [[ "$ST_FIXTURE" == privileged ]]; then
             packages=(bubblewrap openssh-server)
@@ -121,16 +122,14 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Provision the isolated Python and Neo4j fixtures
         if: matrix.fixture == 'standard'
+        env:
+          SD_CI_CACHE_DIR: /ci-cache
         run: |
           uv venv --python 3.11 "$RUNNER_TEMP/st-antibody"
           uv pip install --python "$RUNNER_TEMP/st-antibody/bin/python" -r skills/antibody-design/requirements.txt
-          curl --fail --location --retry 4 --max-time 180 \
-            https://dist.neo4j.org/neo4j-community-5.26.18-unix.tar.gz -o "$RUNNER_TEMP/st-neo4j.tar.gz"
-          echo "c8231e90dfd1bfe04a943bc51df9493f96cdccdc8702e9eccaeb16c3495dedc0  $RUNNER_TEMP/st-neo4j.tar.gz" | sha256sum --check
-          tar -xzf "$RUNNER_TEMP/st-neo4j.tar.gz" -C "$RUNNER_TEMP"
+          bash .ci/use-local-neo4j-cache.sh
           {
             echo "SCIENCE_ST_ANTIBODY_PYTHON=$RUNNER_TEMP/st-antibody/bin/python"
-            echo "SCIENCE_ST_NEO4J_HOME=$RUNNER_TEMP/neo4j-community-5.26.18"
             echo "SCIENCE_ST_JAVA_HOME=$JAVA_HOME"
           } >> "$GITHUB_ENV"
       - name: Use local JiuwenSwarm cache

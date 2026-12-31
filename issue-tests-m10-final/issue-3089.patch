@@ -1,0 +1,26 @@
+--- a/application/e2e/packaged-m10-evolve-windows-runtime.spec.ts
++++ b/application/e2e/packaged-m10-evolve-windows-runtime.spec.ts
+@@ -1000,6 +1000,7 @@
+       });
+       win = await waitForRelaunchedShell(client);
+       const modelCallsBefore = stub.calls();
++      const violations: string[] = [];
+ 
+       // Archived session: history, candidates and the checkpoint stay readable.
+       await openArchivedSession(win, "M10 REQ16 归档会话");
+@@ -1067,6 +1068,7 @@
+       await expect(snapshotCard.locator(".evolve-run-retry")).toHaveCount(0);
+       await snapshotCard.locator(".evolve-run-open").click();
+       await expect(win.locator("#evolve-panel-title")).toHaveText("快照失败实验");
++      await expect(win.locator(".evolve-task-stop")).toHaveCount(0);
+       await expect(win.locator(".evolve-node-row")).toHaveCount(2);
+       await win.locator(".evolve-node-row").filter({ hasText: "Node #1" }).click();
+       await expect(win.locator(".evolve-drawer")).toContainText("M16_SNAPSHOT");
+@@ -1148,6 +1150,7 @@
+       await expect.poll(async () => (await listSessionRuns(client!, sessionW)).length, { timeout: 60_000 }).toBeGreaterThanOrEqual(1);
+       expect(stub.calls() - modelCallsBefore, "normal Session message is the only model caller").toBeGreaterThanOrEqual(0);
+       annotateNote(info, "Snapshot role was seeded through the real SessionStore (A9). The full .sdresearch package import/cancel path is covered by the existing research-package System ST (merged case 52); no model/sidecar/candidate executes on the read-only and retry paths asserted here.");
++      expect(violations, violations.join("; ")).toEqual([]);
+     } finally {
+       await closeClient(client, stub, workRoot).catch(() => undefined);
+       if (epoch !== undefined) await waitForEpochFree(epoch, 30_000).catch(() => undefined);

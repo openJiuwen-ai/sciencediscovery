@@ -142,8 +142,8 @@ test('the architecture sampled by the policy job pins the PR pool, and its targe
     for (const key of ['ut_runner', 'light_runner']) {
       assert.deepEqual(JSON.parse(arm[key]), [...SELF_HOSTED_PR_ARM64_RUNNER], key);
     }
-    // The policy job runs on ubuntu-latest to probe runner availability without hanging.
-    assert.match(ci.policy, /^    runs-on: ubuntu-latest$/m);
+    // The policy job runs on this fork's self-hosted light pool.
+    assert.match(ci.policy, /^    runs-on: \[Linux, X64, sciencediscovery-light\]$/m);
 
     process.env.CI_RUNNER_ARCH = 'X64';
     const x64 = policyFor('pull_request');
@@ -182,26 +182,22 @@ test('trustedPr never routes other events, and the merge queue keeps its own poo
   assert.equal(queue.self_hosted, true);
   assert.deepEqual(JSON.parse(queue.ut_runner), [...SELF_HOSTED_HEAVY_RUNNER]);
   assert.deepEqual(JSON.parse(queue.light_runner), [...SELF_HOSTED_LIGHT_RUNNER]);
-  // The PR pool shares no pool label with either merge-queue pool, so a PR
-  // runner can never pick up a merge-queue job or the other way round.
+  // Trusted pull requests share the light pool with the other light jobs, so PR
+  // runs share `/runner-state` and `/ci-cache` with them (maintainer decision).
   const poolLabel = runner => runner.filter(label => !['self-hosted', 'Linux', 'X64'].includes(label));
-  assert.deepEqual(poolLabel([...SELF_HOSTED_PR_RUNNER]), ['sciencediscovery-pr']);
-  for (const other of [SELF_HOSTED_RUNNER, SELF_HOSTED_LIGHT_RUNNER]) {
-    assert.ok(!poolLabel([...other]).includes('sciencediscovery-pr'));
-    assert.ok(!poolLabel([...SELF_HOSTED_PR_RUNNER]).includes(poolLabel([...other])[0]));
-  }
+  assert.deepEqual(poolLabel([...SELF_HOSTED_PR_RUNNER]), ['sciencediscovery-light']);
 });
 
-test('ci.yml routes trusted PR jobs to the PR pool after policy probes runner availability', () => {
+test('ci.yml routes trusted PR jobs to the shared light pool', () => {
   const trusted = policyFor('pull_request');
   const untrusted = policyFor('pull_request', { trusted: false });
   const pool = [...SELF_HOSTED_PR_RUNNER];
 
-  // policy always runs on ubuntu-latest so missing/offline self-hosted runners
-  // never strand the workflow in Queued.
-  assert.match(ci.policy, /^    runs-on: ubuntu-latest$/m);
-  assert.match(ci.policy, /CI_PROBE_SELF_HOSTED: 'true'/);
-  assert.match(ci.policy, /RUNNER_PROBE_TOKEN: \$\{\{ secrets\.RUNNER_PROBE_TOKEN \|\| github\.token \}\}/);
+  // policy runs on this fork's self-hosted light pool; with the probe disabled a
+  // trusted PR queues on that same pool.
+  assert.match(ci.policy, /^    runs-on: \[Linux, X64, sciencediscovery-light\]$/m);
+  assert.match(ci.policy, /CI_PROBE_SELF_HOSTED: 'false'/);
+  assert.doesNotMatch(ci.policy, /\bsecrets\./);
   assert.doesNotMatch(ci.policy, /CI_SELF_HOSTED_PR/);
   for (const output of ['self_hosted_pr', 'self_hosted', 'light_runner']) {
     assert.match(ci.policy, new RegExp(`${output}: \\$\\{\\{ steps\\.policy\\.outputs\\.${output} \\}\\}`), output);

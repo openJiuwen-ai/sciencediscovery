@@ -2682,6 +2682,7 @@ export const ZH = {
         importInvalidJson: "不是有效的 JSON。",
         importNoServers: "JSON 需要包含非空的 mcpServers 对象。",
         importBadEntry: (name: string) => `「${name}」不是一个服务器配置对象。`,
+        importDuplicateServer: (name: string) => `mcpServers 中存在重复的服务器键「${name}」。请合并或重命名后重试。`,
         importAdded: "已添加",
         importFailed: (reason: string) => `失败：${reason}`,
         tools: "工具",

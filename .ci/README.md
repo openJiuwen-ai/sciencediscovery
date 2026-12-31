@@ -335,28 +335,26 @@ secrets after planning.
 - If the Environment restricts branches and tags, allow the default branch,
   intended queue refs, version tags, and trusted dispatch refs.
 
-The `policy` job always runs on GitHub-hosted `ubuntu-latest` so missing or
-offline self-hosted runners never strand routing in `Queued`. It probes runner
-availability via the GitHub API using the `RUNNER_PROBE_TOKEN` secret (falling
-back to `github.token`), checking repo runners first and then org runners if
-any pool is uncovered. Without `RUNNER_PROBE_TOKEN` configured (or when the
-probe receives HTTP 403/errors or finds required pools offline), self-hosted
-routing fails open to `ubuntu-latest` with `self_hosted=false` so jobs never
-assume `/ci-cache` exists.
+The `policy` job runs on this fork's self-hosted `sciencediscovery-light` pool, so
+routing waits for that pool like any other self-hosted job. The availability probe
+is disabled repo-wide (`CI_PROBE_SELF_HOSTED: 'false'`): routing is by label only,
+so a self-hosted job waits in `Queued` when its pool has no runner instead of
+falling back to `ubuntu-latest`. `self_hosted` therefore implies `/ci-cache` exists.
+The router no longer injects `RUNNER_PROBE_TOKEN`: with the probe disabled the
+token was unused, so the policy job stays credential-free like every other light
+job.
 
 An opt-in `CI_SELF_HOSTED_MERGE_QUEUE=true` routes merge-queue UT, ST, and
-Desktop mocked checks to the `sciencediscovery` pool when online. L1, coverage,
-gate, and real plan/accounting jobs remain credential-free and use
-`sciencediscovery-light` when online. `CI_SELF_HOSTED_REAL_E2E=true`
-additionally routes credentialed L3 workers in `real-e2e.yml` to
-`sciencediscovery` when both variables are enabled and `ci.yml`'s policy probe
-passes `allow-self-hosted: true`. `daily` and `release` profiles (`schedule`,
-tag `push`, `workflow_call`, and `workflow_dispatch`) prefer the persistent
-`sciencediscovery` and `sciencediscovery-light` pools when online without
-requiring `CI_SELF_HOSTED_MANUAL`, falling back to `ubuntu-latest` when
-unavailable. `external-st` also probes `sciencediscovery` (X64) on `ubuntu-latest` and
-falls back to `ubuntu-latest` for `standard` and `sdk` shards when unavailable
-while keeping `privileged` on `ubuntu-24.04`. The
+Desktop mocked checks to the `sciencediscovery` pool. L1, coverage, gate, and real
+plan/accounting jobs remain credential-free and use `sciencediscovery-light`.
+`CI_SELF_HOSTED_REAL_E2E=true` additionally routes credentialed L3 workers in
+`real-e2e.yml` to `sciencediscovery` when both variables are enabled and
+`ci.yml`'s policy passes `allow-self-hosted: true`. `daily` and `release`
+profiles (`schedule`, tag `push`, `workflow_call`, and `workflow_dispatch`)
+use the persistent `sciencediscovery` and `sciencediscovery-light` pools without
+requiring `CI_SELF_HOSTED_MANUAL`. `external-st` sends `standard` and `sdk`
+shards to the `sciencediscovery` (X64) pool with no hosted fallback, while keeping
+`privileged` on `ubuntu-24.04` with `runner.temp` for its binary cache. The
 `nightly-research` Environment still supplies credentials. Distribution jobs
 use GitHub-hosted runners.
 
@@ -371,20 +369,17 @@ temporary run data.
 
 #### Self-hosted routing for trusted pull requests
 
-The `policy` job runs on `ubuntu-latest` and routes a PR to the
-`sciencediscovery-pr` pool when the PR’s author has association `OWNER`,
-`MEMBER`, or `COLLABORATOR`, the head branch lives in either the author’s own
-fork or the base repository itself, the triggering GitHub actor is that author,
-and the runner availability probe finds an online `sciencediscovery-pr` runner.
-The policy log records both the probe result and the trust decision.
-`client-e2e.yml` stays credential-free and receives the resolved runner JSON
-from `ci.yml` via `workflow_call` inputs. Register PR runners only with the
-`sciencediscovery-pr` pool label and keep their `/ci-cache` and `/runner-state`
-mounts separate from the merge-queue pools. Use the job-completed hook to clear
+The `policy` job itself runs on this fork's self-hosted `sciencediscovery-light`
+pool and routes a PR to that same shared pool when the PR's author has association
+`OWNER`, `MEMBER`, or `COLLABORATOR`, the head branch lives in either the author's
+own fork or the base repository itself, and the triggering GitHub actor is that
+author. The policy log records the trust decision. `client-e2e.yml` stays
+credential-free and receives the resolved runner JSON from `ci.yml` via
+`workflow_call` inputs. Trusted PR runs share the light pool's `/ci-cache` and
+`/runner-state` with the other light jobs. Use the job-completed hook to clear
 temporary state. Distribution jobs use GitHub-hosted runners. Keep fork
-approval configured in **Settings → Actions → General → Fork pull request
-workflows → Require approval for all external contributors**.
-
+approval configured in **Settings -> Actions -> General -> Fork pull request
+workflows -> Require approval for all external contributors**.
 ## Results and artifacts
 
 | Result | Evidence |

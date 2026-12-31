@@ -1,0 +1,34 @@
+--- a/application/e2e/packaged-m10-evolve-windows-runtime.spec.ts
++++ b/application/e2e/packaged-m10-evolve-windows-runtime.spec.ts
+@@ -420,6 +420,8 @@
+       await expect(win.locator(".composer-command")).toContainText("/evolve-design");
+       await expect(win.locator("#composer-textarea")).toHaveValue("REQ-02 已填草稿");
+ 
++      const violations: string[] = [];
++
+       // Stop only the evolve sidecar; API/HyperBot stay alive.
+       const killed = killEvolveSidecar(epoch!);
+       expect(killed.pids.length, "an evolve sidecar process was identified").toBeGreaterThan(0);
+@@ -454,6 +456,14 @@
+       await dialog3.getByRole("button", { name: "取消", exact: true }).click();
+       await expect(dialog3).toBeHidden();
+ 
++      // Entry 4: direct draft API while the runtime is unavailable.
++      const callsBeforeDraft = stub.calls();
++      const draft = await rawApi(client, `/api/sessions/${encodeURIComponent(sessionId)}/evolve/draft`, {
++        body: { task: "REQ-02 未就绪草稿" },
++      });
++      if (draft.status !== 503) violations.push(`draft endpoint accepted/answered ${draft.status} while runtime error (expected 503)`);
++      if (stub.calls() > callsBeforeDraft) violations.push(`draft endpoint called the model while runtime error (calls ${callsBeforeDraft}->${stub.calls()})`);
++
+       // History stays readable while the runtime is down; no runs are written.
+       const runsWhileDown = await api(client, `/api/evolve/runs?sessionId=${encodeURIComponent(sessionId)}`);
+       expect(runsWhileDown.status).toBe(200);
+@@ -502,6 +512,7 @@
+       expect(["succeeded", "stopped", "budget_exhausted"]).toContain(terminal.status);
+       const runs = await listEvolveRuns(client, sessionId);
+       expect(runs.filter((entry) => entry.id === run.id)).toHaveLength(1);
++      expect(violations, violations.join("; ")).toEqual([]);
+       scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
+       annotateNote(info, "Installed external-URL mode cannot construct not_initialized/installing; mock E2E-M10-01/03/04 cover those state flows.");
+     } finally {

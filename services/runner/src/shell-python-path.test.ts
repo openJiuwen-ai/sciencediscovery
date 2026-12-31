@@ -16,7 +16,7 @@ import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 
-import { shimFreePythonDirectory, persistentPythonUserBase, sandboxPathEntries, shellPathEnv, launchEnvironment } from "./executor.js";
+import { shimFreePythonDirectory, persistentPythonUserBase, sandboxPathEntries, shellPathEnv, hostExecutionPathEnv, launchEnvironment } from "./executor.js";
 
 // `/usr/bin/python3` on macOS is an Xcode shim that caches the developer
 // directory selection under the per-user temp directory. Inside a Seatbelt
@@ -105,20 +105,81 @@ test("an absent interpreter directory leaves PATH to the system entries alone", 
   assert.ok(!shellPathEnv(undefined, "bubblewrap").split(":").includes("undefined"));
 });
 
-// macOS keeps the BSD utilities in /sbin, and the Seatbelt profile already
-// allows executing them, so PATH has to resolve them (#2072). Linux keeps the
-// two-entry set: the asymmetry is deliberate, not an oversight.
-test("the system entries differ by sandbox, and only Seatbelt reaches /sbin", () => {
-  assert.equal(shellPathEnv(undefined, "seatbelt"), "/usr/bin:/bin:/sbin");
+// macOS keeps BSD/system utilities in /usr/sbin and /sbin, and third-party
+// toolchains in /opt/homebrew, /usr/local, and /etc/paths.d/* (#2072, #2969).
+// Linux keeps the two-entry set: the asymmetry is deliberate, not an oversight.
+test("the system entries differ by sandbox, and Seatbelt uses the macOS core and allowed extras", () => {
+  const dirs = new Set(["/opt/homebrew/bin", "/Library/TeX/texbin", "/opt/private/bin"]);
+  const mockFs = {
+    platform: "darwin" as const,
+    readFile: (path: string) => {
+      if (path === "/etc/paths") return "/usr/local/bin\n/usr/bin\n/bin\n/usr/sbin\n/sbin\n";
+      if (path === "/etc/paths.d/TeX") return "/Library/TeX/texbin\n";
+      if (path === "/etc/paths.d/private") return "/opt/private/bin\n";
+      return undefined;
+    },
+    readDir: (path: string) => (path === "/etc/paths.d" ? ["private", "TeX"] : []),
+    isDirectory: (path: string) => dirs.has(path),
+  };
+
+  assert.equal(shellPathEnv(undefined, "seatbelt", mockFs), "/usr/bin:/bin:/usr/sbin:/sbin:/Library/TeX/texbin:/opt/homebrew/bin");
   assert.equal(shellPathEnv(undefined, "bubblewrap"), "/usr/bin:/bin");
-  assert.deepEqual(sandboxPathEntries("seatbelt"), ["/usr/bin", "/bin", "/sbin"]);
+  assert.deepEqual(sandboxPathEntries("seatbelt", mockFs), [
+    "/usr/bin",
+    "/bin",
+    "/usr/sbin",
+    "/sbin",
+    "/Library/TeX/texbin",
+    "/opt/homebrew/bin",
+  ]);
   assert.deepEqual(sandboxPathEntries("bubblewrap"), ["/usr/bin", "/bin"]);
 });
 
-test("a real interpreter directory is prepended ahead of the system entries", () => {
+test("hostExecutionPathEnv enriches minimal macOS PATH for direct Python and shell while preserving Linux", () => {
+  const dirs = new Set(["/opt/homebrew/bin", "/Library/TeX/texbin"]);
+  const mockFs = {
+    platform: "darwin" as const,
+    readFile: (path: string) => (path === "/etc/paths.d/TeX" ? "/Library/TeX/texbin\n" : undefined),
+    readDir: (path: string) => (path === "/etc/paths.d" ? ["TeX"] : []),
+    isDirectory: (path: string) => dirs.has(path),
+  };
+
   assert.equal(
-    shellPathEnv("/Library/Developer/CommandLineTools/usr/bin", "seatbelt"),
-    "/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin:/sbin",
+    hostExecutionPathEnv(undefined, "/usr/bin:/bin", mockFs),
+    "/usr/bin:/bin:/usr/sbin:/sbin:/Library/TeX/texbin:/opt/homebrew/bin",
+  );
+  assert.equal(
+    hostExecutionPathEnv("/opt/conda/envs/sci", "/usr/bin:/bin", mockFs),
+    "/opt/conda/envs/sci/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Library/TeX/texbin:/opt/homebrew/bin",
+  );
+  assert.equal(
+    hostExecutionPathEnv(undefined, "/custom/bin:/usr/bin", { ...mockFs, platform: "linux" }),
+    "/custom/bin:/usr/bin",
+  );
+  assert.equal(
+    hostExecutionPathEnv("/opt/conda/envs/sci", "/custom/bin:/usr/bin", { ...mockFs, platform: "linux" }),
+    "/opt/conda/envs/sci/bin:/custom/bin:/usr/bin",
+  );
+});
+
+test("a real interpreter directory is prepended ahead of the system entries without duplicates", () => {
+  assert.equal(
+    shellPathEnv("/Library/Developer/CommandLineTools/usr/bin", "seatbelt", {
+      platform: "darwin",
+      readFile: () => undefined,
+      readDir: () => [],
+      isDirectory: (path) => path === "/opt/homebrew/bin",
+    }),
+    "/Library/Developer/CommandLineTools/usr/bin:/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin",
+  );
+  assert.equal(
+    shellPathEnv("/opt/homebrew/bin", "seatbelt", {
+      platform: "darwin",
+      readFile: () => undefined,
+      readDir: () => [],
+      isDirectory: (path) => path === "/opt/homebrew/bin",
+    }),
+    "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
   );
   assert.equal(
     shellPathEnv("/Library/Developer/CommandLineTools/usr/bin", "bubblewrap"),

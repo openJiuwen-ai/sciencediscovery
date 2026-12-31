@@ -16,11 +16,13 @@ import { parseEnv } from "node:util";
 import { bootstrapPackaged, buildIdentity, needsUnpack, packagedEnv, packagedPaths, readBuildManifest, type PackagedPaths } from "./bootstrap.ts";
 import { healthUrl, resolveDataDir, resolveRepoRoot, tokenFilePath, uiUrl, usesJiuwenAdapter } from "./config.ts";
 import { startupFailureLogLines, startupFailureText } from "./startup-failure.ts";
+import { AttemptGuard, DeadlineExceededError, StartupDeadline } from "./startup-deadline.ts";
 import {
   darwinRoleMenu, IS_DARWIN, shellLogDirFor, shouldInstallRoleMenu, shouldQuitOnAllWindowsClosed, wantsTray,
 } from "./shell-platform.ts";
+import { resolveMacosGuiPath } from "./shell-path.ts";
 import { FIRST_CHAT_WARMUP_PATH, runFirstChatWarmup } from "./first-chat-warmup.ts";
-import { loadingCopy, provisioningLineToStage, STAGE_TEXTS, stackLineToStage, stageProgress, startupStageOrder } from "./loading-stage.ts";
+import { acceptLoadingStage, createLoadingStageGate, lineToLoadingStage, loadingCopy, resetLoadingStageGate, STAGE_TEXTS, stageProgress } from "./loading-stage.ts";
 import {
   epochFromEnv, firstFreeEpoch, healthUrlForPorts, MAX_PORT_EPOCH,
   portsForEpoch, probeHealthyEpoch, stackEnvForPorts, uiUrlForPorts, type StackPorts,
@@ -667,8 +669,8 @@ function showLoading(uiUnavailable = false): Promise<void> {
   if (!mainWindow) return Promise.resolve();
   resetUiLoadRetries();
   // Each loading page is a fresh progress session — reset the monotonic
-  // stage guard (see pushStage).
-  latestStartupStage = -1;
+  // stage gate and its terminal-error latch (see pushStage).
+  resetLoadingStageGate(loadingStageGate);
   return mainWindow.loadFile(join(distDir, "loading.html"), uiUnavailable ? { query: { uiUnavailable: "1" } } : undefined);
 }
 
@@ -696,8 +698,9 @@ function loadingCopyThisRun() {
 /** start-stack's jiuwenswarm sub-step lines (workspace init, patch verify…)
  * can arrive AFTER the api/agent lines when the workspace is slow, bouncing
  * the loading page from 10/10 back to 7/10. Within one loading session
- * stages only move forward. */
-let latestStartupStage = -1;
+ * stages only move forward; an error stage is terminal until the next
+ * showLoading() resets the gate. */
+const loadingStageGate = createLoadingStageGate();
 
 /** Last stderr lines from the stack this shell spawned. start-stack's
  * fail() prints its reason to stderr, so this tail is what turns a dead
@@ -709,13 +712,11 @@ const STACK_ERR_TAIL_MAX = 12;
 /** Push a startup stage to the loading page (no-op once the UI took over).
  * `text` overrides the default stage text (live provisioning sub-progress). */
 function pushStage(stage: string, text?: string): void {
-  const order = startupStageOrder(stage);
-  // Unnumbered provisioning updates follow the same order as numbered
-  // steps. Status messages such as error and slow can interrupt any stage.
-  if (order >= 0) {
-    if (order < latestStartupStage) return;
-    latestStartupStage = order;
-  }
+  // Numbered/provisioning stages only move forward; an error stage is terminal
+  // until showLoading() resets the gate, so a late progress line cannot clear
+  // the visible error state/Retry. "slow" stays interruptible for the
+  // background watch.
+  if (!acceptLoadingStage(loadingStageGate, stage)) return;
   const { current, total, estimateSec } = stageProgress(stage, provisioningThisRun, lazyJiuwenThisRun);
   mainWindow?.webContents.send("sd-shell:loading-stage", {
     stage, text: text ?? STAGE_TEXTS[stage] ?? stage,
@@ -767,14 +768,40 @@ async function surfaceStartupFailure(err: unknown): Promise<void> {
 }
 
 /**
- * startupFlow + a catch. Every call site used `void startupFlow(...).finally`
- * with no `.catch`, so a bootstrap throw (integrity gate, unpack failure)
- * became an unhandled rejection: nothing logged, no stage pushed, the page
- * waited forever (#2506). The in-flight guard stays at the call sites — they
- * each own a different reset policy.
+ * startupFlow + a catch + the attempt generation guard. Every call site used
+ * `void startupFlow(...).finally` with no `.catch`, so a bootstrap throw
+ * (integrity gate, unpack failure) became an unhandled rejection: nothing
+ * logged, no stage pushed, the page waited forever (#2506). [3175] The wrapper
+ * also owns the in-flight guard so a timed-out/stale attempt cannot clear a
+ * newer retry or surface a late error over it.
  */
 function runStartupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
-  return startupFlow(proxyEnv).catch((err) => surfaceStartupFailure(err));
+  const attempt = startupAttempts.begin();
+  return startupFlow(proxyEnv, attempt)
+    .then(() => {
+      startupAttempts.finish(attempt);
+    })
+    .catch(async (err) => {
+      // A late rejection from an attempt retired by its deadline or superseded
+      // by a user retry must not surface over the newer attempt.
+      if (!startupAttempts.isCurrent(attempt)) return;
+      startupAttempts.expire(attempt);
+      try {
+        await surfaceStartupFailure(err);
+      } finally {
+        startupAttempts.finish(attempt);
+      }
+    });
+}
+
+/** Forward one log line's parsed loading stage (if any). */
+function forwardStageLine(line: string): void {
+  // Provisioning sub-progress wins over stackLineToStage's
+  // "first run: precompiled bytecode" catch-all (encapsulated in the parser).
+  const next = lineToLoadingStage(line);
+  // next.text enables live sub-progress; for static stack lines it is the
+  // same STAGE_TEXTS[next.stage] pushStage defaults to.
+  if (next) pushStage(next.stage, next.text);
 }
 
 /**
@@ -789,17 +816,22 @@ function stageAwareLog(line: string): void {
     stackErrTail.push(msg);
     if (stackErrTail.length > STACK_ERR_TAIL_MAX) stackErrTail.shift();
   }
-  // Provisioning sub-progress first: its patterns are stricter than
-  // stackLineToStage's "first run: precompiled bytecode" catch-all.
-  const provisioning = provisioningLineToStage(line);
-  if (provisioning) {
-    pushStage(provisioning.stage, provisioning.text);
-    return;
-  }
-  const stage = stackLineToStage(line);
-  // stage.text enables live sub-progress (e.g. the jiuwenswarm wait-loop lines);
-  // for static stack lines it is the same STAGE_TEXTS[stage] pushStage defaults to.
-  if (stage) pushStage(stage.stage, stage.text);
+  forwardStageLine(line);
+}
+
+/**
+ * [3175] A bootstrap log sink that always writes shell.log but stops pushing
+ * loading stages once its attempt is no longer current or its deadline has
+ * expired. The losing promise of a timed-out bootstrapPackaged keeps running;
+ * its late provisioning progress lines must not overwrite the error/Retry
+ * stage that surfaceStartupFailure already rendered.
+ */
+function guardedStageLog(isActive: () => boolean): (line: string) => void {
+  return (line: string): void => {
+    log(line);
+    if (!isActive()) return;
+    forwardStageLine(line);
+  };
 }
 
 // --- thin IO (decisions live in ports.ts / proxy.ts) -------------------------
@@ -1026,6 +1058,7 @@ function stopConsoleSweep(): void {
 
 async function ensureBackend(
   endpoints: Endpoints, proxyEnv: NodeJS.ProcessEnv | null, dataDir: string | null,
+  attempt: number, deadline: StartupDeadline,
 ): Promise<boolean> {
   // 250ms first probe — a live loopback backend answers /api/health in
   // single-digit ms; a dead port fails with ECONNREFUSED instantly. The old
@@ -1034,7 +1067,8 @@ async function ensureBackend(
   // poll loop then idled out the whole budget — measured 1.05s on every
   // cold start before the stack was even spawned).
   SD_PERF("ensureBackend-enter");
-  if (await waitHealthy(endpoints.health, 250, fetch)) {
+  if (await deadline.run("ensureBackend-precheck", waitHealthy(endpoints.health, 250, fetch))) {
+    if (!startupAttempts.isCurrent(attempt)) return false;
     log("backend already healthy; reusing running stack");
     SD_PERF("backend-reused-healthy");
     // F9: a reused stack is a LIVE backend this shell did not spawn, but
@@ -1055,6 +1089,7 @@ async function ensureBackend(
     if (IS_DARWIN) directActiveThisSession = sessionRunsDirect();
     return true;
   }
+  if (!startupAttempts.isCurrent(attempt)) return false;
   const repoRoot = resolveRepoRoot(process.env, shellDir, packagedRoot);
   if (!existsSync(join(repoRoot, "scripts", "start-stack.mjs"))) {
     log(`backend entry not found under ${repoRoot}`);
@@ -1096,8 +1131,11 @@ async function ensureBackend(
     // Record the mode the stack is actually spawned with — the loading page's
     // countdown and copy depend on whether jiuwenswarm blocks the window.
     lazyJiuwenThisRun = inplaceEnv.SCIENCE_AGENT_LAZY_JIUWEN === "1";
+    const macosGuiPath = IS_DARWIN ? await resolveMacosGuiPath(process.env) : undefined;
+    if (macosGuiPath) process.env.PATH = macosGuiPath;
     const extraEnv: NodeJS.ProcessEnv = {
       ...(dataDir ? { SCIENCE_DISCOVERY_DATA_DIR: dataDir } : {}),
+      ...(macosGuiPath ? { PATH: macosGuiPath } : {}),
       ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
       ...loopbackGuard,
       ...(proxyEnv ?? {}),
@@ -1114,7 +1152,18 @@ async function ensureBackend(
     if (packaged && dataDir) {
       provisioningThisRun = needsUnpack(dataDir, packaged.resourcesPath);
       SD_PERF("bootstrapPackaged-enter", `provisioning=${provisioningThisRun}`);
-      await bootstrapPackaged(packaged, dataDir, stageAwareLog);
+      // [3175] The in-place venv repair and unpack have no internal timeout;
+      // bound them by the attempt's overall deadline so a hung fs await falls
+      // into the visible error/retry state instead of freezing "connecting".
+      // The guarded logger keeps shell.log complete while stopping late
+      // provisioning progress from overwriting the surfaced error/Retry.
+      const bootstrapLog = guardedStageLog(
+        () => startupAttempts.isCurrent(attempt) && !deadline.expired(),
+      );
+      await deadline.run("bootstrapPackaged", bootstrapPackaged(packaged, dataDir, bootstrapLog));
+      // A timeout or newer retry retired this attempt: do not spawn a stack
+      // from the late continuation.
+      if (!startupAttempts.isCurrent(attempt)) return false;
       SD_PERF("bootstrapPackaged-done");
       Object.assign(extraEnv, packagedEnv(packaged, dataDir));
     }
@@ -1135,13 +1184,36 @@ async function ensureBackend(
     handle = prior;
   }
   // Staged budget. Cold start measured 2:23 (jiuwenswarm alone 101s) vs the
-  // old flat 120s that misrouted to the auth fallback; provisioning keeps
-  // the wizard's 1200s. SD_SHELL_STARTUP_TIMEOUT_MS overrides for testing.
-  const budgetMs = startupBudgetMs(provisioningThisRun);
+  // old flat 120s that misrouted to the auth fallback; provisioning keeps the
+  // wizard's 1200s. SD_SHELL_STARTUP_TIMEOUT_MS overrides for testing. The
+  // health wait gets whatever remains of the attempt's overall deadline.
+  const totalBudgetMs = startupBudgetMs(provisioningThisRun);
+  const budgetMs = deadline.remainingMs();
+  const enterSlowBackground = (): boolean => {
+    // Budget exhausted but the stack is still booting. Do NOT open the auth
+    // fallback (reserved for real 401s, its copy misleads — the token is
+    // fine). Keep the stack running, tell the loading page we are still
+    // waiting with a retry affordance, and keep watching in the background —
+    // the UI loads itself the moment the stack turns healthy.
+    const waitedSec = Math.round(totalBudgetMs / 1000);
+    log(`backend not healthy after ${waitedSec}s; keeping it running and watching in the background`);
+    pushStage("slow", `后端启动较慢（已等 ${waitedSec} 秒），仍在等待；就绪后将自动进入主界面。`);
+    watchBackendInBackground(endpoints, dataDir);
+    return false;
+  };
+  if (budgetMs <= 0) return enterSlowBackground();
   // Race the health wait against the process exiting — a dead start-stack
   // never binds the health port, so a pure poll would burn the whole budget
-  // before the fallback page shows anything.
-  const up = await waitHealthyOrExited(handle, endpoints.health, budgetMs, fetch);
+  // before the fallback page shows anything. The deadline wrapper also bounds
+  // a fetch that ignores its abort signal; once the stack is spawned an
+  // exhausted budget keeps the existing slow+background-watch behavior.
+  const up = await deadline.run("waitHealthyOrExited", waitHealthyOrExited(handle, endpoints.health, budgetMs, fetch))
+    .catch((err) => {
+      if (err instanceof DeadlineExceededError) return null;
+      throw err;
+    });
+  if (up === null) return enterSlowBackground();
+  if (!startupAttempts.isCurrent(attempt)) return false;
   if (up.kind === "healthy") {
     // The health 200 moment = "backend ready" (the shell.log anchor the
     // measurement protocol keys on). waitedMs vs spawn: derived by the
@@ -1155,15 +1227,7 @@ async function ensureBackend(
     pushStage("error", `${summary} 可点击「重试」重新启动。`);
     return false;
   }
-  // Budget exhausted but the stack is still booting. Do NOT open the auth
-  // fallback (reserved for real 401s, its copy misleads — the token is
-  // fine). Keep the stack running, tell the loading page we are still
-  // waiting with a retry affordance, and keep watching in the background —
-  // the UI loads itself the moment the stack turns healthy.
-  log(`backend not healthy after ${Math.round(budgetMs / 1000)}s; keeping it running and watching in the background`);
-  pushStage("slow", `后端启动较慢（已等 ${Math.round(budgetMs / 1000)} 秒），仍在等待；就绪后将自动进入主界面。`);
-  watchBackendInBackground(endpoints, dataDir);
-  return false;
+  return enterSlowBackground();
 }
 
 // --- background backend watch --------------------------------------------------
@@ -1259,11 +1323,14 @@ async function recoverStackAfterDeath(code: number | null): Promise<void> {
   }
   stackRestartAttempts += 1;
   log(`auto-restarting the backend (attempt ${stackRestartAttempts}/${STACK_RESTART_LIMIT})`);
-  if (startupFlowInFlight) return;
-  startupFlowInFlight = true;
+  if (startupAttempts.inFlight) return;
   backendWatchSeq += 1;    // supersede any startup-timeout watch
   stackDeathWatchSeq += 1; // the restart arms its own fresh watch
-  await runStartupFlow(startupProxyEnv).finally(() => { startupFlowInFlight = false; });
+  // [3175] startupFlow carries an overall deadline, so this recovery await is
+  // bounded. A timeout surfaces through runStartupFlow (visible error + retry)
+  // and the no-live-stack check below funnels recovery into surfaceBackendDead,
+  // which releases the single-instance lock.
+  await runStartupFlow(startupProxyEnv);
   // A restart that left no live stack means the crash reproduces on boot — do
   // not loop. Surface it and release the lock for a fresh launch instead.
   if (!quitConfirmed && !(stack && stackOwnedByShell && stack.running())) await surfaceBackendDead(code);
@@ -1298,13 +1365,14 @@ async function surfaceBackendDead(code: number | null): Promise<void> {
 // --- daily startup flow (extracted so the loading page's retry reruns it) ------
 
 let startupProxyEnv: NodeJS.ProcessEnv | null = null;
-let startupFlowInFlight = false;
+/** [3175] Generation guard for the single in-flight startup/recovery attempt. */
+const startupAttempts = new AttemptGuard();
 // [perf base fix] the wall-clock moment the user confirmed the data dir (or
 // the non-wizard boot reached startupFlow). loadUi reports against this when
 // set so wizard think-time never counts as "startup time" (see loadUi).
 let startupFlowEnteredAt: number | null = null;
 
-async function startupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
+async function startupFlow(proxyEnv: NodeJS.ProcessEnv | null, attempt: number): Promise<void> {
   // [perf base fix] stamp the moment the startup work actually begins; the
   // wizard park-time before this moment is user think-time, not startup.
   startupFlowEnteredAt ??= Date.now();
@@ -1319,6 +1387,10 @@ async function startupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
   // depends on the same flag.
   const dataDir = effectiveDataDir(process.env, persistedWizard);
   provisioningThisRun = !!(packaged && dataDir && needsUnpack(dataDir, packaged.resourcesPath));
+  // [3175] One overall deadline covers every await during bootstrap/startup.
+  // The old flow only bounded the post-spawn health wait; a hung pre-health
+  // await (e.g. bootstrap in-place repair) froze the loading page forever.
+  const deadline = new StartupDeadline("startup", startupBudgetMs(provisioningThisRun));
   // The window shows the local loading page while we probe and (if needed)
   // cold-start the stack; loadUi replaces it once healthy.
   void showLoading();
@@ -1330,10 +1402,12 @@ async function startupFlow(proxyEnv: NodeJS.ProcessEnv | null): Promise<void> {
   // stays armed regardless.
   SD_PERF("seatbelt-probe-prewired");
   pushStage("connect");
-  const endpoints = await startupEndpoints(dataDir);
+  const endpoints = await deadline.run("startupEndpoints", startupEndpoints(dataDir));
+  if (!startupAttempts.isCurrent(attempt)) return;
   SD_PERF("startupEndpoints-done", `epoch=${endpoints.epoch ?? "env"} ui=${endpoints.ui}`);
   currentEndpoints = endpoints;
-  const healthy = await ensureBackend(endpoints, proxyEnv, dataDir);
+  const healthy = await ensureBackend(endpoints, proxyEnv, dataDir, attempt, deadline);
+  if (!startupAttempts.isCurrent(attempt)) return;
   SD_PERF("ensureBackend-done", `healthy=${healthy}`);
   if (healthy && !quitConfirmed) {
     void loadUi(endpoints, readToken(dataDir));
@@ -1401,13 +1475,12 @@ ipcMain.handle("sd-shell:wizard-open-logs", async () => {
 });
 
 ipcMain.handle("sd-shell:retry-backend", () => {
-  if (startupFlowInFlight || wizardMode) return;
-  startupFlowInFlight = true;
+  if (startupAttempts.inFlight || wizardMode) return;
   backendWatchSeq += 1; // a manual retry supersedes any background watch
   stackRestartAttempts = 0; // a manual retry is a fresh recovery budget
   clearStackStableTimer();
   log("retry requested from the loading page");
-  void runStartupFlow(startupProxyEnv).finally(() => { startupFlowInFlight = false; });
+  void runStartupFlow(startupProxyEnv);
 });
 
 // The renderer pulls the current JiuwenSwarm state once on mount because
@@ -1519,8 +1592,11 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
     // Record the mode the stack is actually spawned with — the loading page's
     // countdown and copy depend on whether jiuwenswarm blocks the window.
     lazyJiuwenThisRun = inplaceEnv.SCIENCE_AGENT_LAZY_JIUWEN === "1";
+    const macosGuiPath = IS_DARWIN ? await resolveMacosGuiPath(process.env) : undefined;
+    if (macosGuiPath) process.env.PATH = macosGuiPath;
     const extraEnv: NodeJS.ProcessEnv = {
       SCIENCE_DISCOVERY_DATA_DIR: dataDir,
+      ...(macosGuiPath ? { PATH: macosGuiPath } : {}),
       ...stackEnvForPorts(ports, process.env.SCIENCE_AGENT_RUNNER_HOST),
       ...loopbackGuard,
       ...(proxyEnv ?? {}),
@@ -1532,7 +1608,17 @@ async function startWizardBackend(dataDir: string, proxyEnv: NodeJS.ProcessEnv |
     };
     if (packaged) {
       provisioningThisRun = needsUnpack(dataDir, packaged.resourcesPath);
-      await bootstrapPackaged(packaged, dataDir, stageAwareLog);
+      // [3175] The wizard bootstrap has the same unbounded fs awaits as the
+      // shared startup path; a deadline timeout rejects into the catch below
+      // and settles the wizard's visible failed/retry state instead of hanging.
+      // Its guarded logger keeps shell.log complete while stopping late
+      // progress from a timed-out/superseded ensure run from updating stages.
+      const bootstrapDeadline = new StartupDeadline("wizard", startupBudgetMs(provisioningThisRun));
+      const bootstrapLog = guardedStageLog(
+        () => run === wizardEnsureRun && !bootstrapDeadline.expired(),
+      );
+      await bootstrapDeadline.run("bootstrapPackaged", bootstrapPackaged(packaged, dataDir, bootstrapLog));
+      if (run !== wizardEnsureRun) return; // superseded while bootstrapping
       Object.assign(extraEnv, packagedEnv(packaged, dataDir));
     }
     stackErrTail.length = 0; // per-spawn failure tail
@@ -1677,8 +1763,7 @@ function registerWizardIpc(proxyEnv: NodeJS.ProcessEnv | null): void {
     persistedWizard = wizardData;
     wizardMode = false;
     startupProxyEnv = proxyEnv;
-    startupFlowInFlight = true;
-    void runStartupFlow(proxyEnv).finally(() => { startupFlowInFlight = false; });
+    void runStartupFlow(proxyEnv);
     return { ok: true, takeover: true };
   });
 
@@ -3071,7 +3156,7 @@ void app.whenReady().then(async () => {
     ipcMain.handle("sd-shell:wizard-backend-status", async () => {
       const endpoints = currentEndpoints;
       const healthy = endpoints ? await waitHealthy(endpoints.health, 1_000, fetch) : false;
-      return { status: healthy ? "healthy" : startupFlowInFlight ? "starting" : "failed", epoch: endpoints?.epoch ?? null };
+      return { status: healthy ? "healthy" : startupAttempts.inFlight ? "starting" : "failed", epoch: endpoints?.epoch ?? null };
     });
     ipcMain.handle("sd-shell:wizard-self-check", async () => {
       const base = wizardApiBase();
@@ -3084,8 +3169,7 @@ void app.whenReady().then(async () => {
     // Extracted into startupFlow so the loading page's retry button reruns
     // the exact same flow.
     startupProxyEnv = proxyEnv;
-    startupFlowInFlight = true;
-    await runStartupFlow(proxyEnv).finally(() => { startupFlowInFlight = false; });
+    await runStartupFlow(proxyEnv);
   }
 
   app.on("activate", () => openMainWindow());

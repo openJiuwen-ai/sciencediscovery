@@ -404,6 +404,12 @@ export interface Mock {
   /** Let the route `hold` is holding answer, so the spec can finish with the
    *  page's own read-back instead of leaving a request hanging. */
   release: () => void;
+  /** Replace what `GET /api/evolve/status` answers from now on, so a spec can
+   *  move the runtime between installing, ready and error without a reload. */
+  setEvolveStatus: (status: JsonRecord) => void;
+  /** Replace one Session's evolution runs from now on, so a spec can let a
+   *  search appear after the client's own turn completed. */
+  setEvolveRuns: (sessionId: string, fixtures: EvolveFixture[]) => void;
 }
 
 const DEFAULT_MODEL: ModelRecord = {
@@ -2109,6 +2115,12 @@ export async function installMockApi(page: Page, options: MockOptions = {}): Pro
     release: () => {
       released = true;
       resolveHeld();
+    },
+    setEvolveStatus: (status: JsonRecord) => {
+      evolveRuntime = structuredClone(status);
+    },
+    setEvolveRuns: (sessionId: string, fixtures: EvolveFixture[]) => {
+      evolveRuns[sessionId] = structuredClone(fixtures);
     },
     state,
   };
