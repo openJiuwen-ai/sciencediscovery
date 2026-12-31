@@ -119,6 +119,7 @@ export type LedgerRowKind =
   | "compacted"
   | "trimmed"
   | "uncompared"
+  | "missing"
   | "update"
   | "subagent-group";
 
@@ -331,13 +332,20 @@ export function buildLedger(
   for (const request of loaded.values()) {
     bucket(request.turn ?? requestTurn.get(request.id) ?? null).requests.push(request);
   }
+  // A missing snapshot is a resolved request of its own: it still gets its
+  // place in the ledger, and its notice must keep loading earlier pages moving.
+  for (const request of inputs?.requests ?? []) {
+    if (request.missing === true) {
+      bucket(request.turn ?? requestTurn.get(request.id) ?? null).requests.push(request);
+    }
+  }
   const loadedTurn = (entry: LedgerEntry): number | null =>
     entry.turn ?? (entry.contextId === undefined ? null : requestTurn.get(entry.contextId) ?? null);
   // An entry belongs to its request, so an entry whose request is outside the
   // loaded window waits with that request. Entries without a request attach to
   // their turn; before the batch arrives, every entry is drawn by its turn so
   // the view can show something while the rows load.
-  if (loaded.size === 0) {
+  if ((inputs?.requests.length ?? 0) === 0) {
     for (const entry of visible) bucket(entry.turn ?? null).orphans.push(entry);
   } else {
     for (const entry of visible) {
@@ -425,7 +433,7 @@ export function buildLedger(
         text: "",
         requestId: request.id,
         ...(numberOfRequest === undefined ? {} : { requestNumber: numberOfRequest }),
-        ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
+        ...(request.missing === true || entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
         ...(request.requestConfig === undefined ? {} : { requestConfig: request.requestConfig }),
         turn: turnOfRequest,
         time,
@@ -441,74 +449,88 @@ export function buildLedger(
       };
       requestsOut.push(requestMeta);
       const start = rows.length;
-      for (const [index, row] of (request.rows ?? []).entries()) {
-        if (row.kind === "compacted" || row.kind === "trimmed") rows.push(markerRow(request.id, turnOfRequest, time, row, index));
-      }
-      if (request.systemChanged === true || request.toolsChanged === true) {
+      if (request.missing === true) {
+        // The index still knows this request, but its input snapshot could not
+        // be read. Name it on the board instead of silently dropping it.
         rows.push({
-          key: `update:${request.id}`,
-          kind: "update",
-          text: "",
-          requestId: request.id,
-          ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
-          ...(request.previousEntryId === undefined ? {} : { previousEntryId: request.previousEntryId }),
-          ...(request.requestConfig === undefined ? {} : { requestConfig: request.requestConfig }),
-          turn: turnOfRequest,
-          time,
-          ...(request.systemChanged === true ? { systemChanged: true } : {}),
-          ...(request.toolsChanged === true ? { toolsChanged: true } : {}),
-        });
-      }
-      if (request.unknownPrevious === true) {
-        rows.push({
-          key: `uncompared:${request.id}`,
-          kind: "uncompared",
-          text: "",
-          requestId: request.id,
-          turn: turnOfRequest,
-          time,
-        });
-      }
-      if (request.retry !== true) {
-        for (const [position, row] of (request.rows ?? []).entries()) {
-          if (row.kind !== "user" && row.kind !== "context") continue;
-          rows.push({
-            key: `input:${request.id}:${position}`,
-            kind: row.kind,
-            text: row.text ?? "",
-            ...(row.clientOrigin === undefined ? {} : { clientOrigin: row.clientOrigin }),
-            ...(row.source === undefined ? {} : { source: row.source }),
-            requestId: request.id,
-            ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
-            turn: turnOfRequest,
-            time,
-            ...(row.position === undefined ? {} : { position: row.position }),
-          });
-        }
-        pushEntries(value.entries.filter((entry) => entry.contextId === request.id), rows, turnOfRequest, request.id);
-      }
-      if (numberOfRequest !== undefined) {
-        for (let index = start; index < rows.length; index += 1) {
-          rows[index] = { ...rows[index]!, requestNumber: numberOfRequest };
-        }
-      }
-      // A retried request's superseded rows stay hidden, but the request still
-      // needs a boundary: the dot and its snapshot must remain reachable, and
-      // the retry must not disappear from the numbering.
-      if (rows.length === start && request.retry === true) {
-        rows.push({
-          key: `boundary:${request.id}`,
-          kind: "request",
+          key: `missing:${request.id}`,
+          kind: "missing",
           text: "",
           requestId: request.id,
           ...(numberOfRequest === undefined ? {} : { requestNumber: numberOfRequest }),
           turn: turnOfRequest,
           time,
-          ...(request.messageCount === undefined ? {} : { messageCount: request.messageCount }),
-          ...(request.toolCount === undefined ? {} : { toolCount: request.toolCount }),
-          retry: true,
-          ...(request.first === true ? { first: true } : {}),
         });
+      } else {
+        for (const [index, row] of (request.rows ?? []).entries()) {
+          if (row.kind === "compacted" || row.kind === "trimmed") rows.push(markerRow(request.id, turnOfRequest, time, row, index));
+        }
+        if (request.systemChanged === true || request.toolsChanged === true) {
+          rows.push({
+            key: `update:${request.id}`,
+            kind: "update",
+            text: "",
+            requestId: request.id,
+            ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
+            ...(request.previousEntryId === undefined ? {} : { previousEntryId: request.previousEntryId }),
+            ...(request.requestConfig === undefined ? {} : { requestConfig: request.requestConfig }),
+            turn: turnOfRequest,
+            time,
+            ...(request.systemChanged === true ? { systemChanged: true } : {}),
+            ...(request.toolsChanged === true ? { toolsChanged: true } : {}),
+          });
+        }
+        if (request.unknownPrevious === true) {
+          rows.push({
+            key: `uncompared:${request.id}`,
+            kind: "uncompared",
+            text: "",
+            requestId: request.id,
+            turn: turnOfRequest,
+            time,
+          });
+        }
+        if (request.retry !== true) {
+          for (const [position, row] of (request.rows ?? []).entries()) {
+            if (row.kind !== "user" && row.kind !== "context") continue;
+            rows.push({
+              key: `input:${request.id}:${position}`,
+              kind: row.kind,
+              text: row.text ?? "",
+              ...(row.clientOrigin === undefined ? {} : { clientOrigin: row.clientOrigin }),
+              ...(row.source === undefined ? {} : { source: row.source }),
+              requestId: request.id,
+              ...(entryRepresentative.get(request.id) === undefined ? {} : { entryId: entryRepresentative.get(request.id) }),
+              turn: turnOfRequest,
+              time,
+              ...(row.position === undefined ? {} : { position: row.position }),
+            });
+          }
+          pushEntries(value.entries.filter((entry) => entry.contextId === request.id), rows, turnOfRequest, request.id);
+        }
+        if (numberOfRequest !== undefined) {
+          for (let index = start; index < rows.length; index += 1) {
+            rows[index] = { ...rows[index]!, requestNumber: numberOfRequest };
+          }
+        }
+        // A retried request's superseded rows stay hidden, but the request still
+        // needs a boundary: the dot and its snapshot must remain reachable, and
+        // the retry must not disappear from the numbering.
+        if (rows.length === start && request.retry === true) {
+          rows.push({
+            key: `boundary:${request.id}`,
+            kind: "request",
+            text: "",
+            requestId: request.id,
+            ...(numberOfRequest === undefined ? {} : { requestNumber: numberOfRequest }),
+            turn: turnOfRequest,
+            time,
+            ...(request.messageCount === undefined ? {} : { messageCount: request.messageCount }),
+            ...(request.toolCount === undefined ? {} : { toolCount: request.toolCount }),
+            retry: true,
+            ...(request.first === true ? { first: true } : {}),
+          });
+        }
       }
       requestMeta.toolCalls = rows.slice(start)
         .filter((row) => row.kind === "tool" || row.kind === "mcp").length;
@@ -645,7 +667,7 @@ export function buildLedger(
     ?? [...loaded.values()].find((request) => request.first === true)
     ?? (inputs?.requests ?? []).find((request) => request.first === true);
   const headerRows: LedgerRow[] = [];
-  if (options.includeHeader !== false && first !== undefined) {
+  if (options.includeHeader !== false && first !== undefined && first.missing !== true) {
     const time = requestTime.get(first.id) ?? null;
     headerRows.push({
       key: `system:${first.id}`,
@@ -694,10 +716,11 @@ export function initialRequestWindow(requestIds: readonly string[], size = 20): 
  * is loaded. The run is measured from the newest id; the pinned first request
  * joins it once the gap before it has been filled.
  */
-export function earlierRequestWindow(requestIds: readonly string[], loaded: ReadonlySet<string>, size = 20): string[] | undefined {
-  if (requestIds.length === 0 || !loaded.has(requestIds[requestIds.length - 1]!)) return undefined;
+export function earlierRequestWindow(requestIds: readonly string[], resolved: ReadonlySet<string>, size = 20): string[] | undefined {
+  if (requestIds.length === 0 || !resolved.has(requestIds[requestIds.length - 1]!)) return undefined;
   let start = requestIds.length;
-  while (start > 0 && loaded.has(requestIds[start - 1]!)) start -= 1;
+  while (start > 0 && resolved.has(requestIds[start - 1]!)) start -= 1;
   if (start === 0) return undefined;
-  return requestIds.slice(Math.max(0, start - size), start).filter((id) => !loaded.has(id));
+  const page = requestIds.slice(Math.max(0, start - size), start).filter((id) => !resolved.has(id));
+  return page.length === 0 ? undefined : page;
 }

@@ -281,7 +281,8 @@
 
 .trajectory-kind[data-kind="compacted"],
 .trajectory-kind[data-kind="trimmed"],
-.trajectory-kind[data-kind="uncompared"] {
+.trajectory-kind[data-kind="uncompared"],
+.trajectory-kind[data-kind="missing"] {
   background: var(--insight-soft);
   color: var(--warning-strong);
 }

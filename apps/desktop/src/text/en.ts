@@ -548,6 +548,7 @@ export const EN: Text = {
       compacted: "Compacted",
       trimmed: "History trimmed",
       uncompared: "Not compared",
+      missing: "Snapshot missing",
       update: "Update",
     },
     requestMeta: (messages: number, tools: number) => `${messages} messages · ${tools} tools`,
@@ -561,6 +562,7 @@ export const EN: Text = {
     trimmedRow: (messages: number | undefined, pruned: number | undefined) =>
       ["Older history changed", messages === undefined ? "" : `${messages} messages dropped`, pruned === undefined ? "" : `${pruned} tool results pruned`].filter(Boolean).join(" · "),
     uncomparedRow: "The previous request's input could not be read, so this request was not compared.",
+    missingRow: (request: number) => `The input snapshot for request ${request} is missing and could not be read.`,
     updateRow: (systemChanged: boolean, toolsChanged: boolean) =>
       [systemChanged ? "System prompt updated" : "", toolsChanged ? "Tool definitions updated" : ""].filter(Boolean).join(" · "),
     duration: "Duration",
