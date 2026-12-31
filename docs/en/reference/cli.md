@@ -118,6 +118,37 @@ A run that ended with no reply from the model:
 ```
 
 `stopReason` comes from the terminal event (`run.completed`, `run.failed` or `run.cancelled`). `timeout` is set by the CLI itself when the run exceeded `--timeout`; a failed run keeps `failure` alongside the finer `error` code, and a run that ran out of model turns reports `turn_limit`. With the Native executor, a turn cut off by the token limit is continued inside the same turn, so a reply that is rescued reads `completed`. A reply the model never finished — the output limit cut it off and no executor recovered it — reads `token_truncated` on `run.failed`, alongside the reply text produced so far in `finalReply`; `no_answer` means the run ended without a reply at all.
+### Running without a started service
+
+In a prepared sandbox there is no one to start `serve` first. Pass `--serve` to let `run` start the control API itself when nothing answers at `--host`/`--port`, and stop it again before `run` exits:
+
+```bash
+./ScienceDiscovery run --serve --auto-approve --output jsonl "Summarize the methods section of paper.pdf"
+```
+
+`--serve` starts only the API the agent runs in, not the sandbox runner or the other services `serve` brings up, so tool execution that needs a runner is unavailable in that mode. When a service is already listening, `--serve` leaves it alone and behaves like a plain `run`. The started API writes its own logs to stderr, so stdout stays one JSON object per line.
+
+The API entry is looked up in this order: `SCIENCE_AGENT_API_ENTRYPOINT`, then the runtime payload the launcher resolved for this invocation (the single-file binary), then a built checkout at `services/api/dist/server.js`. The started API uses the same `--data-dir` and therefore the same authentication token as the `run` that started it.
+
+The started API runs from the same directory `serve` or `scripts/start-stack.mjs` would use: the payload's app root, or the repository root in a checkout. That is where the API looks for `extensions_config.json` and `services/gateway/.venv`, so a checkout's default MCP servers are loaded without further setup. A packaged payload has neither, so `--serve` hands the API its bundled interpreter the way `serve` does (running the payload's first-launch bootstrap when it has one), and its MCP tools work without further setup as well. Values already exported for `SCIENCE_AGENT_EXTENSIONS_CONFIG_PATH` or `SCIENCE_AGENT_GATEWAY_PYTHON_PATH` are passed through unchanged; an exported interpreter skips the bootstrap.
+
+The started API is stopped on every exit path: a successful run, a failed or refused request during project and session setup, Ctrl-C or SIGTERM while the API is still starting, during a run, or while a cancellation is being confirmed. In `jsonl` output a setup failure is one `error` line (the API's own error code, or `SETUP_ERROR`) followed by exit code 1; an interrupt before the run has started is an `error` line with code `INTERRUPTED` and exit code 130 (SIGINT) or 143 (SIGTERM). When the interrupt arrives after the Run has already been created, `run` first asks the backend to cancel it through the confirmation described under "Confirming that a run has stopped" below, and the `INTERRUPTED` line carries `stopConfirmed`, `finalStatus` and, when the stop was not confirmed, `stopConfirmReason`, like a `result` record. A health probe the API never answers is given up after 5 seconds, and a signal ends it immediately.
+
+### Confirming a run has stopped
+
+After `--timeout` expires or the process receives Ctrl-C, `run` asks the backend to cancel and then waits for the backend to report that the run has reached a terminal status. A terminal status is the point after which no further inference request is made for the run. The `result` record then carries three extra fields:
+
+| Field | Meaning |
+| --- | --- |
+| `stopConfirmed` | `true` when the backend reported a terminal status; `false` when it did not within the confirmation window |
+| `finalStatus` | the terminal status the backend reported (`cancelled`, `completed`, `failed` or `interrupted`), or `null` |
+| `stopConfirmReason` | present only when `stopConfirmed` is `false`: why the wait was abandoned (not to be confused with `stopReason` above, which says why the run stopped) |
+
+```json
+{"type":"result","runId":"…","sessionId":"…","status":"timed_out","stopReason":"timeout","stopConfirmed":true,"finalStatus":"cancelled"}
+```
+
+The fields are absent when the run was not cancelled. `run` waits up to 10 seconds for the confirmation; the exit code does not depend on it, so a caller that must know the run makes no further inference request reads `stopConfirmed` rather than the exit code.
 
 ### Thinking and reasoning effort
 

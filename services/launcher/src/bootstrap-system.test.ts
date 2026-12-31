@@ -4,15 +4,16 @@
 import { boundPort } from "../../../test/helpers/st-assertions.js";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { observe } from "../../../test/helpers/runner-process.js";
 import { repositoryPath, repositoryRoot, repositoryUrl } from "../../../test/helpers/repository.js";
-import { defaultBootstrapIo, ensureGatewayEnvironment, ensureUv } from "./bootstrap.js";
+import { defaultBootstrapIo, ensureGatewayEnvironment, ensureUv, runBootstrap } from "./bootstrap.js";
 import type { PayloadBootstrap, PayloadManifest } from "./payload-manifest.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock"] });
@@ -71,6 +72,57 @@ test("R2C-LAUNCH-008 native HTTP wheel checksum failure never installs or execut
   await assert.rejects(stat(resolve(root, "tools", "uv", "1.0.0", "uv")), { code: "ENOENT" });
   const staging = resolve(root, ".bootstrap-staging");
   assert.deepEqual(await readdir(staging).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") { return []; } throw error; }), []);
+});
+
+test("R2C-LAUNCH-023 an abort signal ends a running first-launch bootstrap, terminates its child process and starts nothing once aborted", { timeout: 30_000 }, async t => {
+  const root = await mkdtemp(resolve(tmpdir(), "sd-bootstrap-abort-system-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const urls: string[] = [];
+  const wheel = "uv-1.0.0-py3-none-linux_x86_64.whl";
+  const wheelBytes = Buffer.from("the interrupt lands while the bundled interpreter unpacks this");
+  const server = createServer((request, response) => {
+    urls.push(request.url!);
+    if (request.url === "/simple/uv/") { response.setHeader("content-type", "text/html"); response.end(`<a href="/files/${wheel}">${wheel}</a>`); }
+    else { response.setHeader("content-type", "application/octet-stream"); response.end(wheelBytes); }
+  });
+  await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+  t.after(async () => { server.closeAllConnections(); await new Promise<void>(done => server.close(() => done())); });
+  const origin = `http://127.0.0.1:${boundPort(server)}`;
+  // The payload interpreter stands in as a provisioning child process that would
+  // run for a long time: it records its pid, then becomes the sleeping process.
+  const payload = resolve(root, "payload");
+  await mkdir(resolve(payload, "bin"), { recursive: true });
+  const pidFile = resolve(root, "child.pid");
+  await writeFile(resolve(payload, "bin", "python3"), `#!/bin/sh\necho $$ > ${pidFile}\nexec sleep 600\n`);
+  await chmod(resolve(payload, "bin", "python3"), 0o755);
+  const bootstrap: PayloadBootstrap = { gatewayWheelPath: "unused", requirementsPath: "unused",
+    uv: { project: "uv", version: "1.0.0", wheelFilename: wheel, wheelSha256: createHash("sha256").update(wheelBytes).digest("hex") } };
+  const manifest: PayloadManifest = { formatVersion: 2, product: "sciencediscovery", version: "owned-st", architecture: "x86_64", runtimeArchitecture: "x64",
+    node: { version: process.version, path: process.execPath }, python: { version: "3.12", path: "bin/python3", sitePackages: "unused" },
+    app: { root: ".", apiEntry: "unused", runnerEntry: "unused", webDir: "unused" }, bootstrap };
+  const context = { dataDir: root, env: { SCIENCE_AGENT_PYPI_INDEX: origin + "/simple", SCIENCE_AGENT_UV_INSTALL_INDEX: origin + "/simple" },
+    gatewayRuntime: { cwd: root, env: {} }, io: defaultBootstrapIo(() => {}), log: () => {}, manifest, payloadRoot: payload };
+  const controller = new AbortController();
+  const pending = runBootstrap({ ...context, signal: controller.signal });
+  let pid = 0;
+  await observe(async () => { pid = Number.parseInt((await readFile(pidFile, "utf8").catch(() => "0")).trim(), 10) || 0; return pid > 0; }, Boolean, "unpacking child process started");
+  assert.ok(Number.isInteger(pid) && pid > 0);
+  process.kill(pid, 0);
+  controller.abort();
+  await assert.rejects(pending, (error: NodeJS.ErrnoException) => error.code === "ABORT_ERR");
+  await observe(async () => { try { process.kill(pid, 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; } }, Boolean, "the provisioning child process was terminated");
+  await assert.rejects(stat(resolve(root, ".bootstrap.lock")), { code: "ENOENT" });
+  await assert.rejects(stat(resolve(root, "tools", "uv", "1.0.0", "uv")), { code: "ENOENT" });
+  assert.deepEqual(await readdir(resolve(root, ".bootstrap-staging")).catch((error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") { return []; } throw error; }), []);
+
+  // A signal that already arrived starts nothing at all.
+  const downloads = urls.length;
+  const aborted = new AbortController();
+  aborted.abort();
+  await assert.rejects(runBootstrap({ ...context, signal: aborted.signal }), (error: NodeJS.ErrnoException) => error.name === "AbortError");
+  assert.equal(urls.length, downloads, "an already-aborted bootstrap downloads nothing");
+  assert.equal((await readFile(pidFile, "utf8")).trim(), String(pid), "and starts no child process");
+  await assert.rejects(stat(resolve(root, ".bootstrap.lock")), { code: "ENOENT" });
 });
 
 test("R2C-LAUNCH-007 actual uv staged gateway rebuild failure preserves the importable prior environment and retry promotes", { timeout: 180_000, tags: ["status:external"] }, async t => {
