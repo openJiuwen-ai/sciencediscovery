@@ -317,6 +317,7 @@
     Rename "$INSTDIR\logs\install-diagnostics.log" "$INSTDIR\logs\install-diagnostics.log.1"
   ClearErrors
   FileOpen $9 "$INSTDIR\logs\install-diagnostics.log" a
+  FileSeek $9 0 END
   ${IfNot} ${Errors}
     ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
     FileWrite $9 "[$3-$2-$1 $5:$6:$7] install start: old-install-present=$8$\r$\n"
@@ -841,6 +842,7 @@
       ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
       ClearErrors
       FileOpen $9 "$INSTDIR\logs\install-diagnostics.log" a
+      FileSeek $9 0 END
       ${IfNot} ${Errors}
         FileWrite $9 "[$3-$2-$1 $5:$6:$7] wizard duration: $R3 ms (next-click to finish page)$\r$\n"
         FileClose $9
@@ -901,6 +903,7 @@ FunctionEnd
   CreateDirectory "$INSTDIR\logs"
   ClearErrors
   FileOpen $9 "$INSTDIR\logs\install-diagnostics.log" a
+  FileSeek $9 0 END
   ${IfNot} ${Errors}
     ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
     FileWrite $9 "[$3-$2-$1 $5:$6:$7] install section end: extraction+tail done$\r$\n"
@@ -1340,6 +1343,7 @@ FunctionEnd
   ; the install dir would not survive the uninstall it is diagnosing.
   ClearErrors
   FileOpen $9 "$APPDATA\sd-shell\install-diagnostics.log" a
+  FileSeek $9 0 END
   ${IfNot} ${Errors}
     ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
     FileWrite $9 "[$3-$2-$1 $5:$6:$7] uninstall custom tail done: dataDir=$R5$\r$\n"
@@ -1363,6 +1367,7 @@ FunctionEnd
   ; here: the main uninstall section has already removed it.
   ClearErrors
   FileOpen $9 "$TEMP\sd-data-delete.log" a
+  FileSeek $9 0 END
   ${IfNot} ${Errors}
     ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
     FileWrite $9 "[$3-$2-$1 $5:$6:$7] user-data delete begin: sd-shell + $R5 + .jiuwenswarm-instances$\r$\n"
@@ -1423,6 +1428,7 @@ FunctionEnd
       ${Else}
         ClearErrors
         FileOpen $9 "$TEMP\sd-data-delete.log" a
+        FileSeek $9 0 END
         ${IfNot} ${Errors}
           ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
           FileWrite $9 "[$3-$2-$1 $5:$6:$7] user-data delete SKIPPED: $R5 failed the ownership guard (not a recognized ScienceDiscovery data dir)$\r$\n"
@@ -1439,6 +1445,7 @@ FunctionEnd
     ; section, so this line lands in %TEMP% instead.
     ClearErrors
     FileOpen $9 "$TEMP\sd-data-delete.log" a
+    FileSeek $9 0 END
     ${IfNot} ${Errors}
       ${GetTime} "" "L" $1 $2 $3 $4 $5 $6 $7
       FileWrite $9 "[$3-$2-$1 $5:$6:$7] user-data delete done$\r$\n"

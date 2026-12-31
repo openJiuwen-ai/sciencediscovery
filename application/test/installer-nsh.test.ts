@@ -2078,3 +2078,92 @@ test("#2546 ④ section compile: installSection.nsh expands doStartApp twice —
   }
 });
 
+
+// ---------------------------------------------------------------------------
+// Issue #3210 — NSIS FileOpen "a" leaves the file pointer at offset 0, so an
+// append-mode log write without FileSeek 0 END overwrites the previous line
+// from its start. Every append-only log write in installer.nsh and in the
+// app-builder installSection.nsh patch must seek to the end first.
+// ---------------------------------------------------------------------------
+
+/** Every `FileOpen $H "... log ..." a` in a script: handle, target and the
+ * offset at which the first write to that handle happens after the open. */
+function appendLogOpens(script: string): Array<{ handle: string; line: string; after: string; index: number }> {
+  const out: Array<{ handle: string; line: string; after: string; index: number }> = [];
+  const lines = script.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^\s*FileOpen\s+(\$\w+)\s+"([^"]+)"\s+a\s*$/i.exec(lines[i]);
+    if (!m) continue;
+    const handle = m[1]!;
+    const end = lines.findIndex((l, k) => k > i && new RegExp(`^\\s*FileClose\\s+${handle.replace("$", "\\$")}\\s*$`).test(l));
+    const after = lines.slice(i + 1, end < 0 ? undefined : end).join("\n");
+    out.push({ handle, line: lines[i]!.trim(), after, index: i + 1 });
+  }
+  return out;
+}
+
+test("#3210 every append-mode log write seeks to END before writing", () => {
+  // installer.nsh: all 7 append-mode diagnostics writes (install start, wizard
+  // duration, install section end, uninstall tail, and the three lines of
+  // %TEMP%\sd-data-delete.log). Without FileSeek 0 END each FileWrite starts
+  // at offset 0 and overwrites the previous line — the uninstall log lost its
+  // `begin` and `SKIPPED` lines (the SKIPPED line is the ownership guard's only
+  // visible refusal reason).
+  const nshOpens = appendLogOpens(installerNsh);
+  assert.ok(nshOpens.length >= 7,
+    `expected at least 7 append-mode log opens in installer.nsh, found ${nshOpens.length}`);
+  for (const open of nshOpens) {
+    const seek = new RegExp(`^\\s*FileSeek\\s+${open.handle.replace("$", "\\$")}\\s+0\\s+END\\s*$`, "m");
+    assert.match(open.after, seek,
+      `installer.nsh:${open.index} opens "${open.line}" in append mode without FileSeek ${open.handle} 0 END `
+      + "before its FileWrite — NSIS leaves the pointer at offset 0, so the write overwrites the previous line (#3210)");
+    const seekIdx = open.after.search(seek);
+    const writeIdx = open.after.search(new RegExp(`^\\s*FileWrite\\s+${open.handle.replace("$", "\\$")}\\b`, "m"));
+    assert.ok(seekIdx >= 0 && (writeIdx < 0 || seekIdx < writeIdx),
+      `installer.nsh:${open.index} seeks after it writes — the first write still collides with the previous line (#3210)`);
+  }
+
+  // The app-builder patch adds a W38-FAIL marker write in installSection.nsh
+  // with the same FileOpen ... a / FileWrite shape.
+  const t = patchedInstallSection();
+  const patchOpens = appendLogOpens(t);
+  assert.ok(patchOpens.length >= 1,
+    "expected at least 1 append-mode log open in the patched installSection.nsh template");
+  for (const open of patchOpens) {
+    const seek = new RegExp(`^\\s*FileSeek\\s+${open.handle.replace("$", "\\$")}\\s+0\\s+END\\s*$`, "m");
+    assert.match(open.after, seek,
+      `app-builder patch installSection.nsh opens "${open.line}" in append mode without FileSeek 0 END (#3210)`);
+  }
+});
+
+test("#3210 the app-builder patch hunk headers match the lines they carry", () => {
+  // Adding a line inside a hunk changes its new-line count and every later
+  // hunk's new start line; a stale header makes the patch fail to apply, so
+  // the "applied" app-builder-lib silently loses the whole W38 block and this
+  // fix with it. Headers are counted from the hunk body, not assumed.
+  const lines = appBuilderPatch.split("\n");
+  let hunks = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(lines[i]!);
+    if (!m) continue;
+    hunks++;
+    let oldCount = 0, newCount = 0;
+    let j = i + 1;
+    for (; j < lines.length; j++) {
+      const l = lines[j]!;
+      if (l.startsWith("@@") || l.startsWith("diff --git")) break;
+      if (l.startsWith("+")) newCount++;
+      else if (l.startsWith("-")) oldCount++;
+      else if (l.startsWith("\\")) continue;
+      else if (l === "" && j === lines.length - 1) break;
+      else { oldCount++; newCount++; }
+    }
+    const wantOld = m[2] === undefined ? 1 : Number(m[2]);
+    const wantNew = m[4] === undefined ? 1 : Number(m[4]);
+    assert.equal(oldCount, wantOld,
+      `app-builder patch hunk at line ${i + 1} declares ${wantOld} old lines, carries ${oldCount}`);
+    assert.equal(newCount, wantNew,
+      `app-builder patch hunk at line ${i + 1} declares ${wantNew} new lines, carries ${newCount}`);
+  }
+  assert.ok(hunks >= 11, `expected the app-builder patch hunks, found ${hunks}`);
+});
