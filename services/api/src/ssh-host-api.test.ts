@@ -188,6 +188,25 @@ let hostId: string;
   },
 // This step mocks a method for its own duration, so it takes the running
 // test's context rather than the shared cleanup helper the others close over.
+"deleting an unknown remote runner answers 404 and leaves connections alone": async (context) => {
+    const disconnected: string[] = [];
+    context.mock.method(remoteCompute, "disconnectRunner", async (hostId: string) => {
+      disconnected.push(hostId);
+      return { hostId, state: "disconnected" as const };
+    });
+    const missing = await request<{ error: string }>("/api/remote-hosts/does-not-exist", {}, "DELETE");
+    assert.equal(missing.status, 404, "deleting a host that does not exist is a client error, not a 500");
+    assert.match(missing.body.error, /Remote host not found/);
+    assert.deepEqual(disconnected, [], "a missing host must not trigger a disconnect call");
+
+    // Deleting a live, unreferenced host still succeeds and answers the
+    // {deleted:id} body callers rely on.
+    const added = await request<RemoteHostTarget>("/api/remote-hosts", { alias: "deletable-host", username: "user", password: "password" });
+    assert.equal(added.status, 201);
+    const removed = await request<{ deleted: string }>(`/api/remote-hosts/${added.body.id}`, {}, "DELETE");
+    assert.equal(removed.status, 200);
+    assert.equal(removed.body.deleted, added.body.id);
+  },
 "connect host-key failures use the same structured error as probe": async (context) => {
     context.mock.method(remoteCompute, "connectRunner", async (host: RemoteHostTarget) => ({
       hostId: host.id, state: "error" as const, error: "Host key changed", hostKeyChallenge: { ...challenge, changed: true },
@@ -209,4 +228,5 @@ test("port, password and passphrase survive registration, probe and credential u
 test("generated keys are consumed after saving and trust retries use the saved host", async (context) => { await steps["generated keys are consumed after saving and trust retries use the saved host"]!(context); });
 test("explicit credentials override login without bypassing config destination defaults", async (context) => { await steps["explicit credentials override login without bypassing config destination defaults"]!(context); });
 test("connect host-key failures use the same structured error as probe", async (context) => { await steps["connect host-key failures use the same structured error as probe"]!(context); });
+test("deleting an unknown remote runner answers 404 and leaves connections alone", async (context) => { await steps["deleting an unknown remote runner answers 404 and leaves connections alone"]!(context); });
 });
