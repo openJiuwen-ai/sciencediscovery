@@ -198,10 +198,11 @@ async function marketplaceFor(context: TestContext, hub: FakeHub, options: { rea
   };
 }
 
-/** A hub that lists `bytes` as abalign's release and serves exactly those bytes. */
+/** A hub that lists `bytes` as one release and serves exactly those bytes. */
 async function hubServing(bytes: Buffer, overrides: Record<string, unknown> = {}): Promise<FakeHub> {
+  const assetId = typeof overrides.id === "string" ? overrides.id : ABALIGN;
   const hub = await fakeHub(json(catalogAnswer([hubAsset({ ...overrides, download: { sha256: sha256(bytes), size: bytes.length } })])));
-  hub.packages.set(ABALIGN, bytes);
+  hub.packages.set(assetId, bytes);
   return hub;
 }
 
@@ -262,8 +263,10 @@ test("the catalog keeps Skills, drops what is not one or cannot be read, and nam
     ]);
     const [abalign, psi4, unnamed] = catalog.entries;
     assert.equal(abalign?.name, "abalign");
+    assert.equal(abalign?.displayName, "abalign");
     // Before the hub recorded the name, the path's last segment stood in for it.
     assert.equal(unnamed?.name, "tool-without-a-name");
+    assert.equal(unnamed?.displayName, "tool-without-a-name");
     assert.equal(abalign?.author, "Yang Cao Lab");
     assert.equal(abalign?.source, "mindscience");
     assert.equal(abalign?.version, "snapshot-20261125");
@@ -287,6 +290,81 @@ test("the catalog keeps Skills, drops what is not one or cannot be read, and nam
     assert.equal(catalog.fetchedAt, "2026-12-02T08:00:00.000Z");
     assert.match(catalog.snapshotId, /^[a-f0-9]{64}$/u);
     assert.ok(catalog.entries.every((entry) => entry.installation.kind === "not-installed"));
+  } finally {
+    await hub.close();
+  }
+});
+
+test("a community entry whose hub name is a display name installs under the package name from its asset id", async (context) => {
+  const bytes = Buffer.from("the community package", "latin1");
+  const assetId = "biology/bioinformatics/pdb-nanobody-verify";
+  const displayName = "单域抗体结构核验";
+  const hub = await hubServing(bytes, { id: assetId, name: displayName, source: "community", author: "Antibody team" });
+  try {
+    const { marketplace, writes, setInstalled } = await marketplaceFor(context, hub);
+    const catalog = await marketplace.list();
+    assert.equal(catalog.entries.length, 1);
+    const [entry] = catalog.entries;
+    assert.equal(entry?.assetId, assetId);
+    assert.equal(entry?.name, "pdb-nanobody-verify");
+    assert.equal(entry?.displayName, displayName);
+    assert.deepEqual(entry?.installation, { kind: "not-installed" });
+
+    const detail = await marketplace.entry(assetId, catalog.snapshotId);
+    assert.equal(detail.name, "pdb-nanobody-verify");
+    assert.equal(detail.displayName, displayName);
+
+    const result = await marketplace.install({ assetId, snapshotId: catalog.snapshotId });
+    assert.equal(result.status, "imported");
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0]?.expectedSkillId, "pdb-nanobody-verify");
+    assert.equal(hub.requests.at(-1)?.path, packagePath(assetId));
+
+    setInstalled([installed({
+      id: "pdb-nanobody-verify",
+      name: "pdb-nanobody-verify",
+      skillHub: { assetId, revision: 1, sha256: sha256(bytes), size: bytes.length, version: "snapshot-20261125" },
+    })]);
+    const after = await marketplace.list();
+    assert.equal(after.entries[0]?.displayName, displayName);
+    assert.deepEqual(after.entries[0]?.installation, {
+      kind: "installed", locallyModified: false, revision: 1, skillId: "pdb-nanobody-verify", updateAvailable: false,
+    });
+  } finally {
+    await hub.close();
+  }
+});
+
+test("hub entries that resolve to the same package name are listed once, deterministically by asset id", async (context) => {
+  const first = "biology/bioinformatics/abalign";
+  const second = "research_tools/general_tools/abalign";
+  const assets = [
+    hubAsset({ id: second, name: "abalign" }),
+    hubAsset({ id: first, name: "另一个显示名" }),
+  ];
+  for (const order of [assets, [...assets].reverse()]) {
+    const hub = await fakeHub(json(catalogAnswer(order)));
+    try {
+      const { marketplace } = await marketplaceFor(context, hub);
+      const listed = await marketplace.list();
+      assert.deepEqual(listed.entries.map((entry) => entry.assetId), [first]);
+      assert.equal(listed.entries[0]?.name, "abalign");
+      assert.equal(listed.entries[0]?.displayName, "另一个显示名");
+    } finally {
+      await hub.close();
+    }
+  }
+});
+
+test("a bundled Skill is dropped even when the hub lists it under a display name", async (context) => {
+  const hub = await fakeHub(json(catalogAnswer([
+    hubAsset({ id: "community/general/literature-searcher", name: "文献检索" }),
+    hubAsset(),
+  ])));
+  try {
+    const { marketplace } = await marketplaceFor(context, hub);
+    const catalog = await marketplace.list();
+    assert.deepEqual(catalog.entries.map((entry) => entry.assetId), [ABALIGN]);
   } finally {
     await hub.close();
   }
@@ -756,11 +834,13 @@ test("a name owned by a Skill from elsewhere is not replaced, and the hub is not
 
 test("a name the catalog could never hold is refused before the hub is asked", async (context) => {
   const bytes = Buffer.from("the package the hub serves", "latin1");
-  const hub = await hubServing(bytes, { name: "Bad_Name" });
+  // Both the hub's name and the fallback id segment cannot be a Skill id.
+  const invalid = "research_tools/general_tools/Bad_Name";
+  const hub = await hubServing(bytes, { id: invalid, name: "Bad_Name" });
   try {
     const { marketplace, writes } = await marketplaceFor(context, hub);
     const { snapshotId } = await marketplace.list();
-    const refusal = await refusalOf(marketplace.install({ assetId: ABALIGN, snapshotId }));
+    const refusal = await refusalOf(marketplace.install({ assetId: invalid, snapshotId }));
     assert.equal(refusal.code, "SKILL_VALIDATION");
     assert.equal(writes.length, 0);
     assert.equal(hub.requests.length, 1);

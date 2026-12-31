@@ -64,7 +64,11 @@ export interface SkillMarketplaceEntry {
     subdomain?: SkillHubLabel;
     type?: SkillHubLabel;
   };
-  /** The SKILL.md `name`. Once installed it is the Skill's id in the catalog. */
+  /** The hub's original name for the Skill. It can be a display name that is
+   *  not a usable catalog id; UI surfaces show it, while installs match `name`. */
+  displayName: string;
+  /** The SKILL.md `name`, or the last segment of `assetId` when the hub's name
+   *  cannot be a Skill id. Once installed it is the Skill's id in the catalog. */
   name: string;
   source: string | null;
   type: string | null;
