@@ -419,7 +419,7 @@ async function run() {
       : opts.m08Path ? 2 : opts.m08PathLocal ? 1 : opts.m11State ? 2
         : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
           : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6)
-            : process.platform === "win32" ? 19 : 2;
+            : process.platform === "win32" ? 24 : 2;
     const passed = opts.m14
       ? pw.status === 0 && uninstallOk && installedProcessesStopped && m14Summary !== undefined
         && m14Summary.total === m14Expected && m14Summary.failed === 0 && m14Summary.flaky === 0
