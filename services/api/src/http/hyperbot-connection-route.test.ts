@@ -17,6 +17,7 @@ import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 
+import { waitUntil } from "../../../../test/helpers/wait-until.js";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { closeApiServer, createApiServer } from "./index.js";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
@@ -60,9 +61,15 @@ test("an unconfigured Hyperbot backend starts, reports its missing fields and ac
 
   // The service is up even though no connection exists; this is the startup
   // guarantee that replaced the "backend exited (code 1)" page (#2173).
-  const health = await fetch(`${origin}/api/health`, { headers });
-  assert.equal(health.status, 200);
-  const healthBody = await health.json() as { agentExecutor: string; hyperbotConfigured: boolean; hyperbotMissing: string[] };
+  // Listening can precede API readiness. A failed startup is terminal.
+  const { status, body: healthBody } = await waitUntil(async () => {
+    const response = await fetch(`${origin}/api/health`, { headers });
+    const body = await response.json() as {
+      liveness?: string; agentExecutor?: string; hyperbotConfigured?: boolean; hyperbotMissing?: string[];
+    };
+    return { status: response.status, body };
+  }, value => value.status !== 503 || value.body.liveness !== "starting", { description: "Hyperbot API startup" });
+  assert.equal(status, 200, JSON.stringify(healthBody));
   assert.equal(healthBody.agentExecutor, "hyperbot");
   assert.equal(healthBody.hyperbotConfigured, false);
   assert.deepEqual(healthBody.hyperbotMissing, ["url", "token", "modelRoute", "model"]);

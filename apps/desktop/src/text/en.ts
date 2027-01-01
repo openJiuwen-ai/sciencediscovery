@@ -2649,6 +2649,7 @@ export const EN: Text = {
         importInvalidJson: "That is not valid JSON.",
         importNoServers: "The JSON needs a non-empty mcpServers object.",
         importBadEntry: (name: string) => `“${name}” is not a server configuration object.`,
+        importDuplicateServer: (name: string) => `Duplicate server key “${name}” in mcpServers. Merge or rename the entries and try again.`,
         importAdded: "Added",
         importFailed: (reason: string) => `Failed: ${reason}`,
         tools: "Tools",

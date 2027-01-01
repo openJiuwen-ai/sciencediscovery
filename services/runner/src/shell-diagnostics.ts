@@ -173,13 +173,13 @@ function bsdMoveRenameDestination(line: string): string | undefined {
  * The instruction names substitutes that are actually on the sandbox PATH
  * instead of pointing at `check_runner shell.utilities`: a sandboxed Runner
  * reports no `shell` field at all (`readiness.ts`), so that pointer sent the
- * model to a report that does not exist on the one platform where `/sbin`
- * tools like `md5` are the usual miss (#2072).
+ * model to a report that does not exist on macOS (#2072).
  *
- * The `/sbin` clause is Seatbelt-only. The direct shell keeps
- * `PATH=/usr/bin:/bin` even on macOS (`executeDirectShell`) and a Bubblewrap
- * sandbox has no `/sbin` at all, so for those executions the clause would
- * describe a resolution the command that just failed did not have.
+ * The macOS system/Homebrew clause is Seatbelt-only because Bubblewrap keeps
+ * `/usr/bin:/bin`. On macOS, Seatbelt resolves core system directories
+ * (`/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) plus existing Seatbelt-readable
+ * `/etc/paths`, `/etc/paths.d/*`, and Homebrew directories (#2969), while
+ * user-home toolchains stay outside the sandbox read scope.
  *
  * A direct execution has no sandbox `PATH`, so it is not told which tools are
  * on one. It does not get the `check_runner shell.utilities` pointer back
@@ -196,8 +196,8 @@ function commandNotFound(
     .exec(stderr)?.[1];
   if (!command) return undefined;
   const available = sandbox === "none"
-    ? "Use an available command or a Python equivalent instead of retrying the same command unchanged"
-    : `Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH${sandbox === "seatbelt" ? ", and on macOS /sbin tools such as md5 resolve by name" : ""}`;
+    ? "Use an available command or a Python equivalent instead of retrying the same command unchanged; if the tool lives outside PATH (for example under ~/.local/bin, ~/.cargo/bin, or /opt/local/bin), call it by absolute path"
+    : `Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH${sandbox === "seatbelt" ? ", and on macOS installed tools in /usr/sbin, /sbin, /opt/homebrew/bin, /usr/local/bin, and Seatbelt-readable /etc/paths entries resolve by name (user-home tools such as ~/.local/bin or ~/.cargo/bin are outside the sandbox)" : ""}`;
   return {
     code: "COMMAND_NOT_FOUND",
     command,

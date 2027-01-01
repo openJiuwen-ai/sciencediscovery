@@ -33,6 +33,12 @@ export interface ServiceDefinition {
   healthUrl?: string;
   /** Headers sent with the readiness request; used when the endpoint requires a bearer token. */
   healthHeaders?: Record<string, string>;
+  /**
+   * Where the service's stdout goes. `"stderr"` keeps a service's own stdout
+   * logging out of the parent's stdout, which matters when the parent is a
+   * `run` whose stdout is a JSON-lines contract. Defaults to `"inherit"`.
+   */
+  stdout?: "inherit" | "stderr";
 }
 
 export interface SupervisorOptions {
@@ -89,8 +95,12 @@ export class Supervisor {
       const child = spawn(definition.command, definition.args, {
         cwd: definition.cwd,
         env: definition.env,
-        stdio: "inherit",
+        stdio: ["inherit", definition.stdout === "stderr" ? "pipe" : "inherit", "inherit"],
       });
+      if (definition.stdout === "stderr") {
+        // Backpressure matters: a chatty service must not outpace the parent's stderr.
+        child.stdout?.pipe(process.stderr, { end: false });
+      }
       const service: RunningService = {
         child,
         definition,

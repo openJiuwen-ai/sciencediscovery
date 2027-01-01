@@ -112,10 +112,20 @@ export class ControlPlaneClient {
     return (await response.json()) as T;
   }
 
-  /** Health probe; does not require auth. Returns false on any failure. */
-  async health(): Promise<boolean> {
+  /**
+   * Health probe; does not require auth. Returns false on any failure.
+   *
+   * The probe is bounded so it can never be the reason `run --serve` hangs:
+   * `signal` aborts it (Ctrl-C during startup is observed even while the
+   * probe waits), and `timeoutMs` (default 5s) ends a wait on a server that
+   * accepts the connection but never answers `/api/health`. A non-ok status
+   * is still `false`, as before.
+   */
+  async health({ signal, timeoutMs = 5_000 }: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<boolean> {
+    const deadline = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+    const combined = signal && deadline ? AbortSignal.any([signal, deadline]) : (signal ?? deadline);
     try {
-      const response = await fetch(`${this.baseUrl}/api/health`);
+      const response = await fetch(`${this.baseUrl}/api/health`, combined ? { signal: combined } : {});
       return response.ok;
     } catch {
       return false;
@@ -124,47 +134,51 @@ export class ControlPlaneClient {
 
   /** Only what is needed to recognise a Project by name; the CLI has no use
    *  for the rest of the row. */
-  listProjects(): Promise<Array<{ id: string; name: string }>> {
-    return this.request("/api/projects");
+  listProjects(signal?: AbortSignal): Promise<Array<{ id: string; name: string }>> {
+    return this.request("/api/projects", { signal });
   }
 
   /** POST /api/projects creates a project and its first untitled session. */
-  createProject(body: Record<string, unknown> = {}): Promise<CreateProjectResponse> {
-    return this.request("/api/projects", { body: JSON.stringify(body), method: "POST" });
+  createProject(body: Record<string, unknown> = {}, signal?: AbortSignal): Promise<CreateProjectResponse> {
+    return this.request("/api/projects", { body: JSON.stringify(body), method: "POST", signal });
   }
 
-  createSession(projectId: string, body: Record<string, unknown>): Promise<Session> {
+  createSession(projectId: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<Session> {
     return this.request(`/api/projects/${encodeURIComponent(projectId)}/sessions`, {
       body: JSON.stringify(body),
       method: "POST",
+      signal,
     });
   }
 
   /** PUT /api/sessions/:id/settings — model/skills/connectors (runtime settings). */
-  replaceSessionSettings(sessionId: string, body: Record<string, unknown>): Promise<unknown> {
+  replaceSessionSettings(sessionId: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/settings`, {
       body: JSON.stringify(body),
       method: "PUT",
+      signal,
     });
   }
 
   /** GET /api/sessions/:id/thinking-controls — what the next run's model accepts. */
-  getSessionThinkingControls(sessionId: string): Promise<SessionThinkingControls> {
-    return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/thinking-controls`);
+  getSessionThinkingControls(sessionId: string, signal?: AbortSignal): Promise<SessionThinkingControls> {
+    return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/thinking-controls`, { signal });
   }
 
   /** PATCH /api/sessions/:id — approvalMode/reviewMode (must be sent alone). */
-  updateSession(sessionId: string, body: Record<string, unknown>): Promise<Session> {
+  updateSession(sessionId: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<Session> {
     return this.request(`/api/sessions/${encodeURIComponent(sessionId)}`, {
       body: JSON.stringify(body),
       method: "PATCH",
+      signal,
     });
   }
 
-  createRun(sessionId: string, body: Record<string, unknown>): Promise<SessionRun> {
+  createRun(sessionId: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<SessionRun> {
     return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/runs`, {
       body: JSON.stringify(body),
       method: "POST",
+      ...(signal ? { signal } : {}),
     });
   }
 
@@ -177,10 +191,69 @@ export class ControlPlaneClient {
     return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/usage`);
   }
 
-  cancelRun(sessionId: string, runId: string): Promise<unknown> {
+  /** `POST /cancel` is only a request, so the caller cannot wait on it forever:
+   *  the request itself is bounded by `requestTimeoutMs` (default 5s), after
+   *  which the CLI reports the cancel as unconfirmed rather than hanging with
+   *  the `--serve` child API still running. */
+  cancelRun(sessionId: string, runId: string, { signal, requestTimeoutMs = 5_000 }: { signal?: AbortSignal; requestTimeoutMs?: number } = {}): Promise<SessionRun> {
+    const deadline = requestTimeoutMs > 0 ? AbortSignal.timeout(requestTimeoutMs) : undefined;
+    const combined = signal && deadline ? AbortSignal.any([signal, deadline]) : (signal ?? deadline);
     return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/runs/${encodeURIComponent(runId)}/cancel`, {
       method: "POST",
+      ...(combined ? { signal: combined } : {}),
     });
+  }
+
+  /**
+   * Poll `GET /runs/:id` until the Run reaches a terminal status, which is the
+   * only backend signal that no further model request can be made for it.
+   *
+   * `POST /cancel` answers 202 when it only *started* stopping a running Run
+   * (the API waits at most 3s for executions to stop before replying), so the
+   * caller cannot take that response as proof. Resolves with the terminal Run;
+   * rejects with `Error` when `timeoutMs` elapses first or `signal` aborts.
+   *
+   * `timeoutMs` bounds the whole wait including a request that never answers:
+   * each poll is cut off after `requestTimeoutMs` (or the time left, whichever
+   * is shorter) so a hung connection cannot hold the CLI open past its deadline.
+   */
+  async waitForTerminalRun(
+    sessionId: string,
+    runId: string,
+    { signal, timeoutMs, intervalMs = 250, requestTimeoutMs = 5_000 }: { signal?: AbortSignal; timeoutMs: number; intervalMs?: number; requestTimeoutMs?: number },
+  ): Promise<SessionRun> {
+    const deadline = Date.now() + timeoutMs;
+    let lastStatus: string | undefined;
+    for (;;) {
+      if (signal?.aborted) throw new Error("terminal-state wait aborted");
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error(`Run ${runId} did not reach a terminal state within ${timeoutMs}ms${lastStatus ? ` (last status: ${lastStatus})` : ""}.`);
+      const pollSignal = AbortSignal.any([
+        ...(signal ? [signal] : []),
+        AbortSignal.timeout(Math.min(requestTimeoutMs, remaining)),
+      ]);
+      let run: SessionRun;
+      try {
+        run = await this.getRun(sessionId, runId, pollSignal);
+      } catch (error) {
+        if (signal?.aborted) throw new Error("terminal-state wait aborted");
+        // A poll cut off because the *overall* deadline has passed is the
+        // deadline, not a hung request: report it the way callers already
+        // match (`did not reach a terminal state`), so a short `timeoutMs`
+        // and a long `requestTimeoutMs` cannot race to a different message.
+        if (Date.now() >= deadline) {
+          throw new Error(`Run ${runId} did not reach a terminal state within ${timeoutMs}ms${lastStatus ? ` (last status: ${lastStatus})` : ""}.`);
+        }
+        throw new Error(`Run ${runId} status poll failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      lastStatus = run.status;
+      if (isTerminalRunStatus(run.status)) return run;
+      const left = deadline - Date.now();
+      if (left <= 0) {
+        throw new Error(`Run ${runId} did not reach a terminal state within ${timeoutMs}ms (last status: ${run.status}).`);
+      }
+      await abortableDelay(Math.min(intervalMs, left), signal);
+    }
   }
 
   decidePermissionRequest(requestId: string, decision: "allow_once" | "allow_matching" | "deny"): Promise<unknown> {
@@ -243,4 +316,27 @@ export class ControlPlaneClient {
       await reader.cancel().catch(() => undefined);
     }
   }
+}
+
+/** The statuses after which the backend makes no further model request for a Run. Mirrors `isTerminalRunStatus` in `services/api`. */
+export function isTerminalRunStatus(status: string): boolean {
+  return status === "cancelled" || status === "completed" || status === "failed" || status === "interrupted";
+}
+
+function abortableDelay(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolveDelay, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("terminal-state wait aborted"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolveDelay();
+    }, milliseconds);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("terminal-state wait aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }

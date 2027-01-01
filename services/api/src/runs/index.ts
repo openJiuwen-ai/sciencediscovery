@@ -26,6 +26,7 @@ import { getSteerInbox, registerSteerInbox, releaseSteerInbox, SteerInbox, type 
 import { mainRuntimeConfigTool } from "../specialist-runtime/main-config.js";
 import { codexAgentFactory } from "../specialist-runtime/agent.js";
 import { createSessionTitleTool } from "./session-title-tool.js";
+import { ModelCallPolicyError, normalizeModelCallPolicy } from "./model-call-policy.js";
 import { autoAuthorizedEvent } from "./auto-authorized-event.js";
 import { assertReportCitationContract, unverifiedReportCitations } from "./report-citations.js";
 import { ReportReferenceBuffer } from "./report-references.js";
@@ -38,7 +39,7 @@ import { nativeToolFingerprint, verifyNativeConfigurationToolAssembly } from "..
 import { nativeApprovedRunConnectorIds, nativeConfigurationChoiceRecord, nativeRunOverlay, recordNativeChoiceCheckpoint, recordNativeRunChoiceContext } from "../configuration/native-choices.js";
 import { configurationFramework } from "../configuration/framework.js";
 import { activateLiveConnector } from "../configuration/live-connector-activation.js";
-import { CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS } from "../configuration/connector-directory.js";
+import { configurationConnectorInstructions } from "../configuration/connector-directory.js";
 import { randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
@@ -196,7 +197,7 @@ import { resolveExecutorCapability } from "../idea-tree/executor-capability.js";
 
 import { isAwaitingQueueSlot, isDeliveredRun, isRunnableQueuedRun, isSchedulableRun, SessionStore, SessionStoreHttpError } from "../store.js";
 import { RunnerClient } from "@sciencediscovery/executor";
-import { classifyRunFailure, runFailureMessage } from "../run-failure.js";
+import { classifyRunFailure, runFailureMessage, stopReasonOfFailure } from "../run-failure.js";
 import { runnerNpuBrokerEnabled } from "./runner-health.js";
 import { ProvenanceRecorder } from "@sciencediscovery/provenance";
 import { syncScientificEnvironmentCatalog } from "../scientific-environment-catalog.js";
@@ -227,12 +228,21 @@ import {
 import { MAX_PAPER_PDF_BYTES, PaperService } from "../papers.js";
 import { closedInterruptedContext, closedModelContext } from "./model-context.js";
 import { collectForegroundExecutionDelivery } from "./subagent-foreground-executions.js";
+import {
+  appendTurnText,
+  beginTurn,
+  completedStopReason,
+  createFinalReplyTracker,
+  markTurnTruncated,
+  resetCurrentTurn,
+  resolveFinalReply,
+} from "./final-reply.js";
 import { RemoteComputeClient } from "@sciencediscovery/executor";
 import { effectiveModelTurns } from "@sciencediscovery/runtime-core";
 import { classifySubagentFailure } from "@sciencediscovery/specialist";
 import { jiuwenSwarmConfigFromEnv } from "../agent-run/jiuwenswarm-agent.js";
 import { hyperbotConfigFromEnv, hyperbotWebSearchAvailable, type HyperbotAgentConfig } from "../agent-run/hyperbot-agent.js";
-import { resolveHyperbotConnection } from "../agent-run/hyperbot-connection.js";
+import { hyperbotFixedModeSelected, resolveHyperbotConnection } from "../agent-run/hyperbot-connection.js";
 import {
   endChatTiming,
   finishChatTiming,
@@ -471,7 +481,7 @@ export function buildSubagentToolStep(event: ToolExecutionEndRunEvent, runningSt
 }
 import { generateRefinedSessionTitle } from "../session-naming.js";
 import { executionNoticesForToolResults, notificationPrompt, runtimeNotice } from "../notification-dispatch.js";
-import { reopenSubagentForContinuation, settleSubagentContinuation, SUBAGENT_RESTART_PLACEHOLDER_ERROR } from "../subagent-continuation.js";
+import { continuationRunOutcome, reopenSubagentForContinuation, settleSubagentContinuation, SUBAGENT_RESTART_PLACEHOLDER_ERROR } from "../subagent-continuation.js";
 import type { NotificationBatch } from "../agent-notifications.js";
 
 import { type ServerConfig } from "../bootstrap/config.js";
@@ -1340,6 +1350,10 @@ async function executeAgentRun(
   const runnerRecovery = session.runnerRecovery;
   const persistedRun = await store.getSessionRun(sessionId, runId);
   if (persistedRun) settingsSnapshot = { ...settingsSnapshot, enabledConnectorIds: nativeApprovedRunConnectorIds(store, persistedRun) };
+  // Issue #3167: a per-run inference override rides on the run record itself.
+  // It overrides the endpoint, model name and credential for every model call
+  // this run makes, without touching the session settings or the catalog.
+  const inferenceOverride = persistedRun?.inferenceOverride;
   const configurationResume = persistedRun?.configurationResume;
   const storedCheckpoint = persistedRun?.configurationCheckpoint;
   let checkpointHistory: AgentHistoryMessage[] = [];
@@ -1366,6 +1380,20 @@ async function executeAgentRun(
   if (!selectedModel) {
     throw new ApiStatusError(400, "The session model is not available", "SESSION_MODEL_UNAVAILABLE");
   }
+  // Issue #3167: provenance follows the wire, not the session profile. The
+  // effective model is what every model call actually sent — the override's
+  // model name and endpoint host when one is present, the session profile
+  // otherwise — so manifests, usage rows, transcripts, run events and subagent
+  // records attribute the output to the model that produced it. The credential
+  // is never part of it.
+  const effectiveModel: typeof selectedModel = inferenceOverride
+    ? {
+        ...selectedModel,
+        baseUrl: inferenceOverride.baseUrl,
+        model: inferenceOverride.model ?? selectedModel.model,
+        name: inferenceOverride.model ?? selectedModel.name,
+      }
+    : selectedModel;
   // Remote machines are an addition, not a replacement: this run always has the
   // local runner, and each allowed machine is one more place the model may ask
   // to run. A machine that is not connected only fails the calls that name it.
@@ -1490,7 +1518,24 @@ async function executeAgentRun(
   // the store). POST /api/sessions/:id/messages matches no secret-surface
   // prefix, so resolve where the read happens.
   await store.ensureSecretKey();
-  const apiToken = store.getModelApiToken(selectedModel.id);
+  // Issue #3167: a supplied override credential replaces the stored model
+  // token; the run then needs no saved token and skips the missing-token check.
+  // The credential is not on the run record: it is read back through the
+  // encrypted, run-scoped secret channel (hasApiToken says one exists).
+  //
+  // Fail closed: when the run declared a per-run token, a missing stored secret
+  // must fail the run, never fall back to the session model's saved token —
+  // that would send the session credential to the caller-supplied override
+  // baseUrl. The session-token fallback is kept only for runs with no
+  // per-run token.
+  if (inferenceOverride?.hasApiToken) {
+    const stored = store.getRunInferenceToken(runId);
+    if (!stored) {
+      throw new ApiStatusError(400, "The per-run inference credential is not available for this run", "inference-credential-missing");
+    }
+  }
+  const overrideToken = inferenceOverride?.hasApiToken ? store.getRunInferenceToken(runId) : undefined;
+  const apiToken = overrideToken ?? store.getModelApiToken(selectedModel.id);
   if (!apiToken && !store.modelAllowsMissingToken(selectedModel)) {
     throw new ApiStatusError(400, "The selected model does not have a saved API token", "model-credential-missing");
   }
@@ -1499,6 +1544,7 @@ async function executeAgentRun(
       files: await terminalWorkspaceFiles(store, sessionId),
       reason: "Run cancelled",
       runId,
+      stopReason: "cancelled",
       type: "run.cancelled",
     });
     activeRunAbortControllers.delete(runId);
@@ -1610,18 +1656,15 @@ async function executeAgentRun(
       engineerId: preflight.engineerId, reviewerId: preflight.reviewerId }] : [];
   }));
   const workflowInstructions = [
-    CONFIGURATION_CONNECTOR_DISCOVERY_INSTRUCTIONS,
+    configurationConnectorInstructions(executor.name),
     ideaTreeLeadInstructions(settingsSnapshot.ideaTreeSettings),
     ...(workflowProfiles.length ? ["For a requested team workflow, select only its needed profiles with the first task.workflow dispatch; repeat the declaration in an initial parallel batch. Follow the package descriptions. Availability does not activate a workflow, and ordinary standalone tasks do not need a team. Stages persist across continuations.",
       ...(workflowActivation.selection ? [`Retained workflow stages: ${JSON.stringify(workflowActivation.selection)}`] : [])] : []),
     ...(workflowContract ? [`Host-enforced workflow experts: ${JSON.stringify(workflowContract.required)}. Prerequisites: ${JSON.stringify(Object.fromEntries(workflowContract.after))}. Delegate these roles in prerequisite order; coordinator substitution does not satisfy completion. Reuse verified outputs and retained task files rather than rebuilding work.`] : []),
-    ...(workflowContract?.analysisPreflight || preflightProfiles.length ? [
-      "Under active analysis_preflight the host seals the engineer manifest and delivers the package to full evaluation, repair and reporting. Omit duplicate file sources. Follow analysis_handoff and disposition. Only ACCEPT authorizes reporting. REPAIR keeps the plan, REPLAN changes it, BLOCKED requires resolving a prerequisite.",
-    ] : []),
     ...(workflowContract?.analysisPreflight
-      ? [`The active contract requires analysis_preflight: first task(specialistId="${workflowContract.analysisPreflight.engineerId}", analysisPhase="plan", <inputPaths and/or inputSources>) returns a read-only grouping proposal. Next task(specialistId="${workflowContract.analysisPreflight.reviewerId}", analysisPhase="review-plan", planTaskId=<plan task>) independently reviews scientific comparability. Only after ACCEPT with all checks PASS dispatch task(specialistId="${workflowContract.analysisPreflight.engineerId}", analysisPhase="implement", planReviewTaskId=<review task>). Evidence delivery is pinned automatically. Keep normal post-implementation result evaluation. Planning/review do not satisfy completed analysis roles; At most three schema-valid plan proposals and three failed planning tasks are allowed separately. Format-only repairs reuse the same task; they are not new scientific revisions. Use only declared specialistIds until required contributions finish.`]
+      ? [`The active contract requires analysis_preflight: use task specialistId="${workflowContract.analysisPreflight.engineerId}" for analysisPhase="plan" and analysisPhase="implement", and specialistId="${workflowContract.analysisPreflight.reviewerId}" for analysisPhase="review-plan"; follow task planTaskId/planReviewTaskId and the returned analysis_handoff. Only ACCEPT authorizes reporting; REPAIR keeps the plan, REPLAN changes it, and BLOCKED requires resolving a prerequisite. Planning/review phases do not satisfy completed analysis roles; use only declared specialistIds until required contributions finish.`]
       : preflightProfiles.length
-        ? [`Profiles requiring analysis_preflight (${preflightProfiles.map(p => `${p.skillId}:${p.profileId} -> engineer=${p.engineerId}, reviewer=${p.reviewerId}`).join("; ")}): when activated, first call task(specialistId=<engineer>, analysisPhase="plan", <inputPaths and/or inputSources>) for a read-only JSON grouping plan, then task(specialistId=<reviewer>, analysisPhase="review-plan", planTaskId=<plan task>), and only after ACCEPT with all checks PASS call task(specialistId=<engineer>, analysisPhase="implement", planReviewTaskId=<review task>), followed by normal full evaluation. Do not skip review-plan or substitute general/unrelated specialists. Format-only repairs reuse the same task, separately from scientific plan revisions.`]
+        ? [`Profiles with analysis_preflight (${preflightProfiles.map(p => `${p.skillId}:${p.profileId} -> engineer=${p.engineerId}, reviewer=${p.reviewerId}`).join("; ")}): when activated, follow task analysisPhase/planReviewTaskId and the returned analysis_handoff; only ACCEPT authorizes reporting, and format-only repairs reuse the same task.`]
         : []),
   ].filter(Boolean).join("\n\n");
   const workspaceExternalRoot = store.externalRootForSession(sessionId);
@@ -1964,6 +2007,7 @@ async function executeAgentRun(
       files: await terminalWorkspaceFiles(store, sessionId),
       reason: "Run cancelled",
       runId,
+      stopReason: "cancelled",
       type: "run.cancelled",
     });
     activeRunAbortControllers.delete(runId);
@@ -1984,7 +2028,7 @@ async function executeAgentRun(
     // (#1630). `0` is the server's own "disabled" value; an older replay has
     // no field and the transcript then says only that no progress is arriving.
     idleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
-    model: { id: selectedModel.id, model: selectedModel.model, name: selectedModel.name },
+    model: { id: effectiveModel.id, model: effectiveModel.model, name: effectiveModel.name },
     runId,
     settings: settingsSnapshot,
     steerSupported: executor.steerSupported,
@@ -1999,6 +2043,7 @@ async function executeAgentRun(
       files: await terminalWorkspaceFiles(store, sessionId),
       reason: "Run cancelled",
       runId,
+      stopReason: "cancelled",
       type: "run.cancelled",
     });
     if (activeSessions.get(sessionId)?.runId === runId) activeSessions.delete(sessionId);
@@ -2028,6 +2073,10 @@ async function executeAgentRun(
   });
   let assistantText = "";
   let turnTruncated = false;
+  // Kept beside `assistantText`, never derived from it: the scorer's final
+  // reply is the last model turn's text, while `assistantText` stays what the
+  // transcript displays. See `./final-reply.ts`.
+  const finalReply = createFinalReplyTracker();
   let workspaceSnapshot = new Map<string, string>();
   let workspaceRefreshQueue = Promise.resolve();
   const flushWorkspaceRefresh = async () => {
@@ -2070,21 +2119,26 @@ async function executeAgentRun(
   const persistObservedTimeouts = async () => {
     for (const [key, timeout] of observedTimeouts) {
       if (persistedTimeouts.has(key)) continue;
-      await store.appendTimeoutMessage(sessionId, timeoutMessage(timeout), timeout, selectedModel);
+      await store.appendTimeoutMessage(sessionId, timeoutMessage(timeout), timeout, effectiveModel);
       persistedTimeouts.add(key);
     }
   };
 
   const selectedProvider = store.getProvider(selectedModel.providerId);
   const modelFacts = resolveRunModelFacts(selectedModel, selectedProvider?.presetId);
+  // Issue #3167: with a per-run override the effective endpoint, model name
+  // and credential come from the override; everything else (protocol, variant,
+  // thinking, proxy policy) still follows the session model.
+  const effectiveBaseUrl = inferenceOverride?.baseUrl ?? selectedModel.baseUrl;
+  const effectiveModelName = inferenceOverride?.model ?? selectedModel.model;
   const agentConfig: AgentConfig = {
     apiToken,
     apiProtocol: selectedModel.apiProtocol,
     apiVariant: selectedModel.apiVariant,
-    baseUrl: selectedModel.baseUrl,
+    baseUrl: effectiveBaseUrl,
     ...(modelFacts.contextWindow ? { contextWindow: modelFacts.contextWindow } : {}),
     dataDir: store.dataDir,
-    model: selectedModel.model,
+    model: effectiveModelName,
     // Conversation-level thinking choices override the profile defaults; the
     // variant mapping in the model client still decides whether any wire
     // field is actually sent.
@@ -2094,7 +2148,20 @@ async function executeAgentRun(
     // the run start with a diagnosable message instead of a hung request.
     // The Gateway receives the one effective URL/direct decision instead of
     // independently re-reading a potentially contradictory environment.
-    proxy: resolveProxyForUrl(store.resolveProxy(selectedModel.proxyPolicy), selectedModel.baseUrl),
+    proxy: resolveProxyForUrl(store.resolveProxy(selectedModel.proxyPolicy), effectiveBaseUrl),
+  };
+  // The per-request token resolver must honor the override too: a managed
+  // credits model reads the account token per call, and an override run must
+  // not fall back to the stored one.
+  const resolveRunModelToken = () => {
+    if (inferenceOverride?.hasApiToken) {
+      // Re-read per request: a rotation may have rewritten the stored secret.
+      // Fail closed if it is gone — never fall back to the session token.
+      const stored = store.getRunInferenceToken(runId);
+      if (!stored) throw new ApiStatusError(400, "The per-run inference credential is not available for this run", "inference-credential-missing");
+      return stored;
+    }
+    return store.getModelApiToken(selectedModel.id);
   };
   const responseSink = {
     emit: (event: RunStreamEvent) => {
@@ -2504,10 +2571,10 @@ async function executeAgentRun(
     // The credits model authenticates with the account access token, which the
     // desktop rotates on a timer. Read it per request so a run that outlives
     // the token it started with does not fail with 401 invalid_token.
-    resolveModelToken: () => store.getModelApiToken(selectedModel.id),
+    resolveModelToken: resolveRunModelToken,
     // Only the account token has a client that can write a renewal while the
     // run waits; a custom key must fail immediately instead of stalling.
-    ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
+    ...(!overrideToken && store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
     createSkill: async (input) => {
       return await skillCatalog.createReviewDraft(input, {
         sessionId,
@@ -2548,6 +2615,8 @@ async function executeAgentRun(
       ptc: {
         broker: mcpBroker,
         enabledSourceIds: settingsSnapshot.enabledConnectorIds,
+        allowedToolNames: sessionSpecialist?.allowedTools,
+        deniedToolNames: [],
         projectId: session.projectId,
         registry: mcpRegistry,
       },
@@ -2719,33 +2788,50 @@ async function executeAgentRun(
             && checkpointVersions.some((version) => isNarrativeReviewMediaType(version.mediaType));
           if (needsDeepReview) {
             const reviewModel = store.getModel(resolveReviewModelId(settingsSnapshot));
-            const reviewToken = reviewModel ? store.getModelApiToken(reviewModel.id) : undefined;
-            if (!reviewModel || !reviewToken) throw new Error("The Session review model is unavailable");
+            const storedReviewToken = reviewModel ? store.getModelApiToken(reviewModel.id) : undefined;
+            const reviewToken = inferenceOverride?.hasApiToken
+              ? store.getRunInferenceToken(runId)
+              : storedReviewToken;
+            if (!reviewModel || !reviewToken) {
+              if (inferenceOverride?.hasApiToken) {
+                throw new ApiStatusError(400, "The per-run inference credential is not available for this run", "inference-credential-missing");
+              }
+              throw new Error("The Session review model is unavailable");
+            }
+            const reviewBaseUrl = inferenceOverride?.baseUrl ?? reviewModel.baseUrl;
+            const reviewModelName = inferenceOverride?.model ?? reviewModel.model;
             const reviewProvider = store.getProvider(reviewModel.providerId);
             const reviewFacts = resolveRunModelFacts(reviewModel, reviewProvider?.presetId);
             const reviewConfig: AgentConfig = {
               apiToken: reviewToken,
               apiProtocol: reviewModel.apiProtocol,
               apiVariant: reviewModel.apiVariant,
-              baseUrl: reviewModel.baseUrl,
+              baseUrl: reviewBaseUrl,
               ...(reviewFacts.contextWindow ? { contextWindow: reviewFacts.contextWindow } : {}),
               dataDir: store.dataDir,
-              model: reviewModel.model,
+              model: reviewModelName,
               ...(roleThinking(reviewModel, store.listProviders(), settingsSnapshot.reviewThinkingEffort)
                 ?? { thinkingEffort: reviewModel.thinkingEffort, thinkingMode: reviewModel.thinkingMode }),
-              proxy: resolveProxyForUrl(store.resolveProxy(reviewModel.proxyPolicy), reviewModel.baseUrl),
+              proxy: resolveProxyForUrl(store.resolveProxy(reviewModel.proxyPolicy), reviewBaseUrl),
             };
             const reviewerWorkspace: CreditBackedWorkspaceOptions = {
               ...agentOptions,
               config: reviewConfig,
-              resolveModelToken: () => store.getModelApiToken(reviewModel.id),
-              ...(store.isManagedCreditsModel(reviewModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
+              resolveModelToken: () => {
+                if (inferenceOverride?.hasApiToken) {
+                  const stored = store.getRunInferenceToken(runId);
+                  if (!stored) throw new ApiStatusError(400, "The per-run inference credential is not available for this run", "inference-credential-missing");
+                  return stored;
+                }
+                return store.getModelApiToken(reviewModel.id);
+              },
+              ...(!overrideToken && store.isManagedCreditsModel(reviewModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
               mcpTools: reviewerMcpTools.mcpTools,
               mcpReadiness: reviewerMcpTools.mcpReadiness,
             };
-            if (store.isManagedCreditsModel(reviewModel.id)) delete reviewerWorkspace.modelTokenRenewalWaitMs;
+            if (!overrideToken && store.isManagedCreditsModel(reviewModel.id)) delete reviewerWorkspace.modelTokenRenewalWaitMs;
             semanticReview = createReviewAgentOptions({
-              modelIdentity: `${reviewModel.id}:${reviewModel.model}`,
+              modelIdentity: `${reviewModel.id}:${reviewModelName}`,
               runIdleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
               skills: pluginEnabled(settingsSnapshot.plugins, "skill") ? skillCatalog.resolve(["citation-reviewer", "computation-reviewer", "literature-searcher"]) : [],
               workspace: reviewerWorkspace,
@@ -2767,7 +2853,10 @@ async function executeAgentRun(
               traceEvidenceReference: createEvidenceReferenceTracer(memoryGraphClient, sessionId, () => memoryGraphSink.enabled),
               traceArtifactProvenance: async (reference, traceSignal) => {
                 if (traceSignal?.aborted) throw new DOMException("Review cancelled", "AbortError");
-                return memoryGraphClient.traceProvenance({ nodeId: reference.artifactId }, sessionId);
+                return memoryGraphClient.traceProvenance({
+                  nodeId: reference.artifactId,
+                  version: reference.artifactVersion,
+                }, sessionId);
               },
             } : {}),
             onProgress: async (progress) => {
@@ -2874,7 +2963,7 @@ async function executeAgentRun(
           maxTurns: subagentConfig.maxTurns,
           model: codexRuntime
             ? { id: codexRuntime.kind, model: codexRuntime.model ?? `${codexRuntime.kind} default`, name: codexRuntime.kind }
-            : { id: selectedModel.id, model: selectedModel.model, name: selectedModel.name },
+            : { id: effectiveModel.id, model: effectiveModel.model, name: effectiveModel.name },
           ...(specialist ? { specialistConfigHash: specialistConfigHash(specialist) } : {}),
           timeoutSeconds: subagentConfig.timeoutSeconds,
         });
@@ -3146,8 +3235,8 @@ async function executeAgentRun(
             config: agentConfig,
             // Subagents talk to the same endpoint and must follow the same token
             // rotation as the run that started them.
-            resolveModelToken: () => store.getModelApiToken(selectedModel.id),
-            ...(store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
+            resolveModelToken: resolveRunModelToken,
+            ...(!overrideToken && store.isManagedCreditsModel(selectedModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
             enabledConnectorIds: subagentConnectorIds,
             disabledMcpSources: mcpCatalog.disabledSources(subagentConnectorIds),
             ...(bridgeExternalApprovals ? { requestApproval, externalApprovalWaits } : {}),
@@ -3178,6 +3267,8 @@ async function executeAgentRun(
               ptc: {
                 broker: mcpBroker,
                 enabledSourceIds: subagentConnectorIds,
+                allowedToolNames: subagentProfile.toolPolicy.allowedToolNames,
+                deniedToolNames: subagentProfile.toolPolicy.deniedToolNames,
                 projectId: session.projectId,
                 registry: mcpRegistry,
               },
@@ -3414,9 +3505,9 @@ async function executeAgentRun(
             void appendDelegatedModelUsage(store, {
               finishedAt: new Date().toISOString(),
               invocationId: `subagent:${subagent.id}:${runId}${additionalLegSuffix ?? ""}`,
-              model: subagent.model?.model ?? selectedModel.model,
-              modelProfileId: subagent.model?.id ?? selectedModel.id,
-              modelProfileName: subagent.model?.name ?? selectedModel.name,
+              model: subagent.model?.model ?? effectiveModel.model,
+              modelProfileId: subagent.model?.id ?? effectiveModel.id,
+              modelProfileName: subagent.model?.name ?? effectiveModel.name,
               parentRunId: runId,
               sessionId,
               startedAt: additionalLegStartedAt ?? subagent.createdAt,
@@ -3517,6 +3608,7 @@ async function executeAgentRun(
               sessionId, executionId: childExecution.identity.executionId, subagentId: subagent.id,
             }),
             runIdleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
+            ...(body.modelCallPolicy ? { modelCallPolicy: body.modelCallPolicy } : {}),
             workspace: subagentWorkspace,
           },
           profile: subagentProfile,
@@ -3871,6 +3963,9 @@ async function executeAgentRun(
       turnNumber += 1;
       modelTurnStartMs = performance.now();
       modelFirstTextMs = undefined;
+      // The turn that just ended is settled here: the executors emit no
+      // separate "turn ended" event, so the next `turn_start` is its boundary.
+      beginTurn(finalReply, turnNumber);
       void publish({ phase: "thinking", turn: turnNumber, type: "agent.phase" });
     }
     if (event.type === "response_start") {
@@ -3890,7 +3985,10 @@ async function executeAgentRun(
         type: "assistant.thinking.delta",
       });
     }
-    if (event.type === "turn_truncated") turnTruncated = true;
+    if (event.type === "turn_truncated") {
+      turnTruncated = true;
+      markTurnTruncated(finalReply);
+    }
     if (event.type === "turn_continued") {
       void publish({ type: "turn.continued", ...(event.stalled ? { stalled: true } : {}) });
     }
@@ -3900,6 +3998,7 @@ async function executeAgentRun(
         spanChatTiming(runId, "model.first_token", "model", modelTurnStartMs);
       }
       assistantText += event.assistantMessageEvent.delta;
+      appendTurnText(finalReply, event.assistantMessageEvent.delta);
       void publish({
         delta: event.assistantMessageEvent.delta,
         responseId: event.assistantMessageEvent.responseId,
@@ -3954,6 +4053,7 @@ async function executeAgentRun(
         assertRunActive();
         assistantText = "";
         turnTruncated = false;
+        resetCurrentTurn(finalReply);
         await emit({ phase: "thinking", turn: turnNumber, type: "agent.phase" });
       },
     } : {}),
@@ -3968,6 +4068,7 @@ async function executeAgentRun(
         sessionId, executionId: requestExecution.identity.executionId,
       }),
       runIdleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
+      ...(body.modelCallPolicy ? { modelCallPolicy: body.modelCallPolicy } : {}),
       onIdleDeadlinePaused: reportIdleDeadlinePaused,
       suspendAfterTurn: () => listConfigurationInteractions(store, sessionId).some((request) =>
         request.runId === runId && CONFIGURATION_PENDING_STATES.has(request.state)),
@@ -4061,11 +4162,27 @@ async function executeAgentRun(
     assertRunActive();
     if (continuation) {
       const child = await agentOptions.runSubagent!(continuation.input, requestExecution.abortSignal);
-      const message = await store.appendMessage(sessionId, "assistant", `Subagent ${child.input.description}: ${subagentFinalText(child) ?? child.error ?? child.status}`, selectedModel);
+      const message = await store.appendMessage(sessionId, "assistant", `Subagent ${child.input.description}: ${subagentFinalText(child) ?? child.error ?? child.status}`, effectiveModel);
       await store.updateSessionRun(sessionId, runId, { assistantMessageId: message.id });
-      await emit({ files: await listWorkspaceFiles(store, sessionId), message, type: "run.completed" });
-      const outcome = continuationTurnStatus ?? child.status;
-      return outcome === "completed" ? "completed" : outcome === "cancelled" ? "cancelled" : "failed";
+      // The outcome decides the terminal event. `runSubagent` records a child
+      // failure — a timeout, the turn cap, a failed result validation, a
+      // cancellation — on the child and returns normally, so a `completed` /
+      // `no_answer` event emitted before the outcome is known would tell a
+      // scorer the model never answered while the stored run is failed.
+      const outcome = continuationRunOutcome(child, continuationTurnStatus);
+      const files = await listWorkspaceFiles(store, sessionId);
+      if (outcome.status === "cancelled") {
+        await emit({ files, finalReply: null, reason: "Subagent run cancelled", runId, stopReason: "cancelled", type: "run.cancelled" });
+        return "cancelled";
+      }
+      if (outcome.status === "failed") {
+        await emit({ error: outcome.error, errorCode: outcome.errorCode, files, finalReply: null, stopReason: outcome.stopReason, type: "run.failed" });
+        return "failed";
+      }
+      // The main agent produced no text on this path: the message is the
+      // child's status, not a reply, so a scorer must read this as no answer.
+      await emit({ files, finalReply: null, message, stopReason: "no_answer", type: "run.completed" });
+      return "completed";
     }
     lastAgentUsage = unreportedModelUsage();
     taskInvocationAttempted = true;
@@ -4180,7 +4297,7 @@ async function executeAgentRun(
     promptManifest = await createPromptManifest({
       cas: provenanceRecorder.cas,
       messages: manifestMessages(),
-      model: selectedModel,
+      model: effectiveModel,
       response: assistantText,
       runtimeSettings: settingsSnapshot,
       sessionId,
@@ -4207,7 +4324,7 @@ async function executeAgentRun(
       sessionId,
       "assistant",
       assistantText,
-      selectedModel,
+      effectiveModel,
       undefined,
       undefined,
       "message",
@@ -4227,10 +4344,12 @@ async function executeAgentRun(
     finishChatTiming(runId, "completed");
     await emit({
       files: await listWorkspaceFiles(store, sessionId),
+      finalReply: resolveFinalReply(finalReply),
       // Re-read so the streamed run.completed carries the chip references
       // back-filled onto the message — the live transcript then renders chips
       // without waiting for a reload.
       message: (await store.readMessages(sessionId)).find((entry) => entry.id === message.id) ?? message,
+      stopReason: completedStopReason(finalReply),
       type: "run.completed",
     });
     // The optional JiuwenSwarm executor does not yet expose the committed
@@ -4263,7 +4382,7 @@ async function executeAgentRun(
             cas: provenanceRecorder.cas,
             error: "Agent run cancelled",
             messages: manifestMessages(),
-            model: selectedModel,
+            model: effectiveModel,
             runtimeSettings: settingsSnapshot,
             sessionId,
             startedAt: runStartedAt,
@@ -4309,7 +4428,7 @@ async function executeAgentRun(
       const draft = await store.appendInterruptedDraft(
         sessionId,
         assistantText,
-        selectedModel,
+        effectiveModel,
         assistantModelContext.length > 0 ? assistantModelContext : stoppedModelContext(),
       )
         .catch((draftError: unknown) => {
@@ -4331,8 +4450,10 @@ async function executeAgentRun(
       if (draft) await store.updateSessionRun(sessionId, runId, { assistantMessageId: draft.id });
       await emit({
         files: await terminalWorkspaceFiles(store, sessionId),
+        finalReply: resolveFinalReply(finalReply),
         reason: "Run cancelled",
         runId,
+        stopReason: "cancelled",
         type: "run.cancelled",
       });
       return "cancelled";
@@ -4355,7 +4476,7 @@ async function executeAgentRun(
           cas: provenanceRecorder.cas,
           error: error instanceof Error ? error.message : "Agent run failed",
           messages: manifestMessages(),
-          model: selectedModel,
+          model: effectiveModel,
           runtimeSettings: settingsSnapshot,
           sessionId,
           startedAt: runStartedAt,
@@ -4393,6 +4514,8 @@ async function executeAgentRun(
       error: runFailureMessage(error),
       errorCode: classifyRunFailure(error),
       files: await terminalWorkspaceFiles(store, sessionId),
+      finalReply: resolveFinalReply(finalReply),
+      stopReason: stopReasonOfFailure(error),
       type: "run.failed",
     });
     // Persisted here as well as emitted: this exit *returns* "failed" instead
@@ -4517,6 +4640,7 @@ export async function cancelQueuedRunBeforeExecution(
     files: await terminalWorkspaceFiles(store, sessionId),
     reason: "Run cancelled before execution",
     runId,
+    stopReason: "cancelled",
     type: "run.cancelled",
   });
   await publishRunEvent(store, sessionId, runId, { reason: "Run cancelled before execution", run: cancelled, status: "cancelled", type: "run.status" });
@@ -4561,6 +4685,7 @@ export async function cancelCurrentSessionRun(
         files: await terminalWorkspaceFiles(store, sessionId),
         reason: "Configuration wait cancelled",
         runId: active.id,
+        stopReason: "cancelled",
         type: "run.cancelled",
       });
       await publishRunEvent(store, sessionId, active.id, { reason: "Configuration wait cancelled", run: cancelled, status: "cancelled", type: "run.status" });
@@ -4922,6 +5047,14 @@ async function refineFirstSessionTitle(
   if (!session) return undefined;
   if (session.archivedAt) return session;
   if (session.title !== provisionalTitle) return session;
+  // #3170: a run that may not make auxiliary model calls keeps its provisional
+  // title. The naming call is a model request a training gateway would otherwise
+  // have to recognize and exclude; not making it is the one exclusion that
+  // needs no gateway support at all.
+  if (firstRun.modelCallPolicy?.disableAuxiliaryCalls) {
+    console.info(`Session ${session.id} kept its provisional title: auxiliary model calls are disabled for run ${firstRun.id}`);
+    return session;
+  }
   const invocationId = `session-naming:${firstRun.id}`;
   const model = store.getModel(firstRun.settingsSnapshot.modelId);
   const apiToken = model ? store.getModelApiToken(model.id) : undefined;
@@ -5387,6 +5520,58 @@ export async function deliverSessionRunBySteer(
   return await work;
 }
 
+/**
+ * Validate and normalize a one-run inference endpoint override (Issue #3167).
+ *
+ * Returns undefined for an absent value, so every legacy caller keeps the
+ * session model's endpoint unchanged. A malformed base URL is refused here:
+ * the run should fail at enqueue rather than on its first model call.
+ *
+ * The credential is split off: the returned `record` is everything that may be
+ * persisted on the run, and `apiToken` (when present) is handed to the store's
+ * encrypted secret channel by the caller — it is never part of the record, so
+ * run reads and package exports cannot leak it.
+ */
+export function normalizeInferenceOverride(value: unknown): {
+  record: NonNullable<SessionRun["inferenceOverride"]>;
+  apiToken?: string;
+} | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "object" || Array.isArray(value)) {
+    throw new ApiStatusError(400, "inferenceOverride must be an object", "INFERENCE_OVERRIDE_INVALID");
+  }
+  const raw = value as Record<string, unknown>;
+  const baseUrl = typeof raw.baseUrl === "string" ? raw.baseUrl.trim() : "";
+  if (!baseUrl) {
+    throw new ApiStatusError(400, "inferenceOverride.baseUrl is required", "INFERENCE_OVERRIDE_INVALID");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(baseUrl);
+  } catch {
+    throw new ApiStatusError(400, `inferenceOverride.baseUrl is not a valid URL: ${baseUrl}`, "INFERENCE_OVERRIDE_INVALID");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new ApiStatusError(400, "inferenceOverride.baseUrl must use http or https", "INFERENCE_OVERRIDE_INVALID");
+  }
+  if (raw.model !== undefined && typeof raw.model !== "string") {
+    throw new ApiStatusError(400, "inferenceOverride.model must be a string", "INFERENCE_OVERRIDE_INVALID");
+  }
+  if (raw.apiToken !== undefined && typeof raw.apiToken !== "string") {
+    throw new ApiStatusError(400, "inferenceOverride.apiToken must be a string", "INFERENCE_OVERRIDE_INVALID");
+  }
+  const model = typeof raw.model === "string" ? raw.model.trim() : undefined;
+  const apiToken = typeof raw.apiToken === "string" && raw.apiToken !== "" ? raw.apiToken : undefined;
+  return {
+    record: {
+      baseUrl,
+      ...(model ? { model } : {}),
+      ...(apiToken !== undefined ? { hasApiToken: true } : {}),
+    },
+    ...(apiToken !== undefined ? { apiToken } : {}),
+  };
+}
+
 export async function createQueuedRun(
   store: SessionStore,
   skillCatalog: SkillCatalog,
@@ -5427,6 +5612,29 @@ async function createQueuedRunInner(
   const slashRefresh = submittedPrompt?.startsWith("/web-refresh ");
   const prompt = slashRefresh ? submittedPrompt!.slice("/web-refresh ".length).trim() : submittedPrompt;
   if (!prompt) throw new ApiStatusError(400, "Message content is required");
+  // #3170: reject a malformed policy before anything is enqueued, so a rollout
+  // never runs with a retry budget it did not ask for.
+  let modelCallPolicy: SessionRun["modelCallPolicy"];
+  try {
+    modelCallPolicy = normalizeModelCallPolicy(body.modelCallPolicy);
+  } catch (error) {
+    if (error instanceof ModelCallPolicyError) throw new ApiStatusError(400, error.message);
+    throw error;
+  }
+  // #3170: Hyperbot's fixed route hands the turn to the host, which retries under
+  // its own deployment settings; no local gateway sees the run's policy there. An
+  // accepted policy that silently does not apply is the double-answer case the
+  // issue describes, so refuse it here, before the run exists. The gateway route
+  // enforces the policy and stays allowed.
+  if (modelCallPolicy && hyperbotFixedModeSelected(store.dataDir)) {
+    throw new ApiStatusError(400, "modelCallPolicy is not supported by the Hyperbot fixed executor; "
+      + "set SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN to route model calls through the gateway, or omit modelCallPolicy");
+  }
+  // Issue #3167: a per-run inference override is validated here so a malformed
+  // URL fails the enqueue (400) instead of surfacing mid-run as a network error.
+  // The credential rides separately: only its presence flag joins the run record.
+  const normalizedOverride = normalizeInferenceOverride(body.inferenceOverride);
+  const inferenceOverride = normalizedOverride?.record;
   let references: ComposerReference[];
   try {
     references = await resolveComposerReferences(body.references, sessionId, store, skillCatalog);
@@ -5506,15 +5714,22 @@ async function createQueuedRunInner(
     ...(scheduleDelivery ? { scheduleDelivery } : {}),
     ...(queuedOrigin ? { clientOrigin: queuedOrigin } : {}),
     ...(queueHeld ? { directSend: true } : {}),
+    ...(inferenceOverride ? { inferenceOverride } : {}),
+    ...(normalizedOverride?.apiToken ? { inferenceApiToken: normalizedOverride.apiToken } : {}),
     prompt,
     references,
     sessionId,
     settingsSnapshot,
     ...(skillLibraryRefs.length ? { skillLibraryRefs } : {}),
     ...(workflowDiagnostics ? { workflowDiagnostics } : {}),
+    ...(modelCallPolicy ? { modelCallPolicy } : {}),
     ...(uiLocale ? { uiLocale } : {}),
     webForceRefresh: body.webForceRefresh === true || slashRefresh,
   });
+  // Issue #3167: the per-run credential is never stored on the run record. It
+  // is encrypted and written in the same transaction as the run record (see
+  // `createSessionRun`), so a readable run with `hasApiToken` always has its
+  // secret; a failed secret write rolls the whole enqueue back.
   // A Stop received while validating/enqueuing this request wins over the earlier request.
   // A later user message may queue behind a parked run. It must not rotate the
   // Stop generation belonging to that run's still-actionable configuration card.
@@ -5672,6 +5887,10 @@ export async function createNotificationRun(store: SessionStore, skillLibraryCat
   return store.createSessionRun({ sessionId: batch.sessionId, prompt: notificationPrompt(batch, resume),
     settingsSnapshot, skillLibraryRefs, notificationDelivery: batch, automaticWake: true,
     ...(latest?.uiLocale ? { uiLocale: latest.uiLocale } : {}),
+    // #3170: a wake continues the same rollout as the run it follows, so it keeps
+    // that run's retry budget and auxiliary-calls verdict instead of silently
+    // reverting to the deployment defaults.
+    ...(latest?.modelCallPolicy ? { modelCallPolicy: structuredClone(latest.modelCallPolicy) } : {}),
     ...(resume ? { wakeAttempt: resume.attempt, wakeAfterRunId: resume.runId } : {}) });
 }
 
@@ -5777,6 +5996,7 @@ export function queuedRunMessage(next: SessionRun): SendMessageRequest {
     content: next.automaticWake || next.configurationContinuation || next.configurationResume ? "" : next.prompt,
     references: next.references,
     skillLibraryRefs: next.skillLibraryRefs,
+    ...(next.modelCallPolicy ? { modelCallPolicy: next.modelCallPolicy } : {}),
     ...(next.uiLocale ? { uiLocale: next.uiLocale } : {}),
     webForceRefresh: next.webForceRefresh,
   };
@@ -5962,6 +6182,7 @@ export function scheduleSessionRuns(
               files: await terminalWorkspaceFiles(store, sessionId),
               reason: "Automatic wake cancelled",
               runId: next.id,
+              stopReason: "cancelled",
               type: "run.cancelled",
             });
             // [SD-PERF] the run is cancelled before execution — close this
@@ -6023,8 +6244,8 @@ export function scheduleSessionRuns(
           status = cancelledRuns.has(next.id) ? "cancelled" : "failed";
           const files = await terminalWorkspaceFiles(store, sessionId);
           await emit(status === "cancelled"
-            ? { files, reason: "Run cancelled", runId: next.id, type: "run.cancelled" }
-            : { error, errorCode: classifyRunFailure(reason), files, type: "run.failed" });
+            ? { files, reason: "Run cancelled", runId: next.id, stopReason: "cancelled", type: "run.cancelled" }
+            : { error, errorCode: classifyRunFailure(reason), files, stopReason: stopReasonOfFailure(reason), type: "run.failed" });
         } finally {
           // The publisher has already reported anything it could not store, so
           // neither the flush nor the drain may fail the teardown: the run still
@@ -6600,6 +6821,7 @@ export async function cancelSessionRun(
         files: await terminalWorkspaceFiles(store, sessionId),
         reason: "Configuration wait cancelled",
         runId,
+        stopReason: "cancelled",
         type: "run.cancelled",
       });
       await publishRunEvent(store, sessionId, runId, { reason: "Configuration wait cancelled", run: cancelled, status: "cancelled", type: "run.status" });

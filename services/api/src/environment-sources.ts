@@ -23,6 +23,7 @@ import {
 } from "@sciencediscovery/schema";
 
 import type { RunnerInstallEnvironmentRequest } from "@sciencediscovery/executor";
+import { ApiStatusError } from "./http/api-status-error.js";
 import { hasOwn, isRecord } from "./store/catalog.js";
 
 const CONDA_SOURCE_IDS = new Set<string>(ENVIRONMENT_CONDA_SOURCE_PRESETS.map((preset) => preset.id));
@@ -90,14 +91,14 @@ export function resolveEnvironmentInstallRequest(
   };
 
   if (manager === "pip") {
-    if (input.channels?.length) throw new Error("channels can only be used with manager=conda");
+    if (input.channels?.length) throw new ApiStatusError(400, "channels can only be used with manager=conda");
     const indexUrl = normalizePipIndexUrl(
       input.indexUrl ?? environmentPackageSourcePreset(settings.pipSource).pipIndexUrl,
     );
     return { ...base, indexUrl };
   }
 
-  if (input.indexUrl !== undefined) throw new Error("indexUrl can only be used with manager=pip");
+  if (input.indexUrl !== undefined) throw new ApiStatusError(400, "indexUrl can only be used with manager=pip");
   if (manager === "conda") {
     const channels = input.channels?.length
       ? input.channels

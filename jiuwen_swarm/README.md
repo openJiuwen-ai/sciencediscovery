@@ -216,8 +216,11 @@ map of names to levels, and `permissions.tools.delete` accepts a `tools` list of
 names. Each batch validates before one locked YAML transaction and preserves
 unrelated rules. The single-tool forms remain supported. The adapter sends one
 batch per new generation and one per inactive generation's retirement; unchanged
-catalogs retain their permissions and existing MCP connection. Failed retirement
-batches are retried without removing any live generation's rules.
+catalogs retain their permissions and existing MCP connection unless the active
+generation was invalidated by cancellation, a bridge transport error, or a
+`[182301]` tool result, in which case the next run rotates to a fresh generation
+while sibling runs finish on the previous one. Failed retirement batches are
+retried without removing any live generation's rules.
 
 ### Cross-framework boundary regression checks
 

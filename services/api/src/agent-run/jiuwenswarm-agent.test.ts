@@ -109,6 +109,49 @@ test("the JiuwenSwarm adapter receives the platform base and the selected Specia
   }
 });
 
+test("JiuwenSwarm non-compact prompt avoids unoffered deferred tools without discovery cues", async () => {
+  const unused = async (): Promise<never> => { throw new Error("fixture callback unused"); };
+  let modelTools: Array<{ name: string; description?: string }> = [];
+  const adapter = await fakeAdapter(async ({ body }, response) => {
+    response.writeHead(200);
+    const gateway = await fetch(`${body.model.baseUrl}/chat/completions`, {
+      method: "POST", headers: { authorization: `Bearer ${body.model.apiKey}` },
+      body: JSON.stringify({ messages: [{ role: "user", content: "go" }],
+        tools: (body.tools ?? []).map((tool: { name: string; description: string; inputSchema: unknown }) =>
+          ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.inputSchema } })) }),
+    });
+    assert.equal(gateway.status, 200);
+    await gateway.text();
+    response.end(line({ done: { finalText: "Checked." } }));
+  });
+  try {
+    await createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url, planning: "update_plan",
+      modelStreamer: async (_endpoint, systemPrompt, _history, tools) => {
+        modelTools = tools as Array<{ name: string; description?: string }>;
+        return { assistantMessage: { role: "assistant", content: "Checked." }, toolCalls: [] };
+      } })(options({
+      memoryGraphEnabled: true, queryGraph: unused, declareEvidence: unused, declareClaim: unused,
+      readArtifact: unused, listArtifacts: unused, declareArtifact: unused, materializeArtifact: unused,
+      runSubagent: unused,
+      planStore: { latest: async () => undefined, update: async () => ({ id: "p", steps: [] }) as never },
+    })).execute("Plan and check.");
+    const body = adapter.requests[0]?.body;
+    const visible = new Set(modelTools.map(tool => tool.name));
+    // Prompt-named eager tools stay in the gateway's first-turn model-visible set, not only the adapter registry.
+    for (const name of ["task", "run_shell", "read_tool_output", "edit_file", "list_files", "read_file", "write_file", "update_plan"]) {
+      assert.equal(visible.has(name), true, `${name} stays model-visible for JiuwenSwarm without an eager override`);
+    }
+    // Deferred tools that still appear in the non-compact prompt carry a discovery cue.
+    assert.match(body.systemPrompt, /read the Artifact with read_artifact \(discover it with tool_search if it is not already visible\)/u);
+    const taskSpec = modelTools.find(tool => tool.name === "task");
+    assert.match(taskSpec?.description ?? "", /discover declare_artifact with tool_search first if it is not visible/u);
+    assert.match(taskSpec?.description ?? "", /discover it with tool_search if it is not visible/u);
+    assert.match(taskSpec?.description ?? "", /discover subagent_files with tool_search/u);
+  } finally {
+    await adapter.close();
+  }
+});
+
 test("JiuwenSwarm external workspace receives no direct-execution tools and the matching prompt rule", async () => {
   const adapter = await fakeAdapter((_request, response) => {
     response.writeHead(200);
@@ -3406,10 +3449,10 @@ test("gateway keeps detailed tools deferred and exposes planning immediately, pr
 });
 
 test("core tools are visible immediately, unknown SDK tools require discovery, and promotion is run scoped", async () => {
-  const workspaceCore = ["update_plan", "list_artifacts", "read_artifact", "declare_artifact"];
+  const workspaceCore = ["list_artifacts"];
   const deferred = ["get_file_provenance", "materialize_artifact",
     "workspace_transfer", "artifact_download", "mcp_readiness", "mcp_recovered_call", "check_runner", "wait_for_runner",
-    "read_skill", "read_skill_resource", "create_skill"];
+    "read_skill", "read_skill_resource", "create_skill", "update_plan", "read_artifact", "declare_artifact"];
   // The system prompt names these two, so they must never sit behind discovery.
   const eagerNamed = ["task", "read_tool_output"];
   const nativeDeferred = ["write_memory", "edit_memory", "future_sdk_tool"];

@@ -29,19 +29,19 @@ const packageJobs = new Map([
 ]);
 const testJobs = ['client-e2e', 'windows-installed-e2e', 'ut', 'st', 'st-legacy', 'desktop-system', 'st-real', 'desktop-mocked', 'real-merge', 'real-scheduled'];
 const distributionJobs = ['binary', 'docker', 'windows-desktop', 'macos-desktop'];
-export const SELF_HOSTED_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
-export const SELF_HOSTED_LIGHT_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
-// Trusted pull requests use a disjoint pool so PR runs never share
-// `/runner-state` or `/ci-cache` with the merge-queue pools.
-// Retained for export compatibility. The `policy` job now always runs on
-// GitHub-hosted `ubuntu-latest` so it can probe self-hosted runner
-// availability via the API without getting stranded when pools are offline.
-export const SELF_HOSTED_PR_POLICY_RUNNER = Object.freeze(['self-hosted', 'Linux', 'sciencediscovery-pr']);
-export const SELF_HOSTED_PR_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-pr']);
-export const SELF_HOSTED_PR_ARM64_RUNNER = Object.freeze(['self-hosted', 'Linux', 'ARM64', 'sciencediscovery-pr']);
-export const SELF_HOSTED_X64_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery-light']);
-export const SELF_HOSTED_ARM64_RUNNER = Object.freeze(['self-hosted', 'Linux', 'ARM64', 'sciencediscovery-light']);
-export const SELF_HOSTED_HEAVY_RUNNER = Object.freeze(['self-hosted', 'Linux', 'X64', 'sciencediscovery']);
+// On this fork's dynamic runner platform `self-hosted` is reserved and cannot be attached.
+export const SELF_HOSTED_RUNNER = Object.freeze(['Linux', 'X64', 'sciencediscovery']);
+export const SELF_HOSTED_LIGHT_RUNNER = Object.freeze(['Linux', 'X64', 'sciencediscovery-light']);
+// Trusted pull requests share the light pool, so PR runs share `/runner-state`
+// and `/ci-cache` with the other light jobs.
+// Retained for export compatibility. The `policy` job runs on this fork's
+// self-hosted light pool, and the availability probe is disabled repo-wide.
+export const SELF_HOSTED_PR_POLICY_RUNNER = Object.freeze(['Linux', 'sciencediscovery-light']);
+export const SELF_HOSTED_PR_RUNNER = Object.freeze(['Linux', 'X64', 'sciencediscovery-light']);
+export const SELF_HOSTED_PR_ARM64_RUNNER = Object.freeze(['Linux', 'ARM64', 'sciencediscovery-light']);
+export const SELF_HOSTED_X64_RUNNER = Object.freeze(['Linux', 'X64', 'sciencediscovery-light']);
+export const SELF_HOSTED_ARM64_RUNNER = Object.freeze(['Linux', 'ARM64', 'sciencediscovery-light']);
+export const SELF_HOSTED_HEAVY_RUNNER = Object.freeze(['Linux', 'X64', 'sciencediscovery']);
 export const TRUSTED_PR_ASSOCIATIONS = Object.freeze(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
 /**

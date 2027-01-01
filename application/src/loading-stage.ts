@@ -46,6 +46,42 @@ export function startupStageOrder(stage: string): number {
 }
 
 /**
+ * [3175] Loading-page stage delivery policy. A numbered/progress stage only
+ * moves forward within one loading page; an "error" stage is terminal until
+ * showLoading() resets the gate for the next attempt, so a late progress line
+ * from a timed-out bootstrap can never clear the error class and hide Retry.
+ * "slow" intentionally stays non-terminal: the background watch and a booting
+ * stack may keep updating the page until it becomes healthy or fails.
+ */
+export interface LoadingStageGate {
+  latestOrder: number;
+  errorShown: boolean;
+}
+
+export function createLoadingStageGate(): LoadingStageGate {
+  return { latestOrder: -1, errorShown: false };
+}
+
+export function resetLoadingStageGate(gate: LoadingStageGate): void {
+  gate.latestOrder = -1;
+  gate.errorShown = false;
+}
+
+export function acceptLoadingStage(gate: LoadingStageGate, stage: string): boolean {
+  if (stage === "error") {
+    gate.errorShown = true;
+    return true;
+  }
+  if (gate.errorShown) return false;
+  const order = startupStageOrder(stage);
+  if (order >= 0) {
+    if (order < gate.latestOrder) return false;
+    gate.latestOrder = order;
+  }
+  return true;
+}
+
+/**
  * Rough per-stage seconds (SSD-class) for the "≈Xs left" hint. Estimates:
  * unpack runs a 16-way concurrent copy; the build-time precompile made the
  * first-run compile step a no-op.
@@ -246,4 +282,10 @@ export function provisioningLineToStage(line: string): LoadingStage | null {
   m = /first run: precompile partially done for (.+?) \((\d+)s;/.exec(line);
   if (m) return { stage: "precompile", text: `字节码预热部分完成：${m[1]}（${m[2]}s，其余首启时自动编译）` };
   return null;
+}
+
+/** Parse one shell log line into its loading stage (provisioning wins over
+ *  the generic stack matcher), or null when the line carries no stage. */
+export function lineToLoadingStage(line: string): LoadingStage | null {
+  return provisioningLineToStage(line) ?? stackLineToStage(line);
 }

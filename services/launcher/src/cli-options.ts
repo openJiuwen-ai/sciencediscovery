@@ -23,6 +23,11 @@ import type { ServeSettings } from "./serve.js";
 
 export type Command = "serve" | "version" | "help" | "extract" | "run" | "update";
 
+/** Upper bound for `--model-retries`, mirroring `MAX_RUN_MODEL_RETRIES` in
+ *  `@sciencediscovery/schema`. The launcher is bundled without that package
+ *  (see `control-plane-client.ts`), and the API rejects a larger value anyway. */
+export const MAX_RUN_MODEL_RETRIES = 5;
+
 export const UPDATE_CHANNELS = ["release", "daily"] as const;
 export type UpdateChannel = typeof UPDATE_CHANNELS[number];
 /** The channel used until `--channel` saves another one in the data directory. */
@@ -55,6 +60,18 @@ export interface RunSettings {
   token?: string;
   output?: string;
   timeout?: number;
+  /** `--no-auxiliary-calls`: skip title generation and context compaction (#3170). */
+  noAuxiliaryCalls?: boolean;
+  /** `--model-retries <n>`: resend budget per model turn, shared by every retry layer; 0 fails fast (#3170). */
+  modelRetries?: number;
+  /** `--serve`: start a local API server when none is reachable, and stop it when the run ends. */
+  serve: boolean;
+  /** `--inference-url <url>`: per-run inference base URL (Issue #3167). */
+  inferenceUrl?: string;
+  /** `--inference-model <name>`: per-run inference model name. */
+  inferenceModel?: string;
+  /** `--inference-token <token>`: per-run inference credential. */
+  inferenceToken?: string;
 }
 
 /** Options specific to `update`; `--channel` and `--check` are rejected elsewhere. */
@@ -130,8 +147,20 @@ run options:
                            max (implies --thinking on). A level the model does
                            not accept is an error, not a silent fallback
   --token <token>          Override the token read from the data directory
+  --inference-url <url>    Per-run inference base URL (sent with the run only;
+                           never saved to Session settings or the model catalog)
+  --inference-model <name> Per-run inference model name
+  --inference-token <tok>  Per-run inference credential
   --output <jsonl|text>    Output format, default jsonl (no TTY) / text (TTY)
   --timeout <ms>           Wall-clock timeout for the run
+  --no-auxiliary-calls     Skip title generation and context compaction for
+                           this run, so a training gateway sees only the
+                           agent's own turns (#3170)
+  --model-retries <n>      Resends per model turn, 0..5, counted across every
+                           retry layer; 0 fails fast instead of re-sending
+                           a turn (#3170)
+  --serve                  Start a local service when none is reachable at
+                           --host/--port, and stop it when the run ends
 
 update options:
   --channel <name>         Update channel: release (default) or daily. The
@@ -225,6 +254,8 @@ const OPTIONS_WITH_VALUE = new Set([
   "--bwrap", "--sandbox-provider", "--seatbelt", "--data-dir", "--env-file", "--gateway-port",
   "--host", "--port", "--runner-port", "--to", "--content", "--session", "--project", "--model",
   "--skills", "--connectors", "--approval", "--review", "--effort", "--thinking", "--token", "--output", "--timeout",
+  "--model-retries",
+  "--inference-url", "--inference-model", "--inference-token",
   "--channel",
 ]);
 
@@ -260,7 +291,7 @@ export function parseInvocation(
     usesDefaultDataDir: !dataDirFromEnvironment && !dataDirFromArgument,
   };
   if (invocation.command === "run") {
-    invocation.runSettings = { stdin: false, autoApprove: false };
+    invocation.runSettings = { stdin: false, autoApprove: false, serve: false };
   }
   if (invocation.command === "update") {
     invocation.updateSettings = { check: false, json: false };
@@ -323,6 +354,7 @@ export function parseInvocation(
       case "--json": updateOpts(argument).json = true; break;
       // run 选项
       case "--auto-approve": runOpts(argument).autoApprove = true; break;
+      case "--serve": runOpts(argument).serve = true; break;
       case "--stdin": runOpts(argument).stdin = true; break;
       case "--content": runOpts(argument).input = next(); break;
       case "--session": runOpts(argument).sessionId = next(); break;
@@ -363,6 +395,9 @@ export function parseInvocation(
         break;
       }
       case "--token": runOpts(argument).token = next(); break;
+      case "--inference-url": runOpts(argument).inferenceUrl = next(); break;
+      case "--inference-model": runOpts(argument).inferenceModel = next(); break;
+      case "--inference-token": runOpts(argument).inferenceToken = next(); break;
       case "--output": {
         const value = next();
         if (value !== "jsonl" && value !== "text" && value !== "json") {
@@ -378,6 +413,16 @@ export function parseInvocation(
           throw new Error(`${argument} must be a positive number`);
         }
         runOpts(argument).timeout = value;
+        break;
+      }
+      case "--no-auxiliary-calls": runOpts(argument).noAuxiliaryCalls = true; break;
+      case "--model-retries": {
+        const raw = next();
+        const value = Number(raw);
+        if (!Number.isInteger(value) || value < 0 || value > MAX_RUN_MODEL_RETRIES) {
+          throw new Error(`${argument} must be an integer between 0 and ${MAX_RUN_MODEL_RETRIES}`);
+        }
+        runOpts(argument).modelRetries = value;
         break;
       }
       default:

@@ -29,7 +29,8 @@ test("the shared policy defers everyday-on-demand capabilities", () => {
   for (const name of [
     "read_skill", "read_skill_resource", "create_skill",
     "request_sandbox_network", "request_directory_access", "request_direct_execution", "run_direct_shell",
-    "check_runner", "wait_for_runner", "materialize_artifact", "artifact_download",
+    "check_runner", "wait_for_runner", "declare_artifact", "read_project_artifact", "read_artifact",
+    "update_plan", "configuration", "materialize_artifact", "artifact_download",
     "workspace_transfer", "subagent_files", "get_file_provenance", "query_graph", "declare_claim",
     "declare_claims_batch",
     "declare_evidence", "review_checkpoint", "trace_provenance",
@@ -61,8 +62,7 @@ test("the shared policy defers whole tool families", () => {
 
 test("core execution and file tools stay on the first turn", () => {
   for (const name of [
-    "run_shell", "read_file", "write_file", "list_files", "list_artifacts",
-    "read_artifact", "declare_artifact", "update_plan",
+    "run_shell", "read_file", "write_file", "edit_file", "list_files", "list_artifacts",
   ]) {
     assert.equal(isDeferredToolName(name), false, name);
   }

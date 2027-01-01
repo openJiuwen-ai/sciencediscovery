@@ -130,6 +130,8 @@ test("connectivity probe uses the saved endpoint, model, and API token", async (
   await withProvider(async (request, response) => {
     assert.equal(request.url, "/v1/chat/completions");
     assert.equal(request.headers.authorization, "Bearer saved-secret");
+    // #3170: a connectivity check is a probe, named on the wire so a gateway can tell it from a main-agent call.
+    assert.equal(request.headers["x-sd-request-purpose"], "probe");
     const body = JSON.parse(await readRequest(request)) as Record<string, unknown>;
     assert.equal(body.model, "provider-model");
     assert.equal(body.stream, false);

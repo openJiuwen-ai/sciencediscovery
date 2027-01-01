@@ -680,12 +680,12 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                   status={server.authorization && server.authorization.state !== "authorized"
                     ? server.authorization.state === "expired" ? TEXT.settings.system.mcp.authorizationExpired : TEXT.settings.system.mcp.unauthorized
                     : statusLabel(server.status)} tone={server.authorization && server.authorization.state !== "authorized" ? "warn" : STATUS_TONE[server.status]} tools={server.tools.length}
-                  selected={enabledIntent[server.id] ?? server.enabled} saving={saving.has(server.id)} busy={rowPending.has(server.id) || saving.has(server.id) || batchPending} switchDisabled={rowPending.has(server.id)} onSelect={() => void toggleEnabled(server)} onTry={() => void tryServer(server.id)} tryDisabled={!(enabledIntent[server.id] ?? server.enabled) || !onTry}
+                  selected={enabledIntent[server.id] ?? server.enabled} saving={saving.has(server.id)} busy={rowPending.has(server.id) || saving.has(server.id) || batchPending} switchDisabled={rowPending.has(server.id) || batchPending} onSelect={() => void toggleEnabled(server)} onTry={() => void tryServer(server.id)} tryDisabled={!(enabledIntent[server.id] ?? server.enabled) || !onTry}
                   onOpen={() => openDetails(server.id)} onEdit={() => openEdit(server)} onDelete={() => removeServer(server)} onTest={() => testServer(server)} />)}
                 {visibleBuiltins.map((source) => <McpServerCard key={source.manifest.id}
                   name={source.manifest.displayName || source.manifest.id} description={source.manifest.description || ""} builtin
                   status={statusLabel(source.status.status)} tone={catalogTone(source.status.status)} tools={Object.keys(source.manifest.tools ?? {}).length}
-                  selected={selectionIntent[source.manifest.id] ?? isSelected(source.manifest.id)} saving={saving.has(source.manifest.id)} busy={rowPending.has(source.manifest.id) || saving.has(source.manifest.id) || batchPending} switchDisabled={rowPending.has(source.manifest.id) || source.status.status === "waiting"} onSelect={() => void toggleDefaultUse(source.manifest.id)}
+                  selected={selectionIntent[source.manifest.id] ?? isSelected(source.manifest.id)} saving={saving.has(source.manifest.id)} busy={rowPending.has(source.manifest.id) || saving.has(source.manifest.id) || batchPending} switchDisabled={rowPending.has(source.manifest.id) || source.status.status === "waiting" || batchPending} onSelect={() => void toggleDefaultUse(source.manifest.id)}
                   onOpen={() => openDetails(source.manifest.id)} onTry={() => void tryServer(source.manifest.id)} tryDisabled={source.status.status !== "ready" || !onTry} />)}
 
               </div>
@@ -806,6 +806,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                   </Row>
                   <Row hint={TEXT.settings.system.mcp.optional} title={TEXT.settings.system.mcp.cwd}>
                     <input
+                      aria-label={TEXT.settings.system.mcp.cwd}
                       className="field-input"
                       onChange={(event) => change({ cwd: event.target.value })}
                       value={current.cwd}
@@ -846,6 +847,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                     <>
                       <Row hint={TEXT.settings.system.mcp.optional} title={TEXT.settings.system.mcp.clientId}>
                         <input
+                          aria-label={TEXT.settings.system.mcp.clientId}
                           className="field-input"
                           onChange={(event) => change({
                             oauth: { ...current.oauth, clientId: event.target.value },
@@ -860,6 +862,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                         title={TEXT.settings.system.mcp.clientSecret}
                       >
                         <input
+                          aria-label={TEXT.settings.system.mcp.clientSecret}
                           autoComplete="off"
                           className="field-input"
                           onChange={(event) => change({
@@ -871,6 +874,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                       </Row>
                       <Row hint={TEXT.settings.system.mcp.optional} title={TEXT.settings.system.mcp.scope}>
                         <input
+                          aria-label={TEXT.settings.system.mcp.scope}
                           className="field-input"
                           onChange={(event) => change({
                             oauth: { ...current.oauth, scope: event.target.value },
@@ -880,6 +884,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                       </Row>
                       <Row hint={TEXT.settings.system.mcp.optional} title={TEXT.settings.system.mcp.metadataUrl}>
                         <input
+                          aria-label={TEXT.settings.system.mcp.metadataUrl}
                           className="field-input"
                           onChange={(event) => change({
                             oauth: { ...current.oauth, clientMetadataUrl: event.target.value },
@@ -889,6 +894,7 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                       </Row>
                       <Row title={TEXT.settings.system.mcp.callback}>
                         <input
+                          aria-label={TEXT.settings.system.mcp.callback}
                           className="field-input"
                           readOnly
                           value={`${window.location.origin}/api/mcp/oauth/callback`}

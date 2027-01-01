@@ -37,7 +37,7 @@ import { RunDeadlines } from "./run-deadlines.js";
 import { UsageReporter } from "./usage-reporter.js";
 import { jiuwenSwarmWebResult } from "./jiuwenswarm-web-settings.js";
 
-import { resolveModelClientPolicy, type ModelUsage, type streamModelTurn } from "@sciencediscovery/model";
+import { resolveModelClientPolicy, withRunModelCallPolicy, type ModelUsage, type streamModelTurn } from "@sciencediscovery/model";
 import { BUNDLED_SKILL_IDS, DEFAULT_DISABLED_BUNDLED_SKILL_IDS, subagentCapableParentRunTimeoutMs } from "@sciencediscovery/specialist";
 
 import {
@@ -480,7 +480,10 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       ...(this.options.runContract ? { runContract: this.options.runContract } : {}),
       skills: runtimeOptions.skills ?? [],
     });
-    const plugins = await startPluginScope(runtimeOptions, durable, this.controller.signal);
+    const eagerToolNames = new Set(this.options.eagerToolNames ?? []);
+    if ((this.config.planning ?? "todo") === "update_plan") eagerToolNames.add("update_plan");
+    const deferTool = toolDeferral(eagerToolNames);
+    const plugins = await startPluginScope(runtimeOptions, durable, this.controller.signal, undefined, deferTool);
     const trajectory = new ExternalAgentTrajectory(this.options);
     this.trajectory = trajectory;
     // The same registry the native loop dispatches through: output guard, detail sanitisation,
@@ -511,7 +514,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
       },
     } : runtimeOptions;
     const registry = createToolRegistry(registryOptions, plugins, durable, {
-      deferTool: toolDeferral(this.options.eagerToolNames),
+      deferTool,
       onProgress: (call, chunk) => this.emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
       ...(trajectory.enabled ? { recordResult: (input) => trajectory.observe(input as never) } : {}),
     });
@@ -580,7 +583,7 @@ class JiuwenSwarmAgent implements NativeAgentHandle {
         this.controller.abort();
       });
     // JiuwenSwarm only speaks OpenAI chat completions; the model itself may not (see the gateway).
-    const policy = resolveModelClientPolicy();
+    const policy = withRunModelCallPolicy(resolveModelClientPolicy(), this.options.modelCallPolicy);
     // Resolve one authoritative input budget from the model facts upstream
     // already selected (AgentConfig.contextWindow) and the output reserve.
     // Read the effective window first (env override > AgentConfig > default) so a

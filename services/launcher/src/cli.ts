@@ -28,6 +28,7 @@ import { parseEnvFile, invocationArguments, parseInvocation, USAGE } from "./cli
 import { migrateLegacyDirectory } from "./directory-migration.js";
 import { readPayloadLocator } from "./payload-container.js";
 import { resolvePayload } from "./payload-store.js";
+import type { LocalApiPayload } from "./local-service.js";
 import { runUpdateCommand } from "./release-update.js";
 import { runCommand } from "./run.js";
 import { serve } from "./serve.js";
@@ -96,8 +97,19 @@ export async function main(argv: readonly string[] = process.argv.slice(2)): Pro
   }
 
   if (invocation.command === "run") {
+    // `run` is a client and needs no payload, except to start the API for
+    // `--serve`. Resolve it best-effort: a checkout run (`node dist/cli.js`)
+    // has none embedded, and `--serve` then falls back to the built API. The
+    // whole manifest travels with it: the API entry, the app root it runs
+    // from and the interpreter its MCP tools use all come out of it.
+    let payload: LocalApiPayload | undefined;
+    if (invocation.runSettings?.serve) {
+      payload = await resolvePayload({ env: process.env, onProgress: write })
+        .then(({ manifest, root }) => (manifest.app?.apiEntry ? { root, manifest } : undefined))
+        .catch(() => undefined);
+    }
     const { exitCode } = await runCommand(
-      { settings: invocation.settings, runSettings: invocation.runSettings!, baseEnv: process.env },
+      { settings: invocation.settings, runSettings: invocation.runSettings!, baseEnv: process.env, payload },
       write,
     );
     return exitCode;

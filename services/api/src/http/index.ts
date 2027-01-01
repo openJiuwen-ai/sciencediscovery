@@ -34,7 +34,7 @@ import { researchPackagePlugin } from "@sciencediscovery/research-package/plugin
 import { RESEARCH_PACKAGE_MAX_BYTES, RESEARCH_PACKAGE_MAX_MAX_BYTES, RESEARCH_PACKAGE_MAX_METADATA_BYTES, RESEARCH_PACKAGE_METADATA_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_CODE, RESEARCH_PACKAGE_TOO_LARGE_MESSAGE, createResearchPackageAsync, RESEARCH_PACKAGE_UNPACK_BUDGET_CODE, importResearchPackageStreamed, researchPackageMetadataTooLargeMessage, researchPackageUploadBytes, writeResearchPackage, type ImportedResearchPackage } from "@sciencediscovery/research-package";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { CasStore, VersionStore, withWorkspaceMutation } from "@sciencediscovery/cas";
 import { sessionTrajectory, trajectoryMaxEvents } from "../trajectory.js";
@@ -59,7 +59,7 @@ import {
 } from "../agent-run/hyperbot-skills.js";
 import { syncWebSettingsToJiuwenSwarm } from "../agent-run/jiuwenswarm-web-settings.js";
 import { drainRecordingWork } from "../agent-run/recording-wait.js";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { listSshKeyFiles } from "../ssh-key-files.js";
 
 type ResearchPackageInspectionCacheEntry = {
@@ -93,11 +93,17 @@ function inspectedResearchPackageCacheBytes(entry: ResearchPackageInspectionCach
   return entry.sizeBytes + unpacked;
 }
 
-function removeInspectedResearchPackage(key: string): void {
+function dropInspectedResearchPackage(key: string): ResearchPackageInspectionCacheEntry | undefined {
   const entry = researchPackageInspectionCache.get(key);
-  if (!entry) return;
+  if (!entry) return undefined;
   researchPackageInspectionCache.delete(key);
   researchPackageInspectionCacheBytes -= inspectedResearchPackageCacheBytes(entry);
+  return entry;
+}
+
+function removeInspectedResearchPackage(key: string): void {
+  const entry = dropInspectedResearchPackage(key);
+  if (!entry) return;
   // A pinned entry is being imported: the importer owns the directory now and deletes
   // it when the restore finishes.
   if (entry.pinned > 0) return;
@@ -105,12 +111,54 @@ function removeInspectedResearchPackage(key: string): void {
   void rm(entry.directory, { recursive: true, force: true }).catch(() => undefined);
 }
 
+/**
+ * Forget one inspection and, unless an import pinned it, wait for its directory to
+ * be gone. Cancelling a dialog or replacing an inspection has to leave nothing on
+ * disk when the answer returns; the fire-and-forget `remove` above cannot promise
+ * that to a caller that is about to inspect its cleanup.
+ */
+async function releaseInspectedResearchPackage(key: string): Promise<boolean> {
+  const entry = dropInspectedResearchPackage(key);
+  if (!entry) return false;
+  if (entry.pinned > 0) return true;
+  await rm(entry.directory, { recursive: true, force: true }).catch(() => undefined);
+  return true;
+}
+
 /** A private directory for one upload: the compressed package plus its unpacked objects. */
+const RESEARCH_PACKAGE_UPLOAD_PREFIXES = ["research-package-inspect-", "research-package-import-"];
+
+function researchPackageUploadRoot(dataDir: string): string {
+  return resolve(dataDir, "research-package-uploads");
+}
+
 async function createResearchPackageUpload(dataDir: string, purpose: string): Promise<{ directory: string; packageFile: string }> {
-  const root = resolve(dataDir, "research-package-uploads");
+  const root = researchPackageUploadRoot(dataDir);
   await mkdir(root, { recursive: true });
   const directory = await mkdtemp(resolve(root, `${purpose}-`));
   return { directory, packageFile: resolve(directory, "package.sdresearch") };
+}
+
+/**
+ * Remove every staged upload left behind by an earlier inspect or import.
+ *
+ * A cancelled dialog now releases its own inspection, but a killed app or a
+ * crash between the upload's last write and its cleanup never reaches that code.
+ * The directory is exclusively owned by this process, so the next start and the
+ * server's own shutdown both sweep it: the inspect cache entries that pointed
+ * into it are dropped first so a later import cannot read a half-deleted tree.
+ */
+async function sweepResearchPackageUploads(dataDir: string): Promise<void> {
+  const root = researchPackageUploadRoot(dataDir);
+  const prefix = `${root}${sep}`;
+  for (const [key, entry] of [...researchPackageInspectionCache]) {
+    if (entry.directory.startsWith(prefix)) dropInspectedResearchPackage(key);
+  }
+  let names: string[];
+  try { names = await readdir(root); } catch { return; }
+  await Promise.all(names
+    .filter((name) => RESEARCH_PACKAGE_UPLOAD_PREFIXES.some((uploadPrefix) => name.startsWith(uploadPrefix)))
+    .map((name) => rm(resolve(root, name), { recursive: true, force: true }).catch(() => undefined)));
 }
 
 function cacheInspectedResearchPackage(projectId: string, checksum: string,
@@ -599,6 +647,7 @@ const SPECIALIST_REJECTIONS: ReadonlyArray<readonly [string | RegExp, 400 | 404]
   ["Specialist description is required", 400],
   ["Specialist description must be 1-500 characters", 400],
   ["Specialist instructions must be 1-20000 characters", 400],
+  ["Specialist capabilityAccess must be all or specific", 400],
   ["Specialist prompt examples must contain at most 10 nonempty strings of 1-1000 characters", 400],
   ["Specialist allowedTools must contain at most 128 exact tool names", 400],
   ["Specialist allowedTools requires native runtime", 400],
@@ -1260,7 +1309,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             traceEvidenceReference: createEvidenceReferenceTracer(memoryGraphClient, task.sessionId, memoryGraphEnabled),
             traceArtifactProvenance: async (reference, traceSignal) => {
               if (traceSignal?.aborted) throw new DOMException("Review cancelled", "AbortError");
-              return memoryGraphClient.traceProvenance({ nodeId: reference.artifactId }, task.sessionId);
+              return memoryGraphClient.traceProvenance({
+                nodeId: reference.artifactId,
+                version: reference.artifactVersion,
+              }, task.sessionId);
             },
           } : {}),
           onProgress: async (progress) => {
@@ -1394,7 +1446,8 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       (error) => { apiLog.info("ready_step", { step: name, durationMs: Date.now() - startedAt, failed: true }); throw error; },
     );
   };
-  const ready = readyStep("model_catalog_load", () => modelCatalog.load())
+  const ready = readyStep("sweep_research_package_uploads", () => sweepResearchPackageUploads(config.dataDir))
+    .then(() => readyStep("model_catalog_load", () => modelCatalog.load()))
     .then(() => readyStep("skill_library_load", () => skillLibraryCatalog.load()))
     .then(() => readyStep("set_configuration_skill_source", async () => { store.setConfigurationSkillLibrarySource(() => skillLibraryCatalog.list()); }))
     .then(() => readyStep("seed_built_in_skill_library", () => skillLibraryCatalog.seedBuiltInSkillLibrary(bundledSkillsRoot)))
@@ -2286,12 +2339,30 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           }
           return;
         }
+        if (request.method === "DELETE" && researchPackageMatch[2] === "inspect") {
+          // Closing the dialog after a finished inspection gives its staged upload back
+          // without waiting for the cache TTL. The DELETE is idempotent: asking twice,
+          // or for another project's checksum, answers `discarded: false` and deletes
+          // nothing that is not this project's.
+          const checksum = url.searchParams.get("inspectionChecksum");
+          if (!checksum) return sendError(response, 400, "inspectionChecksum is required");
+          const cached = researchPackageInspectionCache.get(checksum);
+          const discarded = cached !== undefined && cached.projectId === projectId;
+          if (discarded) await releaseInspectedResearchPackage(checksum);
+          return sendJson(response, 200, { discarded });
+        }
         if (request.method === "POST" && researchPackageMatch[2] === "inspect") {
           // The archive lands on disk as it arrives and is parsed from there, so an
           // upload never becomes one resident buffer (#1152 stage 2).
           const upload = await createResearchPackageUpload(store.dataDir, "research-package-inspect");
+          const stop = new AbortController();
+          // The dialog closing or a request being cancelled aborts the response. Until
+          // the headers are written that means the caller is gone: stop parsing instead
+          // of spending the remaining seconds on an answer nobody will read.
+          response.once("close", () => { if (!response.writableEnded) stop.abort(); });
           try {
             await readBytesToFile(request, RESEARCH_PACKAGE_UPLOAD_MAX_BYTES, "Research package", upload.packageFile);
+            stop.signal.throwIfAborted();
             // Bound the unpacking by the disk the restore can hold, so a highly
             // compressible archive is refused before it fills the volume.
             const opening = await measurePackageCapacity(store.dataDir);
@@ -2301,6 +2372,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             const imported = await importResearchPackageStreamed(createReadStream(upload.packageFile), {
               objectDirectory: resolve(upload.directory, "objects"),
               maxBytes: unpackBudget,
+              signal: stop.signal,
             });
             // An inspect writes nothing after this point: the unpacked objects are the
             // ones the parser already wrote, and the upload file is the one it read.
@@ -2317,20 +2389,41 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
               valid: true as const,
             };
             const { size } = await stat(upload.packageFile);
-            if (!cacheInspectedResearchPackage(projectId, inspection.packageChecksum, { ...upload, sizeBytes: size }, imported))
+            if (stop.signal.aborted || response.destroyed) {
               await rm(upload.directory, { recursive: true, force: true }).catch(() => undefined);
+              return;
+            }
+            // Only a replacement that actually parsed may release the project's previous
+            // staged upload: a corrupt, truncated or cancelled replacement has to leave
+            // the earlier receipt redeemable. Await the old directory's removal so the
+            // old upload is gone before the response is sent.
+            for (const key of [...researchPackageInspectionCache]
+              .filter(([, entry]) => entry.projectId === projectId)
+              .map(([key]) => key)) {
+              await releaseInspectedResearchPackage(key);
+            }
+            const cached = cacheInspectedResearchPackage(projectId, inspection.packageChecksum, { ...upload, sizeBytes: size }, imported);
+            if (!cached || stop.signal.aborted || response.destroyed) {
+              if (cached) await releaseInspectedResearchPackage(inspection.packageChecksum);
+              await rm(upload.directory, { recursive: true, force: true }).catch(() => undefined);
+              if (stop.signal.aborted || response.destroyed) return;
+            }
             sendJson(response, 200, inspection);
           } catch (error) {
             // The streamed parse stops at the measured free-disk budget: that is a disk
             // answer, not an internal failure. Measure before dropping the staged upload,
             // so the message compares what the package needs with the space it met.
-            if ((error as { code?: string }).code === RESEARCH_PACKAGE_UNPACK_BUDGET_CODE) {
+            if ((error as { code?: string }).code === RESEARCH_PACKAGE_UNPACK_BUDGET_CODE
+              && !stop.signal.aborted && !response.destroyed) {
               const capacity = await measurePackageCapacity(store.dataDir);
               await rm(upload.directory, { recursive: true, force: true }).catch(() => undefined);
               const refusal = researchPackageBudgetRefusal((error as { unpackedBytes?: number }).unpackedBytes ?? 0, capacity.freeDiskBytes);
               return sendError(response, 507, refusal.message, RESEARCH_PACKAGE_UNPACK_BUDGET_CODE);
             }
             await rm(upload.directory, { recursive: true, force: true }).catch(() => undefined);
+            // A cancelled inspect is an expected end, not a server fault: the client is
+            // gone and the staged upload has just been removed.
+            if (stop.signal.aborted || (error as { name?: string }).name === "AbortError" || response.destroyed) return;
             throw error;
           }
           return;
@@ -6120,11 +6213,20 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           target_label?: string;
           max_hops?: number;
           session_id?: string;
+          version?: number;
         }>(request);
         if (!body.node_id?.trim()) return sendError(response, 400, "node_id must be non-empty");
+        if (body.version !== undefined && (!Number.isInteger(body.version) || body.version < 1)) {
+          return sendError(response, 400, "version must be a positive integer");
+        }
         const result = memoryGraphEnabled()
           ? await memoryGraphClient.traceProvenance(
-              { nodeId: body.node_id, targetLabel: body.target_label, maxHops: body.max_hops },
+              {
+                nodeId: body.node_id,
+                targetLabel: body.target_label,
+                maxHops: body.max_hops,
+                version: body.version,
+              },
               body.session_id,
             ).catch(() => emptyTrace("memory_graph_unreachable"))
           : emptyTrace("memory_graph_disabled");
@@ -6714,6 +6816,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
     await hyperbotBootRecovery;
     await exportPreviews.close();
     await packageExports.close();
+    await sweepResearchPackageUploads(config.dataDir);
     firstTurnWarmupAbort.abort();
     // The warm-up may already be hashing or logging when the abort fires; join
     // it so its API log write lands before this close returns (#2365).

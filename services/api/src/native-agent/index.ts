@@ -59,6 +59,7 @@ import {
   resolveModelClientPolicy,
   ProviderModelClient,
   streamModelTurn,
+  withRunModelRetries,
   type ModelInput,
   type ModelClientPolicy,
   type ModelEndpoint,
@@ -78,6 +79,7 @@ import {
   type RunEvent,
   type RuntimeToolCall,
 } from "@sciencediscovery/runtime-core";
+import type { RunModelCallPolicy } from "@sciencediscovery/schema";
 import {
   createToolOutputTools,
   resolveToolOutputSettings,
@@ -92,6 +94,7 @@ import {
   buildWorkspacePromptParts,
   buildWorkspaceSystemPrompt,
   createWorkspaceTools,
+  filterTools,
   normalizeLegacyEnvironmentToolName,
   type WorkspaceAgentOptions,
   type RuntimeSkill,
@@ -153,6 +156,10 @@ export interface NativeAgentOptions extends WorkspaceAgentOptions {
    *  clamped to it; the effective bound is what the loop enforces and what the
    *  handoff reports (#1106). */
   maxModelTurns?: number;
+  /** #3170: the run's model-call policy. `modelRequestRetries` bounds the
+   *  automatic resend of a request; `disableAuxiliaryCalls` keeps context
+   *  compaction from making a summary request of the model. */
+  modelCallPolicy?: RunModelCallPolicy;
   /** Hard deadline for one complete run, including streamed output. */
   runTimeoutMs?: number;
   /** Maximum time without model-stream progress (tool waits pause it via beginExternalWait). */
@@ -342,12 +349,14 @@ export async function startPluginScope(
   durable: DurableContextStore,
   signal: AbortSignal,
   runSubagent?: WorkspaceAgentOptions["runSubagent"],
+  deferTool?: (name: string) => boolean,
 ) {
   const plugins = await createRuntimePluginScope<WireMessage>({
     scope: options.contextScope ?? (options.subagent?.name === "Reviewer Specialist" ? "reviewer" : options.subagent ? "subagent" : "main"),
     planStore: options.planStore,
     evolve: options.evolve,
-    workspace: { ...options, ...(runSubagent ?? options.runSubagent ? { runSubagent: runSubagent ?? options.runSubagent } : {}) },
+    workspace: { ...options, ...(runSubagent ?? options.runSubagent ? { runSubagent: runSubagent ?? options.runSubagent } : {}),
+      ...(deferTool ? { deferTool } : {}) },
     durable,
   }, options.disabledPlugins, options.pluginSettings);
   await plugins.start(signal);
@@ -371,7 +380,7 @@ export function createToolRegistry(
   durable: DurableContextStore,
   hooks: { deferTool?: (name: string) => boolean; onProgress?: (call: import("@sciencediscovery/runtime-core").RuntimeToolCall, chunk: string) => void; recordResult?: (input: Parameters<NonNullable<ConstructorParameters<typeof ToolRegistry<WireMessage>>[1]["recordResult"]>>[0]) => Promise<void> } = {},
 ): ToolRegistry<WireMessage> {
-  const executionTools = buildTools(options);
+  const executionTools = buildTools(options, hooks.deferTool);
   const notices = new Map<string, ToolResultNotice>();
   const withNotice = (tool: AgentTool): AgentTool => !options.prepareToolResultNotice ? tool : {
     ...tool,
@@ -390,7 +399,9 @@ export function createToolRegistry(
     },
   };
   const errorGuidance = executionTools.some((tool) => tool.name === "configuration")
-    ? "Repeated tool failures: reassess the original task and the actual errors before retrying. If a setting change could help, consider configuration(search) using a query based on your own analysis; other repairs remain valid. This reminder does not diagnose the cause or authorize any setting change."
+    ? hooks.deferTool?.("configuration") === true
+      ? "Repeated tool failures: reassess the original task and the actual errors before retrying. If a setting change could help, discover the configuration tool with tool_search and consider configuration(search) using a query based on your own analysis; other repairs remain valid. This reminder does not diagnose the cause or authorize any setting change."
+      : "Repeated tool failures: reassess the original task and the actual errors before retrying. If a setting change could help, consider configuration(search) using a query based on your own analysis; other repairs remain valid. This reminder does not diagnose the cause or authorize any setting change."
     : undefined;
   // Retained per Session, not per AgentRun: a bounded result stays in the
   // replayed history of later runs, so its ref has to keep resolving for as
@@ -457,6 +468,7 @@ export function composeSystemPrompt(
     projectArtifactReadTool: options.projectArtifactReadTool,
     ...(visibleToolNames ? { visibleToolNames } : {}),
     ...(options.disclosedToolNames ? { disclosedToolNames: options.disclosedToolNames } : {}),
+    ...(options.compactFixedPrompt ? { compactFixedPrompt: true } : {}),
     localRunnerAllowed: options.localRunnerAllowed,
     ...(options.workspaceExternalRoot ? { workspaceExternalRoot: options.workspaceExternalRoot } : {}),
     ...(options.managedEnvironmentsAvailable !== undefined
@@ -587,7 +599,10 @@ class NativeAgent implements NativeAgentHandle {
     // reasoning is what makes it work. This belongs on the model profile
     // eventually; until then it is one switch for the deployment.
     this.endpoint = modelEndpointFor(options);
-    this.policy = resolveModelClientPolicy();
+    // #3170: a run's own retry bound replaces the deployment default for that
+    // run alone. The value was validated at enqueue (0..MAX_RUN_MODEL_RETRIES),
+    // so `0` here means the caller asked to fail fast rather than resend.
+    this.policy = withRunModelRetries(resolveModelClientPolicy(), options.modelCallPolicy?.modelRequestRetries);
   }
 
   subscribe(listener: Listener): () => void {
@@ -790,13 +805,23 @@ class NativeAgent implements NativeAgentHandle {
           subagent: this.options.subagent ?? null,
         }, this.history));
       }
+      const auxiliaryCallsDisabled = this.options.modelCallPolicy?.disableAuxiliaryCalls === true;
       const compactor = new HistoryCompactor<WireMessage>(async (prompt, signal, onProgress) => {
+        // #3170: a run that may not make auxiliary model calls does not ask the
+        // model for a summary. An empty summary is what the compactor already
+        // treats as "no checkpoint": it keeps the preserved messages and prunes
+        // tool results instead, exactly as it does when the model's summary is
+        // rejected for not shrinking the context.
+        if (auxiliaryCallsDisabled) return "";
+        // Each summary attempt is a new request with a different prompt, so it
+        // gets its own request id (the turn client assigns one per invoke); the
+        // purpose is what lets a gateway exclude it from a rollout.
         const summaryTurn = await withWireSummary(modelTurnStreamer, "compaction")(
           this.currentModelEndpoint(),
           "You compact conversation history into dense, factual summaries.",
           [{ role: "user", content: prompt }],
           [],
-          this.policy,
+          { ...this.policy, requestPurpose: "compaction" },
           signal,
           { onProgress },
         );
@@ -1378,11 +1403,15 @@ function toolOutputStoreFor(options: NativeAgentOptions): ToolOutputStore {
   return store;
 }
 
-export function buildTools(options: NativeAgentOptions): AgentTool[] {
+export function buildTools(options: NativeAgentOptions, deferTool?: (name: string) => boolean): AgentTool[] {
+  const ptcSourcesEnabled = options.mcpTools?.some(tool => tool.ptcEligible === true
+    && filterTools([tool], options.toolPolicy).length > 0) ?? false;
   return createWorkspaceTools(options.workspaceRoot, {
     analysisPreflightEnabled: options.analysisPreflightEnabled,
+    ...(deferTool ? { deferTool } : {}),
     workflowProfiles: options.workflowProfiles,
     projectArtifactReadTool: options.projectArtifactReadTool,
+    ...(options.compactFixedPrompt ? { compactFixedPrompt: true } : {}),
     // An oversized child result is stored where `read_tool_output` can serve it,
     // so the handoff can publish a ref instead of only a cut body (#1107).
     saveSubagentResult: async (text) => {
@@ -1391,6 +1420,7 @@ export function buildTools(options: NativeAgentOptions): AgentTool[] {
     },
     enabledConnectorIds: options.enabledConnectorIds,
     ...(options.extraTools?.length ? { extraTools: options.extraTools } : {}),
+    ...(ptcSourcesEnabled ? { ptcSourcesEnabled: true } : {}),
     ...(options.environments ? { environments: options.environments } : {}),
     ...(options.environmentManagement ? { environmentManagement: options.environmentManagement } : {}),
     executePython: options.executePython,

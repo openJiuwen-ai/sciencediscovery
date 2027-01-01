@@ -361,6 +361,11 @@ function detailDialog(root: ReactTestInstance): ReactTestInstance {
   return root.findAll((node) => node.props.role === "dialog" && node.props["aria-label"] === t.details)[0]!;
 }
 
+function switchByLabel(root: ReactTestInstance, label: string): ReactTestInstance {
+  return root.findAll((node) => node.type === "button" && node.props.role === "switch"
+    && node.props["aria-label"] === label)[0]!;
+}
+
 function menuTrigger(root: ReactTestInstance, name: string): ReactTestInstance {
   return root.findByProps({ "aria-label": t.more(name) });
 }
@@ -434,7 +439,7 @@ test("a refused built-in select does not resurrect itself in the next write", as
   } finally { await act(async () => renderer.unmount()); }
 });
 
-test("a batch disables Add, form submit and row actions without greying row switches", async () => {
+test("a batch disables Add, form submit, row actions and row switches", async () => {
   const api = fakeClient({ servers: [server("custom-a", "Alpha"), server("custom-b", "Beta")] });
   const renderer = await mount(api);
   try {
@@ -448,15 +453,68 @@ test("a batch disables Add, form submit and row actions without greying row swit
     assert.equal(button(renderer.root, t.addServer).props.disabled, true, "Add is genuinely disabled");
     assert.equal(submit.props.disabled, true, "form submit is genuinely disabled");
     assert.equal(button(renderer.root, TEXT.settings.cancel).props.disabled, false, "the form can still be closed");
-    assert.equal(rowSwitch(renderer.root, "Beta").props.disabled, false, "a row switch is not greyed by a batch");
+    assert.equal(rowSwitch(renderer.root, "Alpha").props.disabled, true, "the active row switch waits for the batch");
+    assert.equal(rowSwitch(renderer.root, "Beta").props.disabled, true, "every row switch waits for the batch");
     assert.equal(button(renderer.root, t.test).props.disabled, true, "row actions wait for the batch");
     assert.equal(menuTrigger(renderer.root, "Beta").props.disabled, true);
 
     await act(async () => { button(renderer.root, TEXT.settings.cancel).props.onClick(); await flush(); });
     await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
     assert.equal(api.gates.length, 2);
+    assert.equal(rowSwitch(renderer.root, "Alpha").props.disabled, true, "row switches stay disabled while the batch continues");
     await act(async () => { api.gates[1]!.gate.resolve(); await flush(); });
     assert.equal(button(renderer.root, t.addServer).props.disabled, false);
+    assert.equal(rowSwitch(renderer.root, "Alpha").props.disabled, false, "row switches recover after the batch");
+    assert.equal(rowSwitch(renderer.root, "Beta").props.disabled, false, "row switches recover after the batch");
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a batch disables custom and built-in card switches, ignores presses, and restores them", async () => {
+  const api = fakeClient({
+    servers: [server("custom-a", "Alpha"), server("custom-b", "Beta")],
+    sources: [builtin("web", "Web"), builtin("arxiv", "arXiv")],
+    settings: ["web"],
+  });
+  const renderer = await mount(api);
+  try {
+    assert.equal(rowSwitch(renderer.root, "Beta").props.disabled, false);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props.disabled, false);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true);
+
+    await act(async () => { button(renderer.root, TEXT.settings.disableAll).props.onClick(); await flush(); });
+    assert.equal(api.gates.length, 1);
+    for (const [name, label] of [["Alpha", t.enableService], ["Beta", t.enableService], ["Web", t.useByDefault], ["arXiv", t.useByDefault]] as const) {
+      assert.equal(rowSwitch(renderer.root, name, label).props.disabled, true, `${name} switch waits for the batch`);
+    }
+
+    const writesBefore = api.calls.filter((call) => call.method === "PUT").length;
+    await act(async () => {
+      rowSwitch(renderer.root, "Alpha").props.onClick();
+      rowSwitch(renderer.root, "Beta").props.onClick();
+      rowSwitch(renderer.root, "Web", t.useByDefault).props.onClick();
+      rowSwitch(renderer.root, "arXiv", t.useByDefault).props.onClick();
+      await flush();
+    });
+    assert.equal(api.gates.length, 1, "no extra server write starts during the batch");
+    assert.equal(api.settingsGates.length, 0, "no built-in default write starts during the batch");
+    assert.equal(api.calls.filter((call) => call.method === "PUT").length, writesBefore);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true, "the ignored built-in press did not move the intent");
+
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
+    assert.equal(api.gates.length, 2);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props.disabled, true, "built-in switches stay disabled while the batch continues");
+    await act(async () => { api.gates[1]!.gate.resolve(); await flush(); });
+
+    for (const [name, label] of [["Alpha", t.enableService], ["Beta", t.enableService], ["Web", t.useByDefault], ["arXiv", t.useByDefault]] as const) {
+      assert.equal(rowSwitch(renderer.root, name, label).props.disabled, false, `${name} switch recovers after the batch`);
+    }
+    assert.equal(rowSwitch(renderer.root, "Alpha").props["aria-checked"], false);
+    assert.equal(rowSwitch(renderer.root, "Beta").props["aria-checked"], false);
+    assert.equal(rowSwitch(renderer.root, "Web", t.useByDefault).props["aria-checked"], true);
+
+    await act(async () => { rowSwitch(renderer.root, "Web", t.useByDefault).props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1, "a built-in switch is usable again after the batch");
+    await act(async () => { api.settingsGates[0]!.resolve(); await flush(); });
   } finally { await act(async () => renderer.unmount()); }
 });
 
@@ -483,6 +541,117 @@ test("the details sheet shows its row saving inline and stays closable", async (
     await act(async () => { api.gates[0]!.gate.resolve(); await flush(); });
     assert.equal(detailDialog(renderer.root).findAll((node) => node.props.className === "mcp-card-saving").length, 0);
     assert.equal(detailDialog(renderer.root).findByProps({ "aria-label": TEXT.dialog.close }).props.disabled, false);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("Use by default waits for an Enable service save in the details sheet and works afterwards", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha", { enabled: false })] });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { renderer.root.findByProps({ "aria-label": t.openDetails("Alpha") }).props.onClick(); await flush(); });
+    const dialog = detailDialog(renderer.root);
+    const service = switchByLabel(dialog, `Alpha · ${t.enableService}`);
+    assert.equal(service.props["aria-checked"], false, "the server starts disabled");
+
+    await act(async () => { service.props.onClick(); await flush(); });
+    assert.equal(api.gates.length, 1);
+    assert.equal(api.gates[0]!.id, "custom-a");
+    assert.equal((api.calls.find((call) => call.method === "PUT" && call.path === "/api/mcp/servers/custom-a")!.body as { enabled: boolean }).enabled, true);
+
+    const updated = detailDialog(renderer.root);
+    assert.equal(switchByLabel(updated, `Alpha · ${t.enableService}`).props["aria-checked"], true, "Enable service turns on immediately");
+    const useByDefault = switchByLabel(updated, t.useByDefault);
+    assert.equal(useByDefault.props["aria-checked"], false);
+    assert.equal(useByDefault.props.disabled, true, "Use by default is disabled while Enable service saves");
+    assert.equal(updated.findAll((node) => node.props.className === "mcp-card-saving").length, 1, "the saving indicator stays visible");
+    await act(async () => { useByDefault.props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 0, "clicking during the save sends no settings request");
+    assert.equal(api.calls.some((call) => call.method === "PUT" && call.path === "/api/settings"), false);
+
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(30); });
+    const settled = detailDialog(renderer.root);
+    assert.equal(switchByLabel(settled, `Alpha · ${t.enableService}`).props["aria-checked"], true, "the server stays enabled after the save");
+    const enabledDefault = switchByLabel(settled, t.useByDefault);
+    assert.equal(enabledDefault.props.disabled, false, "Use by default re-enables once the save completes");
+    assert.equal(enabledDefault.props["aria-checked"], false);
+
+    await act(async () => { enabledDefault.props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1);
+    assert.deepEqual(
+      (api.calls.find((call) => call.method === "PUT" && call.path === "/api/settings")!.body as { enabledConnectorIds: string[] }).enabledConnectorIds,
+      ["custom-a"],
+    );
+    assert.equal(switchByLabel(detailDialog(renderer.root), t.useByDefault).props["aria-checked"], true);
+
+    await act(async () => { api.settingsGates[0]!.resolve(); await flush(30); });
+    const effective = (api.currentSettings().effective as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual(effective, ["custom-a"], "the enabled default is persisted on the server");
+    assert.equal(switchByLabel(detailDialog(renderer.root), t.useByDefault).props["aria-checked"], true);
+    assert.equal(switchByLabel(detailDialog(renderer.root), t.useByDefault).props.disabled, false);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a builtin source's details default switch is disabled while its own save is in flight", async () => {
+  const api = fakeClient({ servers: [], sources: [builtin("web", "Web")] });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { renderer.root.findByProps({ "aria-label": t.openDetails("Web") }).props.onClick(); await flush(); });
+    const hero = () => switchByLabel(detailDialog(renderer.root), `Web · ${t.useByDefault}`);
+    assert.equal(hero().props["aria-checked"], false);
+
+    await act(async () => { hero().props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1);
+    assert.equal(hero().props["aria-checked"], true);
+    assert.equal(hero().props.disabled, true, "the builtin hero switch waits for its save");
+    assert.equal(detailDialog(renderer.root).findAll((node) => node.props.className === "mcp-card-saving").length, 1);
+    await act(async () => { hero().props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1, "a second press during the save does not queue another write");
+
+    await act(async () => { api.settingsGates[0]!.resolve(); await flush(30); });
+    assert.equal(hero().props.disabled, false);
+    assert.equal(hero().props["aria-checked"], true);
+    const effective = (api.currentSettings().effective as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual(effective, ["web"]);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a refused Enable service save rolls back and releases Use by default", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha")], updateError: "Alpha is busy" });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { renderer.root.findByProps({ "aria-label": t.openDetails("Alpha") }).props.onClick(); await flush(); });
+    await act(async () => { switchByLabel(detailDialog(renderer.root), `Alpha · ${t.enableService}`).props.onClick(); await flush(); });
+    assert.equal(switchByLabel(detailDialog(renderer.root), t.useByDefault).props.disabled, true);
+
+    await act(async () => { api.gates[0]!.gate.resolve(); await flush(30); });
+    const dialog = detailDialog(renderer.root);
+    assert.equal(switchByLabel(dialog, `Alpha · ${t.enableService}`).props["aria-checked"], true, "a refused enable rolls back");
+    assert.equal(switchByLabel(dialog, t.useByDefault).props.disabled, false, "Use by default is usable again after the failure");
+    assert.match(dialog.findAll((node) => node.props.role === "alert").map((node) => text(node)).join(" "), /Alpha is busy/);
+
+    await act(async () => { switchByLabel(detailDialog(renderer.root), t.useByDefault).props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1);
+    await act(async () => { api.settingsGates[0]!.resolve(); await flush(30); });
+    const effective = (api.currentSettings().effective as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual(effective, ["custom-a"]);
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("a refused details Use by default toggle rolls back and keeps the failure text", async () => {
+  const api = fakeClient({ servers: [server("custom-a", "Alpha")], settingsError: "Default refused" });
+  const renderer = await mount(api);
+  try {
+    await act(async () => { renderer.root.findByProps({ "aria-label": t.openDetails("Alpha") }).props.onClick(); await flush(); });
+    await act(async () => { switchByLabel(detailDialog(renderer.root), t.useByDefault).props.onClick(); await flush(); });
+    assert.equal(api.settingsGates.length, 1);
+    assert.equal(switchByLabel(detailDialog(renderer.root), t.useByDefault).props["aria-checked"], true);
+
+    await act(async () => { api.settingsGates[0]!.resolve(); await flush(30); });
+    const dialog = detailDialog(renderer.root);
+    assert.equal(switchByLabel(dialog, t.useByDefault).props["aria-checked"], false, "a refused toggle rolls back");
+    assert.match(dialog.findAll((node) => node.props.role === "alert").map((node) => text(node)).join(" "), /Default refused/);
+    const effective = (api.currentSettings().effective as { enabledConnectorIds: string[] }).enabledConnectorIds;
+    assert.deepEqual(effective, []);
   } finally { await act(async () => renderer.unmount()); }
 });
 

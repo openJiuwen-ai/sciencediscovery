@@ -1,0 +1,130 @@
+diff --git a/apps/desktop/e2e/m07-gap-issue-03-subagent-refresh.spec.ts b/apps/desktop/e2e/m07-gap-issue-03-subagent-refresh.spec.ts
+new file mode 100644
+index 000000000..333bb2bce
+--- /dev/null
++++ b/apps/desktop/e2e/m07-gap-issue-03-subagent-refresh.spec.ts
+@@ -0,0 +1,124 @@
++// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++/**
++ * E2E-META
++ * Purpose: Strict gap candidate (G-M07-03): an expanded sub-agent ledger must reflect new records from a live poll or a manual refresh instead of staying on the first loaded snapshot.
++ * Steps:
++ *   1. Open a running Session trajectory whose child Agent gains a new reply on the next poll, expand the child and read the first reply.
++ *   2. Wait for the poll to include the new child reply and assert the expanded child ledger shows it.
++ *   3. Open the same board with a manual refresh returning a new child reply and assert the expanded child ledger updates.
++ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
++ * Type: mocked
++ * LLM: none
++ * WebSearch: none
++ * PaperSources: none
++ * MCP: none
++ * OtherExternal: none
++ * Credentials: fixture access token only
++ * CostSideEffects: isolated browser state only
++ */
++
++import { expect, test, type Page } from "@playwright/test";
++
++import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSessionWithTranscript, type JsonRecord } from "./fixtures.js";
++
++const TIME = (offsetSeconds: number) => new Date(Date.UTC(2026, 11, 4, 10, 0, offsetSeconds)).toISOString();
++const SESSION = "s-gap03-subagent";
++const TITLE = "子Agent刷新";
++
++function frame(withSecond: boolean): JsonRecord {
++  const main = `main:${SESSION}`;
++  const child = "subagent:gap03-child";
++  return {
++    agents: [
++      { id: main, label: "Main" },
++      { id: child, label: "直播子任务", parentId: main, parentRunId: "run-live" },
++    ],
++    capturedAt: TIME(20),
++    entries: [
++      { agentId: main, contextId: "context:main", eventType: "context.captured", id: "main-in", kind: "input", label: "context.captured", timestamp: TIME(0), turn: 1 },
++      {
++        agentId: main, callId: "call-task", contextId: "context:main", eventType: "tool.started", id: "main-task",
++        kind: "tool", label: "task", preview: 'task {"description":"直播子任务"}', requestExecutionId: "run-live",
++        runId: "agent-run-live", timestamp: TIME(1), turn: 1,
++      },
++      { agentId: child, contextId: "context:child", eventType: "context.captured", id: "child-in", kind: "input", label: "context.captured", timestamp: TIME(2), turn: 1 },
++      {
++        agentId: child, contextId: "context:child", eventType: "model.completed", id: "child-out-1", kind: "output",
++        label: "model.completed", preview: "子回答 v1", timestamp: TIME(3), turn: 1, usage: { input: 3, output: 2 },
++      },
++      ...(withSecond
++        ? [{
++          agentId: child, contextId: "context:child", eventType: "model.completed", id: "child-out-2", kind: "output",
++          label: "model.completed", preview: "子回答 v2", timestamp: TIME(8), turn: 1, usage: { input: 4, output: 5 },
++        }]
++        : []),
++    ],
++    schemaVersion: 1,
++    sessionId: SESSION,
++    warnings: [],
++  };
++}
++
++const requests: JsonRecord[] = [
++  {
++    id: "context:main", agentId: `main:${SESSION}`, first: true, turn: 1, messageCount: 1, systemPrompt: "主提示",
++    rows: [{ kind: "user", position: 0, text: "主问题" }], toolCount: 1,
++  },
++  {
++    id: "context:child", agentId: "subagent:gap03-child", first: true, turn: 1, messageCount: 1, systemPrompt: "子提示",
++    rows: [{ kind: "user", position: 0, text: "子问题" }], toolCount: 1,
++  },
++];
++
++async function openBoard(page: Page, frames: JsonRecord[]) {
++  await page.setViewportSize({ height: 900, width: 1280 });
++  await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [TOKEN_STORAGE_KEY, TOKEN] as const);
++  await installMockApi(page, {
++    hold: { method: "GET", path: /\/api\/sessions\/[^/]+\/runs\/[^/]+\/events$/u },
++    runsBySession: {
++      [SESSION]: [{
++        events: [],
++        run: { createdAt: TIME(0), id: "run-live", prompt: "直播任务", queueOrder: 0, sessionId: SESSION, status: "running" },
++      }],
++    },
++    sessions: [makeSessionWithTranscript({ id: SESSION, title: TITLE })],
++    trajectoryFramesBySession: { [SESSION]: frames },
++    trajectoryRequestsBySession: { [SESSION]: requests },
++  });
++  await page.goto("/");
++  await expect(page.locator("#composer-textarea")).toBeVisible();
++  await page.locator(".view-toggle").getByRole("button", { name: "轨迹" }).click();
++  const board = page.locator(".trajectory");
++  await expect(board).toBeVisible();
++  await expect(board).toContainText('task {"description":"直播子任务"}');
++  await board.locator(".trajectory-expand").click();
++  await expect(board.locator(".trajectory-subagent-title")).toContainText("直播子任务");
++  await expect(board).toContainText("子回答 v1");
++  return board;
++}
++
++test("G-M07-03 live poll new child records refresh an already expanded sub-agent ledger", async ({ page }) => {
++  test.setTimeout(60_000);
++  const board = await openBoard(page, [frame(false), frame(true)]);
++  await expect(board).toContainText("子回答 v2", { timeout: 12_000 });
++});
++
++test("G-M07-03 manual refresh new child records refresh an already expanded sub-agent ledger", async ({ page }) => {
++  test.setTimeout(60_000);
++  const board = await openBoard(page, [frame(false), frame(true)]);
++  await board.getByRole("button", { name: "刷新", exact: true }).click();
++  await expect(board).toContainText("子回答 v2", { timeout: 12_000 });
++});

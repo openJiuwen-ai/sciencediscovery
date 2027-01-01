@@ -26,6 +26,20 @@ export function utWorkers(value = String(UT_WORKERS)) {
  */
 export const ST_WORKERS = 6;
 
+export const DEFAULT_WORKER_TIMEOUT_MS = 600_000;
+
+// Serial cases in a file can share one expensive setup. Leave the normal
+// file budget for the remaining cases and teardown after its longest case.
+export function workerTimeoutMs(entries) {
+  let longest = 0;
+  for (const entry of entries) {
+    if (entry.runner === 'node' && entry.testTimeoutMs > DEFAULT_WORKER_TIMEOUT_MS) {
+      longest = Math.max(longest, entry.testTimeoutMs);
+    }
+  }
+  return DEFAULT_WORKER_TIMEOUT_MS + longest;
+}
+
 export function stWorkers(value = String(ST_WORKERS)) {
   const text = String(value);
   if (!/^[1-9][0-9]*$/.test(text) || Number(text) > ST_WORKERS) {

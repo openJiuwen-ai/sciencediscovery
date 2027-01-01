@@ -173,6 +173,25 @@ describe("launcher option parsing", () => {
     assert.throws(() => parseInvocation(["version", "--check"], {}, cwd), /--check is only valid for the update command/);
     assert.throws(() => parseInvocation(["version", "--json"], {}, cwd), /--json is only valid for the update command/);
   });
+
+  test("#3170 run flags pin the model-call policy a training gateway needs", () => {
+    const plain = parseInvocation(["run", "solve it"], {}, cwd).runSettings!;
+    assert.equal(plain.noAuxiliaryCalls, undefined);
+    assert.equal(plain.modelRetries, undefined);
+    assert.match(USAGE, /--no-auxiliary-calls/);
+    assert.match(USAGE, /--model-retries <n>/);
+
+    const flagged = parseInvocation(["run", "--no-auxiliary-calls", "--model-retries", "0", "solve it"], {}, cwd).runSettings!;
+    assert.equal(flagged.noAuxiliaryCalls, true);
+    assert.equal(flagged.modelRetries, 0, "the value is read as the option's, not as the positional prompt");
+    assert.equal(flagged.positional, "solve it");
+
+    for (const bad of ["6", "-1", "1.5", "many"]) {
+      assert.throws(() => parseInvocation(["run", "--model-retries", bad, "solve it"], {}, cwd),
+        /--model-retries must be an integer between 0 and 5/);
+    }
+    assert.throws(() => parseInvocation(["serve", "--no-auxiliary-calls"], {}, cwd), /--no-auxiliary-calls requires the run command/);
+  });
 });
 
 describe("env file parsing", () => {

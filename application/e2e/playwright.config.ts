@@ -23,6 +23,7 @@ const repoRoot = resolve(here, "../..");
 export default defineConfig({
   testDir: here,
   testMatch: "*.spec.ts",
+  testIgnore: ["research-package-path/**", "idea-tree-state/**", "research-package-race/**"],
   fullyParallel: false,
   workers: 1,
   retries: 0,

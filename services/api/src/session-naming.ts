@@ -193,7 +193,7 @@ export async function generateRefinedSessionTitle(options: {
   const fetchImpl = options.fetchImpl;
   let apiToken = options.apiToken;
   let renewalSpent = false;
-  const requestCompletion = async (disableThinking: boolean, fixedTemperature = true, resummarize = false) => {
+  const requestCompletion = async (disableThinking: boolean, fixedTemperature = true, resummarize = false, omitPurposeMetadata = false) => {
     const send = (token: string) => completeChatRequest(
       { ...options.model, apiToken: token, proxy: options.proxy },
       {
@@ -209,6 +209,10 @@ export async function generateRefinedSessionTitle(options: {
         ...(fixedTemperature ? { temperature: 0 } : {}),
         ...(disableThinking ? { max_tokens: 64, thinking: { type: "disabled" } } : {}),
       }, AbortSignal.timeout(30_000), fetchImpl,
+      // #3170: this is an auxiliary model call. It is marked so a training
+      // gateway can tell it from the Agent's own turns; a run that disables
+      // auxiliary calls never reaches this function.
+      undefined, false, undefined, { requestPurpose: "title", ...(omitPurposeMetadata ? { omitPurposeMetadata: true } : {}) },
     );
     let response = await send(apiToken);
     if (response.status === 401 && options.renewToken && !renewalSpent) {
@@ -249,6 +253,13 @@ export async function generateRefinedSessionTitle(options: {
     fixedTemperature = false;
     response = await requestCompletion(false, false);
     usedDefaultBudgetFallback = true;
+  }
+  // #3170: a strict gateway may accept everything else and still refuse the
+  // reserved-looking `metadata` that carries the purpose. The header alone
+  // still identifies the call, so one more try without the body field keeps
+  // title refinement working for those providers.
+  if ((response.status === 400 || response.status === 422) && /metadata/i.test(await response.clone().text())) {
+    response = await requestCompletion(false, false, false, true);
   }
   if (!response.ok) throw new Error(`Session naming model failed with HTTP ${response.status}: ${(await response.text()).slice(0, 2000)}`);
   let body = await response.json() as ChatCompletionBody;

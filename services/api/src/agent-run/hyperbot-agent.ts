@@ -18,7 +18,7 @@ import { HyperbotClient, HyperbotHttpError } from "@hyperbot/sdk";
 import type { HostExecutionRequest } from "@hyperbot/contracts";
 import type { ExternalWebResult } from "@sciencediscovery/data-source";
 import { resolveContextBudget } from "@sciencediscovery/context";
-import { resolveModelClientPolicy } from "@sciencediscovery/model";
+import { resolveModelClientPolicy, withRunModelCallPolicy } from "@sciencediscovery/model";
 import type { AgentEvent, AgentHistoryMessage } from "@sciencediscovery/orchestration";
 import { isFatalToolError, lookupModelCatalog } from "@sciencediscovery/schema";
 import type { ExternalPermissionWait } from "@sciencediscovery/schema";
@@ -737,7 +737,7 @@ class HyperbotAgent implements NativeAgentHandle {
     const priorHistory = this.options.gatewayHistory ?? [];
     const replay = readHistory(priorHistory);
     const history = this.config.mode === "gateway" ? hostedHistory(replay) : replay;
-    const modelPolicy = resolveModelClientPolicy();
+    const modelPolicy = withRunModelCallPolicy(resolveModelClientPolicy(), this.options.modelCallPolicy);
     // Prefer the run's resolved facts, then the installed catalog (so a
     // packaged build that finally ships models-dev.json still wins even if a
     // caller forgot to copy contextWindow onto AgentConfig), and only then the
@@ -820,6 +820,8 @@ class HyperbotAgent implements NativeAgentHandle {
     let taskModelTurns = 0;
     let streamedResponseId: string | undefined;
     let streamedText = "";
+    let streamedThinking = "";
+    let streamedThinkingResponseId: string | undefined;
     let releaseOwnership: Awaited<ReturnType<typeof trackHyperbotRun>> | undefined;
     let terminal = false;
     let toolFailure: unknown;
@@ -838,6 +840,7 @@ class HyperbotAgent implements NativeAgentHandle {
           signal, { progress: () => this.deadlines.progress(), agentCoreCompaction: true, recoversWithheldCalls: false,
             promptCacheKey,
             toolPolicy: this.options.toolPolicy,
+            keepTaskCatalogWithTask: true,
             recoverTruncatedTurns: true,
             // [SD-PERF] 7th metric — the shared gateway emits the prompt-size
             // sample only for this (hyperbot) backend.
@@ -872,7 +875,10 @@ class HyperbotAgent implements NativeAgentHandle {
               } });
             },
             onThinkingDelta: (delta) => {
-              if (this.response) this.emit({ type: "message_update", assistantMessageEvent: {
+              if (!this.response) return;
+              streamedThinkingResponseId = this.response.id;
+              streamedThinking += delta;
+              this.emit({ type: "message_update", assistantMessageEvent: {
                 type: "thinking_delta", responseId: this.response.id, delta,
               } });
             },
@@ -927,6 +933,8 @@ class HyperbotAgent implements NativeAgentHandle {
                   this.beginResponse(request.call.responseId);
                   streamedResponseId = request.call.responseId;
                   streamedText = "";
+                  streamedThinking = "";
+                  streamedThinkingResponseId = request.call.responseId;
                 }
               }
             },
@@ -943,8 +951,14 @@ class HyperbotAgent implements NativeAgentHandle {
                 const output = turn.usage ? `, output_tokens=${turn.usage.outputTokens}` : "";
                 modelGatewayFailure = `The model reached its output limit before completing the response (finish_reason=length${output}).`;
               }
-              if (thinking && call) this.emit({ type: "message_update",
-                assistantMessageEvent: { type: "thinking_delta", responseId: call.responseId, delta: thinking } });
+              if (thinking && call) {
+                const alreadyStreamed = streamedThinkingResponseId === call.responseId ? streamedThinking : "";
+                const missing = thinking.startsWith(alreadyStreamed)
+                  ? thinking.slice(alreadyStreamed.length)
+                  : alreadyStreamed ? "" : thinking;
+                if (missing) this.emit({ type: "message_update",
+                  assistantMessageEvent: { type: "thinking_delta", responseId: call.responseId, delta: missing } });
+              }
               const boundary = currentTurnBoundary(history, priorHistory, text, submittedInput);
               if (!turn.truncated && !turn.toolCalls.length && boundary >= 0) {
                 this.lastModelMessages = [

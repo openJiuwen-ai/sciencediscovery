@@ -82,7 +82,7 @@ interface IoOptions {
   run?: (
     command: string,
     args: string[],
-    options?: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number },
+    options?: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; signal?: AbortSignal },
   ) => Promise<RunResult>;
 }
 
@@ -109,6 +109,25 @@ function settingsFixture(dataDir: string, overrides: Partial<BootstrapSettings> 
     pypiIndex: "https://mirror.example/pypi/simple",
     uvInstallIndex: "https://mirror.example/pypi/simple",
     ...overrides,
+  };
+}
+
+function manifestFixture(bootstrap: PayloadBootstrap): PayloadManifest {
+  return {
+    app: {
+      apiEntry: "app/services/api/dist/server.js",
+            root: "app",
+        runnerEntry: "app/services/runner/dist/server.js",
+        webDir: "app/apps/desktop/dist",
+    },
+    architecture: "x86_64",
+    bootstrap,
+    formatVersion: 2,
+    node: { path: "node/bin/node", version: "v22.19.0" },
+    product: "sciencediscovery",
+    python: { path: "python/bin/python3", sitePackages: "python/lib/python3.12/site-packages", version: "3.12.13" },
+    runtimeArchitecture: "x64",
+    version: "0.0.0",
   };
 }
 
@@ -262,25 +281,6 @@ describe("gateway environment provisioning", () => {
   after(async () => {
     await rm(workspace, { force: true, recursive: true });
   });
-
-  function manifestFixture(bootstrap: PayloadBootstrap): PayloadManifest {
-    return {
-      app: {
-        apiEntry: "app/services/api/dist/server.js",
-            root: "app",
-        runnerEntry: "app/services/runner/dist/server.js",
-        webDir: "app/apps/desktop/dist",
-      },
-      architecture: "x86_64",
-      bootstrap,
-      formatVersion: 2,
-      node: { path: "node/bin/node", version: "v22.19.0" },
-      product: "sciencediscovery",
-      python: { path: "python/bin/python3", sitePackages: "python/lib/python3.12/site-packages", version: "3.12.13" },
-      runtimeArchitecture: "x64",
-      version: "0.0.0",
-    };
-  }
 
   const gatewaySentinel = join("lib", "site-packages", "sciencediscovery_gateway", "uniprot_mcp.py");
 
@@ -639,6 +639,29 @@ describe("bootstrap lock", () => {
 });
 
 describe("runBootstrap", () => {
+  let workspace = "";
+
+  before(async () => {
+    workspace = await mkdtemp(join(tmpdir(), "sciencediscovery-bootstrap-run-"));
+  });
+
+  after(async () => {
+    await rm(workspace, { force: true, recursive: true });
+  });
+
+  function contextFixture(name: string): { bootstrap: PayloadBootstrap; dataDir: string; payloadRoot: string } {
+    return { bootstrap: bootstrapFixture(), dataDir: join(workspace, name), payloadRoot: join(workspace, `${name}-payload`) };
+  }
+
+  async function writePayload(payloadRoot: string, bootstrap: PayloadBootstrap): Promise<void> {
+    await mkdir(dirname(join(payloadRoot, bootstrap.requirementsPath)), { recursive: true });
+    await mkdir(dirname(join(payloadRoot, bootstrap.gatewayWheelPath)), { recursive: true });
+    await mkdir(join(payloadRoot, "app", "config"), { recursive: true });
+    await writeFile(join(payloadRoot, bootstrap.requirementsPath), "fastapi==0.115.0 --hash=sha256:abc\n");
+    await writeFile(join(payloadRoot, bootstrap.gatewayWheelPath), "wheel bytes");
+    await writeFile(join(payloadRoot, "app", "config", "external-urls.json"), "{}\n");
+  }
+
   test("requires a manifest with a bootstrap section", async () => {
     await assert.rejects(
       runBootstrap({
@@ -651,5 +674,94 @@ describe("runBootstrap", () => {
       }),
       /requires a payload manifest with a bootstrap section/,
     );
+  });
+
+  test("an already-aborted signal starts nothing", async () => {
+    const { bootstrap, dataDir, payloadRoot } = contextFixture("aborted-before-start");
+    await mkdir(dataDir, { recursive: true });
+    const io = fakeIo({});
+    const controller = new AbortController();
+    const reason = new Error("operator interrupted");
+    controller.abort(reason);
+
+    await assert.rejects(
+      runBootstrap({
+        dataDir,
+        env: {},
+        gatewayRuntime: { cwd: join(payloadRoot, "app"), env: {} },
+        io,
+        log: () => {},
+        manifest: manifestFixture(bootstrap),
+        payloadRoot,
+        signal: controller.signal,
+      }),
+      (error: unknown) => error === reason,
+    );
+    assert.deepEqual(io.logs, [], "no download, no child process and not even a lock wait is started");
+    await assert.rejects(stat(join(dataDir, ".bootstrap.lock")));
+    await assert.rejects(stat(join(dataDir, "envs")));
+  });
+
+  test("a signal stops a running first-launch bootstrap and leaves nothing behind", async () => {
+    const { bootstrap, dataDir, payloadRoot } = contextFixture("interrupted");
+    await mkdir(dataDir, { recursive: true });
+    await writePayload(payloadRoot, bootstrap);
+    const pythonBinary = join(payloadRoot, "python", "bin", "python3");
+    const uvBinary = join(dataDir, "tools", "uv", bootstrap.uv.version, "uv");
+    const controller = new AbortController();
+    const reason = new Error("operator interrupted");
+    const childSignals: Array<AbortSignal | undefined> = [];
+    let announceVenv: () => void = () => {};
+    const venvRunning = new Promise<void>((resolveVenv) => { announceVenv = resolveVenv; });
+    const io = fakeIo({
+      fetch: (url) => url.endsWith("/uv/")
+        ? fakeResponse({ body: `<a href="/artifacts/${bootstrap.uv.wheelFilename}#sha256=x">l</a>`, url })
+        : fakeResponse({ body: WHEEL_BYTES }),
+      run: async (command, args, runOptions) => {
+        childSignals.push(runOptions?.signal);
+        if (command === pythonBinary) {
+          // The bundled interpreter unzips the wheel; emulate its one job.
+          assert.deepEqual(args.slice(0, 3), ["-m", "zipfile", "-e"]);
+          const scripts = join(args[4] as string, `uv-${bootstrap.uv.version}.data`, "scripts");
+          await mkdir(scripts, { recursive: true });
+          await writeFile(join(scripts, "uv"), "#!/bin/sh\nexit 0\n");
+          return { stderr: "", stdout: "" };
+        }
+        assert.equal(command, uvBinary, "uv is installed when the interrupt lands");
+        assert.equal(args[0], "venv", "the interrupt lands while the gateway environment is being provisioned");
+        const signal = runOptions?.signal;
+        assert.ok(signal, "the child process runs under the bootstrap signal");
+        announceVenv();
+        // Like a child process ended by its signal, the run rejects with the abort.
+        return await new Promise<RunResult>((_resolveRun, rejectRun) => {
+          signal.addEventListener("abort", () => rejectRun(signal.reason), { once: true });
+        });
+      },
+    });
+
+    const pending = runBootstrap({
+      dataDir,
+      env: {},
+      gatewayRuntime: { cwd: join(payloadRoot, "app"), env: {} },
+      io,
+      log: () => {},
+      manifest: manifestFixture(bootstrap),
+      payloadRoot,
+      signal: controller.signal,
+    });
+    await venvRunning;
+    controller.abort(reason);
+    await assert.rejects(pending, (error: unknown) => error === reason);
+
+    assert.ok(
+      childSignals.length >= 2 && childSignals.every((signal) => signal === controller.signal),
+      "every child process the bootstrap starts receives the signal",
+    );
+    await assert.rejects(stat(join(dataDir, ".bootstrap.lock")), "the lock is released for the next launch");
+    assert.deepEqual(await readdir(join(dataDir, ".bootstrap-staging")), [], "no staging tree is left behind");
+    await assert.rejects(stat(join(dataDir, "envs", "gateway")), "nothing half-built is promoted");
+    // Work that completed before the interrupt is kept: the next launch does not download uv again.
+    const offline = fakeIo({});
+    assert.equal(await ensureUv(offline, settingsFixture(dataDir), bootstrap, pythonBinary), uvBinary);
   });
 });

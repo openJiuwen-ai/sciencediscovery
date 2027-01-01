@@ -65,8 +65,14 @@ test("direct recovery tools describe reachable remote scope and forward consent 
   assert.match(consent.description, /operation_id pins the Runner/);
   assert.match(consent.description, /Always Allow authorizes a host command like any other action/);
   assert.match(consent.description, /covers later runs and child Agents of the same Session until revoked/);
-  assert.match(consent.description, /PATH=\/usr\/bin:\/bin/);
+  assert.match(consent.description, /PATH=\/usr\/bin:\/bin on Linux/);
+  assert.match(consent.description, /\/etc\/paths, \/etc\/paths\.d\/\* and Homebrew directories on macOS/);
+  assert.match(consent.description, /system directories stay first/);
   assert.match(consent.description, /SSH is not provided/);
+  const direct = tools.find(tool => tool.name === "run_direct_shell")!;
+  assert.match(direct.description, /PATH=\/usr\/bin:\/bin on Linux/);
+  assert.match(direct.description, /\/etc\/paths, \/etc\/paths\.d\/\* and Homebrew directories on macOS/);
+  assert.match(direct.description, /system directories stay first/);
   const result = await consent.execute("consent-call", { operation_id: "blocked", command: approved.command, cwd: approved.cwd }, controller.signal);
   assert.deepEqual(result.details, approved);
   assert.deepEqual(calls, [[{ operationId: "blocked", runnerId: undefined, command: approved.command, cwd: approved.cwd }, controller.signal, "consent-call"]]);
@@ -132,6 +138,11 @@ test("run_shell describes PTC batches and the target-specific Windows shell cont
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [], executePython: async () => ({}) as PythonExecutionResult,
     executeShell: async () => ({}) as ShellExecutionResult,
+    mcpTools: [{
+      description: "Search arXiv.", displayName: "arXiv: search", execute: async () => ({}),
+      inputSchema: { type: "object", properties: {} }, name: "mcp__arxiv__search",
+      ptcEligible: true, routing: { keywords: [], mode: "off", priority: 0 }, sourceId: "arxiv", toolId: "search",
+    }],
     runnerReadiness: {
       check: async () => ({
         checkedAt: "2026-10-31T00:00:00.000Z", connected: true, ready: true,
@@ -3653,6 +3664,30 @@ test("query_graph tool is absent when no queryGraph callback is wired", () => {
   });
   const tool = tools.find((candidate) => candidate.name === "query_graph");
   assert.equal(tool, undefined);
+});
+
+test("trace_provenance tool forwards the exact artifact version", async () => {
+  const calls: Array<{ nodeId: string; version?: number }> = [];
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+    traceProvenance: async (input) => {
+      calls.push({ nodeId: input.nodeId, ...(input.version !== undefined ? { version: input.version } : {}) });
+      return { startNode: null, chain: [], broken: true, truncated: false, reason: "start_node_not_found" };
+    },
+  });
+  const tool = tools.find((candidate) => candidate.name === "trace_provenance");
+  assert.ok(tool, "trace_provenance tool should be registered when traceProvenance is provided");
+  const properties = (tool.parameters as unknown as { properties: Record<string, unknown> }).properties;
+  assert.deepEqual(Object.keys(properties).sort(), ["max_hops", "node_id", "target_label", "version"]);
+  const versionSchema = properties.version as { minimum?: number };
+  assert.equal(versionSchema.minimum, 1);
+  await tool.execute("trace-v2", { node_id: "artifact-1", version: 2 });
+  await tool.execute("trace-composite", { node_id: "artifact-1#v3" });
+  assert.deepEqual(calls, [
+    { nodeId: "artifact-1", version: 2 },
+    { nodeId: "artifact-1#v3" },
+  ]);
 });
 
 test("review_checkpoint exposes only versions and reason to its callback", async () => {

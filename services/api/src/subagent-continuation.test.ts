@@ -7,7 +7,8 @@ import assert from "node:assert/strict";
 
 import type { Subagent } from "@sciencediscovery/schema";
 import { subagentStopReason } from "@sciencediscovery/workspace";
-import { reopenSubagentForContinuation, settleSubagentContinuation } from "./subagent-continuation.js";
+import { continuationRunOutcome, reopenSubagentForContinuation, settleSubagentContinuation } from "./subagent-continuation.js";
+import { classifyRunFailure } from "./run-failure.js";
 
 function subagent(overrides: Partial<Subagent>): Subagent {
   return {
@@ -102,4 +103,40 @@ test("a wake turn's own failure and a completed task's normal wake turn are reco
   // A failed task whose wake turn also fails reports the newer failure.
   const failed = subagent({ status: "failed", error: "old reason" });
   assert.equal(settleSubagentContinuation(failed, failedTurn).error, "Provider rejected request");
+});
+
+test("#3171 a continuation run's terminal event follows the wake turn, not the task history folded into the record", () => {
+  const failed = subagent({ status: "failed", error: "Result validation failed" });
+  const turn = subagent({ status: "completed", finishedAt: "2026-09-16T02:00:00.000Z", turnCount: 3 });
+  const record = settleSubagentContinuation(failed, turn);
+  assert.equal(record.status, "failed", "the record keeps how the task ended");
+  assert.deepEqual(continuationRunOutcome(record, "completed"), { status: "completed" },
+    "a wake turn that closed normally ends the run as completed even though the record says failed");
+  // Positive control: with the turn's own status unknown the record decides.
+  assert.equal(continuationRunOutcome(record, undefined).status, "failed");
+  assert.deepEqual(continuationRunOutcome(turn, "completed"), { status: "completed" });
+});
+
+test("#3171 a wake turn that failed, timed out, or was cancelled ends the run with that outcome", () => {
+  const rejected = subagent({ status: "failed", error: "Provider rejected request" });
+  const failure = continuationRunOutcome(rejected, "failed");
+  assert.equal(failure.status, "failed");
+  assert.equal(failure.error, "Provider rejected request");
+  assert.equal(failure.errorCode, classifyRunFailure("Provider rejected request"));
+  assert.equal(failure.stopReason, "failure");
+  // The stop reason names the two failure classes that are a kind of end rather than a defect.
+  const turnLimit = continuationRunOutcome(subagent({ status: "failed", error: "Agent exceeded maxTurns=10" }), "failed");
+  const truncated = continuationRunOutcome(subagent({ status: "failed", error: "unrecovered output limit" }), "failed");
+  const invalidCall = continuationRunOutcome(subagent({ status: "failed", error: "model returned invalid tool arguments" }), "failed");
+  assert.ok(turnLimit.status === "failed" && truncated.status === "failed" && invalidCall.status === "failed");
+  assert.equal(turnLimit.stopReason, "turn_limit");
+  assert.equal(truncated.stopReason, "token_truncated");
+  assert.equal(invalidCall.errorCode, "invalid-tool-call");
+  // A timeout recorded without a message still carries an error on the event.
+  const timedOut = continuationRunOutcome(subagent({ status: "timed_out" }), "timed_out");
+  assert.equal(timedOut.status, "failed");
+  assert.equal(timedOut.error, "Subagent Check the run timed_out");
+  assert.deepEqual(continuationRunOutcome(subagent({ status: "cancelled" }), "cancelled"), { status: "cancelled" });
+  // The record's own status is used only when the wake turn's is unknown.
+  assert.deepEqual(continuationRunOutcome(rejected, undefined), failure);
 });

@@ -17,7 +17,7 @@ type Reply = { status: number; body: { error?: string } & Record<string, unknown
 describe("the Specialist routes answer a rejected input as a client error", () => {
   const cleanups: Array<() => unknown> = [];
   let server: Server;
-  let request!: (method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown) => Promise<Reply>;
+  let request!: (method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE", path: string, body?: unknown) => Promise<Reply>;
   after(async () => {
     const ordered = cleanups.reverse();
     await Promise.all(ordered.map((cleanup) => cleanup()));
@@ -260,6 +260,104 @@ describe("the Specialist routes answer a rejected input as a client error", () =
     assert.equal((await request("GET", `/api/sessions/${first.body.id}`)).body.specialistId, specialist.body.id);
   });
 
+  test("session creation rejects a nonexistent Specialist with 404 and creates no session", async () => {
+    const project = await request("POST", "/api/projects", { name: "Missing specialist create workspace" });
+    assert.equal(project.status, 201);
+    const path = `/api/projects/${project.body.id}/sessions`;
+    const before = await request("GET", path);
+    assert.equal(before.status, 200);
+    const refused = await request("POST", path, { title: "Unbound session", specialistId: "missing-abc123" });
+    assert.equal(refused.status, 404);
+    assert.equal(refused.body.error, "Specialist not found");
+    assert.equal(refused.body.code, "SPECIALIST_NOT_FOUND");
+    assert.deepEqual((await request("GET", path)).body, before.body, "a refused create must not add a session");
+  });
+
+  test("PATCH /api/sessions/:id rejects a nonexistent Specialist with 404 and keeps the existing binding", async () => {
+    const specialist = await request("POST", "/api/specialists", { name: "PATCH binding subject", description: "d", instructions: "i" });
+    assert.equal(specialist.status, 201);
+    const project = await request("POST", "/api/projects", { name: "PATCH binding workspace" });
+    assert.equal(project.status, 201);
+    const sessionsPath = `/api/projects/${project.body.id}/sessions`;
+    const bound = await request("POST", sessionsPath, { title: "Bound session", specialistId: specialist.body.id });
+    assert.equal(bound.status, 201);
+    const unbound = await request("POST", sessionsPath, { title: "Unbound session" });
+    assert.equal(unbound.status, 201);
+    assert.equal(unbound.body.specialistId, undefined);
+
+    const boundPatch = await request("PATCH", `/api/sessions/${bound.body.id}`, { specialistId: "missing-abc123" });
+    assert.equal(boundPatch.status, 404);
+    assert.equal(boundPatch.body.error, "Specialist not found");
+    assert.equal(boundPatch.body.code, "SPECIALIST_NOT_FOUND");
+    assert.equal((await request("GET", `/api/sessions/${bound.body.id}`)).body.specialistId, specialist.body.id,
+      "the existing specialist binding must survive a rejected PATCH");
+
+    const unboundPatch = await request("PATCH", `/api/sessions/${unbound.body.id}`, { specialistId: "missing-abc123" });
+    assert.equal(unboundPatch.status, 404);
+    assert.equal(unboundPatch.body.error, "Specialist not found");
+    assert.equal(unboundPatch.body.code, "SPECIALIST_NOT_FOUND");
+    assert.equal((await request("GET", `/api/sessions/${unbound.body.id}`)).body.specialistId, undefined,
+      "a rejected PATCH must not bind a previously unbound session");
+  });
+
+  test("session update rejects a disabled Specialist without persisting the binding", async () => {
+    const specialist = await request("POST", "/api/specialists", { name: "Session update disabled subject", description: "d", instructions: "i" });
+    assert.equal(specialist.status, 201);
+    assert.equal((await request("PUT", `/api/specialists/${specialist.body.id}`, { enabled: false })).status, 200);
+    const project = await request("POST", "/api/projects", { name: "Session update disabled workspace" });
+    assert.equal(project.status, 201);
+    const created = await request("POST", `/api/projects/${project.body.id}/sessions`, { title: "Unbound session" });
+    assert.equal(created.status, 201);
+    const path = `/api/sessions/${created.body.id}`;
+    const before = await request("GET", path);
+    assert.equal(before.body.specialistId, undefined);
+    const refused = await request("PATCH", path, { specialistId: specialist.body.id });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.body.code, "SPECIALIST_DISABLED");
+    const after = await request("GET", path);
+    assert.equal(after.body.specialistId, undefined, "the refused binding is not persisted");
+    assert.equal(after.body.updatedAt, before.body.updatedAt, "a refused binding does not mutate the session");
+  });
+
+  test("session update clears a binding and keeps unrelated edits on an already-bound disabled Specialist", async () => {
+    const specialist = await request("POST", "/api/specialists", { name: "Session update bound subject", description: "d", instructions: "i" });
+    assert.equal(specialist.status, 201);
+    const project = await request("POST", "/api/projects", { name: "Session update bound workspace" });
+    assert.equal(project.status, 201);
+    const created = await request("POST", `/api/projects/${project.body.id}/sessions`, {
+      title: "Bound session", specialistId: specialist.body.id,
+    });
+    assert.equal(created.status, 201);
+    assert.equal((await request("PUT", `/api/specialists/${specialist.body.id}`, { enabled: false })).status, 200);
+    const path = `/api/sessions/${created.body.id}`;
+    const renamed = await request("PATCH", path, { title: "Renamed after disable" });
+    assert.equal(renamed.status, 200);
+    assert.equal(renamed.body.title, "Renamed after disable");
+    assert.equal(renamed.body.specialistId, specialist.body.id, "an unrelated edit keeps the existing binding");
+    const resent = await request("PATCH", path, { specialistId: specialist.body.id });
+    assert.equal(resent.status, 200, "resending the unchanged binding is not a new binding");
+    assert.equal(resent.body.specialistId, specialist.body.id);
+    const cleared = await request("PATCH", path, { specialistId: null });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.body.specialistId, undefined, "null clears the binding");
+    assert.equal((await request("GET", path)).body.specialistId, undefined);
+  });
+
+  test("session update binds an enabled Specialist", async () => {
+    const specialist = await request("POST", "/api/specialists", { name: "Session update enabled subject", description: "d", instructions: "i" });
+    assert.equal(specialist.status, 201);
+    assert.equal((await request("PUT", `/api/specialists/${specialist.body.id}`, { enabled: true })).status, 200);
+    const project = await request("POST", "/api/projects", { name: "Session update enabled workspace" });
+    assert.equal(project.status, 201);
+    const created = await request("POST", `/api/projects/${project.body.id}/sessions`, { title: "Unbound enabled session" });
+    assert.equal(created.status, 201);
+    const path = `/api/sessions/${created.body.id}`;
+    const bound = await request("PATCH", path, { specialistId: specialist.body.id });
+    assert.equal(bound.status, 200);
+    assert.equal(bound.body.specialistId, specialist.body.id);
+    assert.equal((await request("GET", path)).body.specialistId, specialist.body.id);
+  });
+
   test("prompt examples round-trip through the API and invalid examples are client errors", async () => {
     const created = await request("POST", "/api/specialists", { name: "Example HTTP author", description: "d", instructions: "i", promptExamples: ["Check a dataset"] });
     assert.equal(created.status, 201);
@@ -319,6 +417,43 @@ describe("the Specialist routes answer a rejected input as a client error", () =
       "Specialist connectors are unavailable: nope");
   });
 
+  test("an invalid capabilityAccess on POST is a 400 and creates no Specialist", async () => {
+    for (const capabilityAccess of ["invalid-mode", ""]) {
+      const name = `invalid capability access ${capabilityAccess || "empty"}`;
+      await expectClientRejection("POST", "/api/specialists",
+        specialist(name, { capabilityAccess }),
+        "Specialist capabilityAccess must be all or specific");
+      const listed = await request("GET", "/api/specialists");
+      assert.equal(listed.status, 200);
+      assert.equal((listed.body as unknown as Array<{ name: string }>).some((entry) => entry.name === name), false,
+        "an invalid capabilityAccess must not persist a Specialist");
+    }
+  });
+
+  test("an invalid capabilityAccess on PUT is a 400 and leaves the Specialist unchanged", async () => {
+    const created = await request("POST", "/api/specialists", {
+      capabilityAccess: "specific",
+      connectorIds: ["pubmed"],
+      description: "original description",
+      enabledSkillIds: ["code-engineer"],
+      instructions: "original instructions",
+      name: "invalid capability access PUT subject",
+    });
+    assert.equal(created.status, 201);
+    const path = `/api/specialists/${created.body.id}`;
+    for (const capabilityAccess of ["invalid-mode", ""]) {
+      await expectClientRejection("PUT", path, {
+        capabilityAccess,
+        description: "changed description",
+        name: "changed name",
+      }, "Specialist capabilityAccess must be all or specific");
+      const listed = await request("GET", "/api/specialists");
+      assert.equal(listed.status, 200);
+      const stored = (listed.body as unknown as Array<Record<string, unknown>>).find((entry) => entry.id === created.body.id);
+      assert.deepEqual(stored, created.body, "a rejected PUT must not change the stored Specialist");
+    }
+  });
+
   test("a non-boolean enabled toggle is a 400 that keeps the store's wording", async () => {
     await expectClientRejection("PUT", "/api/specialists/builtin-assessment-screener", { enabled: "yes" },
       "enabled must be a boolean");
@@ -365,6 +500,7 @@ test("a store fault that is not the store's own rejection is never relabelled 40
   assert.equal(specialistErrorStatus(new Error("Specialist name already exists")), 400);
   assert.equal(specialistErrorStatus(new Error("Built-in specialists are read-only; only their enabled flag can be toggled")), 400);
   assert.equal(specialistErrorStatus(new Error("Specialist skills are unavailable: nope")), 400);
+  assert.equal(specialistErrorStatus(new Error("Specialist capabilityAccess must be all or specific")), 400);
   assert.equal(specialistErrorStatus(new Error("enabled must be a boolean")), 400);
   for (const fault of [new Error("Catalog database is not initialized"), new TypeError("database is locked"), new Error("ENOTDIR: not a directory")]) {
     assert.equal(specialistErrorStatus(fault), undefined,
@@ -382,6 +518,7 @@ test("every rejection the Specialist store raises is still a client error", () =
     "Specialist description is required",
     "Specialist description must be 1-500 characters",
     "Specialist instructions must be 1-20000 characters",
+    "Specialist capabilityAccess must be all or specific",
     "Specialist prompt examples must contain at most 10 nonempty strings of 1-1000 characters",
     "Specialist allowedTools must contain at most 128 exact tool names",
     "Specialist allowedTools requires native runtime",

@@ -64,7 +64,7 @@ test("system prompt shows produced images by path and links produced files", () 
   assert.match(prompt, /save it as an image file such as PNG/);
   assert.match(prompt, /Declare the useful ones as artifacts/);
   assert.ok(prompt.includes(MAIN_AGENT_FILE_REFERENCE_GUIDANCE));
-assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.12");
+assert.equal(WORKSPACE_SYSTEM_PROMPT_VERSION, "m8.9.13");
 });
 
 test("the file-reference guidance reaches the main agent, not a subagent", () => {
@@ -383,10 +383,12 @@ test("the citation instructions and the tools they keep on the first turn are on
     assert.equal(CITATION_CHAIN_TOOL_NAMES.includes(name), true, `deferred tool ${name} named in citation instructions must be eager`);
   }
   // The instructions also name tools that are never deferred; those need no list.
-  for (const name of ["list_artifacts", "declare_artifact"]) {
+  for (const name of ["list_artifacts"]) {
     assert.ok(part.content.includes(name), name);
     assert.equal(CITATION_CHAIN_TOOL_NAMES.includes(name), false, `${name} is not deferred by the shared policy`);
   }
+  assert.equal(CITATION_CHAIN_TOOL_NAMES.includes("declare_artifact"), true,
+    "the deferred output tool stays eager for agents whose citation instructions name it");
 });
 
 test("memory graph prompt is absent when the feature is disabled", () => {

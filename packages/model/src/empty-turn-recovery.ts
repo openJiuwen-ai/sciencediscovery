@@ -6,6 +6,7 @@ import {
   EmptyModelTurnError,
   type ModelStreamCallbacks,
   type ModelWireErrorClass,
+  RetryBudget,
 } from "./client.js";
 
 /**
@@ -52,6 +53,12 @@ export interface EmptyTurnReplayOptions {
   enabled?: boolean;
   /** Replaces `MAX_EMPTY_TURN_RETRIES`; only a test seam asks for a smaller bound. */
   maxRetries?: number;
+  /**
+   * #3170: the turn-wide resend allowance shared with the transport retries.
+   * When set, a replay spends one resend from it and is refused once the run's
+   * budget is spent, so `modelRequestRetries: 0` really means one send.
+   */
+  budget?: RetryBudget;
   /** Called once per replay, before the delay. */
   onRetry?(retry: EmptyTurnRetry): void;
 }
@@ -109,6 +116,8 @@ export class EmptyTurnReplay {
     if (!replayable) return false;
     const maxRetries = this.#options.maxRetries ?? MAX_EMPTY_TURN_RETRIES;
     if (this.#retries >= maxRetries) throw new EmptyTurnRecoveryExhaustedError(error as EmptyModelTurnError, this.#retries);
+    // The shared budget gets the last word: a replay is another send of this turn.
+    if (this.#options.budget && !this.#options.budget.take()) throw new EmptyTurnRecoveryExhaustedError(error as EmptyModelTurnError, this.#retries);
     this.#retries += 1;
     const delayMs = emptyTurnRetryDelayMs(this.#retries);
     this.#options.onRetry?.({ attempt: this.#retries, maxRetries, classification, delayMs });

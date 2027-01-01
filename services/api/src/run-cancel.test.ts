@@ -1778,7 +1778,7 @@ test("a stuck Session does not block runs in another Session", { tags: ["swarm:r
   const otherRun = await startRun(api, otherSessionId, "Run in the other Session");
   assert.equal(otherRun.status, 200, "the server isolates run admission per Session");
   const otherStream = readUntilTerminal(otherRun);
-  await waitForGatewayTurn(api, 1);
+  await waitForGatewayTurn(api, 2);
 
   assert.equal((await cancelRun(api, otherSessionId)).status, 200, "each Session cancels its own run");
   assert.ok((await otherStream).includes("run.cancelled"));

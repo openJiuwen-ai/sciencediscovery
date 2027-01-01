@@ -29,6 +29,7 @@ import {
 } from "@sciencediscovery/schema";
 
 import { EnvironmentStore } from "./environment-store.js";
+import { joinPathEntries } from "./system-path.js";
 import { resolveRunnerCpuAffinity, type ResolvedCpuAffinity } from "./cpu-affinity.js";
 import type { EgressGatewayRegistry } from "./egress-gateway.js";
 import {
@@ -618,7 +619,7 @@ export class KernelManager {
       hostRuntimeSupport,
       language,
       pathEnv: sandbox === "seatbelt"
-        ? [resolve(prefixPath, "bin"), ...sandboxPathEntries(sandbox)].join(":")
+        ? joinPathEntries([resolve(prefixPath, "bin"), ...sandboxPathEntries(sandbox)])
         : "/opt/science-env/bin:/usr/bin",
       readOnlyWorkspaceRoot,
       skillRoots,

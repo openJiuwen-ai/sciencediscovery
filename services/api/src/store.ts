@@ -25,7 +25,7 @@ import { AUTO_APPROVAL_GRANT_CANNOT_ANSWER, decideAutoApproval, ExecutionBlocks,
 import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { appendFile, mkdir, open, readFile, readdir, realpath, rm, stat, truncate, writeFile } from "node:fs/promises";
-import { createReadStream, realpathSync, statSync } from "node:fs";
+import { createReadStream, readFileSync, realpathSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { mergePluginSettings } from "@sciencediscovery/plugin-sdk";
 import { replaceFile } from "./atomic-file.js";
@@ -1321,6 +1321,53 @@ export class SessionStore {
       .run(modelId, encrypted);
   }
 
+  /** Per-run inference credential (Issue #3167). Stored encrypted under the
+   *  store secret key and scoped to the run, never on the run record, so run
+   *  reads and package exports carry no secret. The credential dies with the
+   *  run's record when the session's runs are cleared. */
+  private encryptRunInferenceToken(runId: string, apiToken: string): string {
+    if (!this.database) throw new Error("Catalog database is not initialized");
+    if (!this.secretKey) throw new Error("Model credential storage is not initialized");
+    return encryptSecretValue(this.secretKey, `run-inference:${runId}`, apiToken);
+  }
+
+  /** Write a run-scoped credential (used when the run record is already stored,
+   *  e.g. a token rotation). Durable only after this returns. */
+  setRunInferenceToken(runId: string, apiToken: string): void {
+    const encrypted = this.encryptRunInferenceToken(runId, apiToken);
+    this.database!.prepare("INSERT INTO run_inference_secrets (run_id, encrypted_token) VALUES (?, ?) ON CONFLICT(run_id) DO UPDATE SET encrypted_token = excluded.encrypted_token")
+      .run(runId, encrypted);
+  }
+
+  /** Read the per-run inference credential back for the run that owns it. */
+  getRunInferenceToken(runId: string): string | undefined {
+    if (!this.database || !this.secretKey) return undefined;
+    const row = this.database.prepare("SELECT encrypted_token FROM run_inference_secrets WHERE run_id = ?")
+      .get(runId) as { encrypted_token: string } | undefined;
+    return row ? decryptSecretValue(this.secretKey, `run-inference:${runId}`, row.encrypted_token) : undefined;
+  }
+
+  /** Drop a run's stored credential (used when the run is pruned). */
+  deleteRunInferenceToken(runId: string): void {
+    this.database?.prepare("DELETE FROM run_inference_secrets WHERE run_id = ?").run(runId);
+  }
+
+  /** Drop every per-run credential belonging to a Session's runs, when the
+   *  Session (or its Project) is deleted; the runs file is retired with it. */
+  private purgeRunInferenceTokens(sessionId: string): void {
+    if (!this.database) return;
+    // Deletion is already past its catalog commit; a missing or unreadable
+    // runs file simply means there is no run credential to drop.
+    let ids: string[] = [];
+    try {
+      const parsed = JSON.parse(readFileSync(this.sessionRunsPath(sessionId), "utf8")) as unknown;
+      if (Array.isArray(parsed)) ids = parsed.map((run) => (run as { id?: string }).id).filter((id): id is string => typeof id === "string");
+    } catch {
+      return;
+    }
+    for (const runId of ids) this.deleteRunInferenceToken(runId);
+  }
+
   async load(): Promise<void> {
     if (this.loaded) return;
     // [W34-①] Boot-time anchor for the model_secret_key_resolved telemetry:
@@ -1343,6 +1390,10 @@ export class SessionStore {
       );
       CREATE TABLE IF NOT EXISTS model_secrets (
         model_id TEXT PRIMARY KEY,
+        encrypted_token TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS run_inference_secrets (
+        run_id TEXT PRIMARY KEY,
         encrypted_token TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS idea_background_targets (
@@ -4719,7 +4770,7 @@ export class SessionStore {
     const id = randomUUID();
     let hasUrl = false;
     if (input.kind === "custom_url") {
-      if (typeof input.url !== "string") throw new Error("A custom_url proxy server requires a proxy URL");
+      if (typeof input.url !== "string") throw new Error("A custom_url proxy server must include a proxy URL");
       const url = normalizeProxyUrl(input.url);
       this.database.prepare(
         "INSERT INTO proxy_server_secrets (server_id, encrypted_url) VALUES (?, ?) ON CONFLICT(server_id) DO UPDATE SET encrypted_url = excluded.encrypted_url",
@@ -4754,7 +4805,7 @@ export class SessionStore {
       throw new Error("Proxy server kind must be custom_url, environment, or system");
     }
     if (nextKind === "custom_url" && server.kind !== "custom_url" && input.url === undefined) {
-      throw new Error("Changing to custom_url requires a proxy URL");
+      throw new Error("Changing to custom_url must provide a proxy URL");
     }
     const nextUrl = input.url === undefined ? undefined : normalizeProxyUrl(input.url);
     if (input.url !== undefined) {
@@ -5319,6 +5370,9 @@ export class SessionStore {
         },
         ...(source.skillLibraryRefs?.length ? { skillLibraryRefs: structuredClone(source.skillLibraryRefs) } : {}),
         ...(source.uiLocale ? { uiLocale: source.uiLocale } : {}),
+        // #3170: the continuation is the same rollout as its source, so it keeps
+        // the retry budget and auxiliary-calls verdict the caller pinned.
+        ...(source.modelCallPolicy ? { modelCallPolicy: structuredClone(source.modelCallPolicy) } : {}),
         status: "queued",
       };
       runs.push(next);
@@ -6592,7 +6646,7 @@ export class SessionStore {
     const now = new Date().toISOString();
     if (governance.specialistId) {
       const specialist = this.getSpecialist(governance.specialistId);
-      if (!specialist) throw new Error("Specialist not found");
+      if (!specialist) throw new SessionStoreHttpError("Specialist not found", 404, "SPECIALIST_NOT_FOUND");
       if (options.requireEnabledSpecialist && specialist.enabled === false) {
         throw new SessionStoreHttpError("Specialist is disabled", 409, "SPECIALIST_DISABLED");
       }
@@ -8680,6 +8734,7 @@ export class SessionStore {
       throw error instanceof SessionStoreHttpError ? error : sessionDeletionError("SESSION_DELETION_CATALOG_FAILED", errorDetail(error));
     }
     this.database?.prepare("DELETE FROM permission_authorizations WHERE session_id = ?").run(session.id);
+    this.purgeRunInferenceTokens(session.id);
     this.database?.prepare("DELETE FROM specialist_runtime_secrets WHERE session_id IN (?, ?, ?)").run(session.id, `claude-code:${session.id}`, `acp:${session.id}`);
     this.database?.prepare("DELETE FROM connector_configuration_requests WHERE session_id = ?").run(session.id);
     this.cleanupConfigurationSession(session.id);
@@ -8738,6 +8793,7 @@ export class SessionStore {
     }
     this.database?.prepare("DELETE FROM permission_authorizations WHERE project_id = ?").run(projectId);
     for (const session of sessions) {
+      this.purgeRunInferenceTokens(session.id);
       this.database?.prepare("DELETE FROM specialist_runtime_secrets WHERE session_id IN (?, ?, ?)").run(session.id, `claude-code:${session.id}`, `acp:${session.id}`);
       this.database?.prepare("DELETE FROM connector_configuration_requests WHERE session_id = ?").run(session.id);
       this.cleanupConfigurationSession(session.id);
@@ -8779,7 +8835,13 @@ export class SessionStore {
         throw new SessionStoreHttpError("Invalid Runner recovery policy", 400);
       }
       if (reviewMode !== undefined && reviewMode !== "auto" && reviewMode !== "manual") throw new Error("Invalid review mode");
-      if (specialistId && !this.getSpecialist(specialistId)) throw new Error("Specialist not found");
+      if (specialistId) {
+        const specialist = this.getSpecialist(specialistId);
+        if (!specialist) throw new SessionStoreHttpError("Specialist not found", 404, "SPECIALIST_NOT_FOUND");
+        if (specialistId !== session.specialistId && specialist.enabled === false) {
+          throw new SessionStoreHttpError("Specialist is disabled", 409, "SPECIALIST_DISABLED");
+        }
+      }
       const runnerSelection = this.sessionRunnerSelectionPatch(session.projectId, { runnerIds, remoteRunnerHostIds });
       session.settingsOverrides = nextSettings;
       if (hasOwn(changes, "title")) this.refinedSessionTitles.delete(session);
@@ -9775,6 +9837,12 @@ export class SessionStore {
     annotationIds?: string[];
     clientOrigin?: SessionRun["clientOrigin"];
     directSend?: boolean;
+    inferenceOverride?: SessionRun["inferenceOverride"];
+    /** Issue #3167: the per-run credential for this run. It is encrypted and
+     *  stored in the same transaction as the run record, so a persisted run
+     *  whose `hasApiToken` is true always has its matching secret — a crash or
+     *  failure can never leave a schedulable run without it. */
+    inferenceApiToken?: string;
     prompt: string;
     references?: ComposerReference[];
     retryOfRunId?: string;
@@ -9784,6 +9852,8 @@ export class SessionStore {
     workflowDiagnostics?: SessionRun["workflowDiagnostics"];
     uiLocale?: SessionRun["uiLocale"];
     webForceRefresh?: boolean;
+    /** #3170: frozen on the run at creation; a later settings change cannot alter a queued run. */
+    modelCallPolicy?: SessionRun["modelCallPolicy"];
   }): Promise<SessionRun> {
     this.assertSessionWritable(input.sessionId);
     if (this.movingSessions.has(input.sessionId)) {
@@ -9791,6 +9861,15 @@ export class SessionStore {
     }
     const prompt = input.prompt.trim();
     if (!prompt) throw new Error("Message content is required");
+    // Issue #3167: encrypt the per-run credential BEFORE the run record becomes
+    // durable, and commit both in the same database transaction inside the
+    // write barrier below. A failed or interrupted enqueue therefore either
+    // leaves both or neither; it can never leave a run that says
+    // `hasApiToken: true` with no stored secret to send to its endpoint.
+    const runId = randomUUID();
+    const runInferenceEncrypted = input.inferenceApiToken !== undefined
+      ? this.encryptRunInferenceToken(runId, input.inferenceApiToken)
+      : undefined;
     // The whole read-modify-write must stay inside mutateArray: concurrent
     // writers to the same session-runs file would otherwise overwrite each
     // other with stale snapshots (lost update). queueOrder is derived from the
@@ -9799,6 +9878,17 @@ export class SessionStore {
       if (this.movingSessions.has(input.sessionId)) {
         throw new SessionStoreHttpError("The Session is being moved; retry when the move completes", 409, "SESSION_MOVE_IN_PROGRESS");
       }
+      if (runInferenceEncrypted !== undefined) {
+        this.database!.exec("BEGIN IMMEDIATE");
+        try {
+          this.database!.prepare("INSERT INTO run_inference_secrets (run_id, encrypted_token) VALUES (?, ?) ON CONFLICT(run_id) DO UPDATE SET encrypted_token = excluded.encrypted_token")
+            .run(runId, runInferenceEncrypted);
+          this.database!.exec("COMMIT");
+        } catch (error) {
+          this.database!.exec("ROLLBACK");
+          throw error;
+        }
+      }
       const run: SessionRun = {
         ...(input.notificationDelivery ? { notificationDelivery: structuredClone(input.notificationDelivery) } : {}),
         ...(input.scheduleDelivery ? { scheduleDelivery: structuredClone(input.scheduleDelivery) } : {}),
@@ -9806,10 +9896,12 @@ export class SessionStore {
         ...(input.wakeAfterRunId ? { wakeAfterRunId: input.wakeAfterRunId } : {}),
         ...(input.wakeAttempt !== undefined ? { wakeAttempt: input.wakeAttempt } : {}),
         ...(input.clientOrigin ? { clientOrigin: input.clientOrigin } : {}),
+        ...(input.modelCallPolicy ? { modelCallPolicy: structuredClone(input.modelCallPolicy) } : {}),
         ...(input.directSend ? { directSend: true } : {}),
+        ...(input.inferenceOverride ? { inferenceOverride: structuredClone(input.inferenceOverride) } : {}),
         annotationIds: [...new Set(input.annotationIds ?? [])],
         createdAt: new Date().toISOString(),
-        id: randomUUID(),
+        id: runId,
         prompt,
         queueOrder: runs.reduce((max, candidate) => Math.max(max, candidate.queueOrder), 0) + 1,
         references: structuredClone(input.references ?? []),

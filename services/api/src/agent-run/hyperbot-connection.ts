@@ -363,6 +363,26 @@ export function currentHyperbotConnection(options: {
 }
 
 /**
+ * #3170: whether a new run would execute on Hyperbot's fixed route. That route
+ * hands the turn to the host, which retries under its own deployment settings;
+ * no local gateway sees the run's `modelCallPolicy`, so the run-creation route
+ * refuses a policy for it instead of accepting one that silently does not apply.
+ * Resolves the connection the way `configuredAgentExecutor` does, so a
+ * connection saved from the settings page counts too (#2173).
+ */
+export function hyperbotFixedModeSelected(dataDir: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const resolved = resolveHyperbotConnection({ dataDir, env });
+  if (resolved.error) return false;
+  try {
+    return hyperbotConfigFromEnv(resolved.env)?.mode === "fixed";
+  } catch {
+    // A malformed value is reported by the health route; here it only means "not a
+    // fixed route we can attribute a policy to", so the run keeps its own error.
+    return false;
+  }
+}
+
+/**
  * Write the merged fields to the writable file with mode 0600. `undefined`
  * leaves a field as it is, `null` clears it, an empty string is a no-op (a form
  * that was left blank keeps the saved value).

@@ -50,7 +50,7 @@ test("singlePageReader marks native web tools eager and keeps the inline page sc
   assert.equal(defs[1].discovery, "eager");
   assert.deepEqual(defs[1].parameters.required, ["url"]);
   assert.equal(defs[1].parameters.properties.urls, undefined);
-  assert.equal(scopedProvider.definitions()[0].definition.discovery, "eager");
+  assert.equal(scopedProvider.definitions()[0].definition.discovery, undefined, "download_public_file follows discovery");
   assert.deepEqual(
     await registeredProvider.execute("fetch_webpage", { urls: ["https://example.com"] }, {}),
     { content: JSON.stringify({ status: "invalid_request", next: "Pass one URL using the url parameter." }) },

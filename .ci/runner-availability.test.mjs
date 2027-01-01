@@ -12,7 +12,7 @@ const runner = (status, labels) => ({
   labels: labels.map(name => ({ name })),
 });
 
-test('pickRunnerArch only accepts online Linux self-hosted runners and prefers X64', () => {
+test('pickRunnerArch only accepts online Linux pool runners and prefers X64', () => {
   const runners = [
     runner('offline', ['self-hosted', 'Linux', 'X64', 'sciencediscovery-pr']),
     runner('online', ['self-hosted', 'Linux', 'ARM64', 'sciencediscovery-pr']),
@@ -33,7 +33,8 @@ test('summarizeRunnerAvailability maps all three self-hosted pools', () => {
     runner('online', ['self-hosted', 'Linux', 'ARM64', 'sciencediscovery-light']),
     runner('offline', ['self-hosted', 'Linux', 'X64', 'sciencediscovery']),
   ]);
-  assert.deepEqual(summary, { pr: 'X64', light: 'ARM64', heavy: null });
+  // The trusted-PR pool is the shared light pool, so pr and light resolve alike.
+  assert.deepEqual(summary, { pr: 'ARM64', light: 'ARM64', heavy: null });
 });
 
 test('probeRunnerAvailability falls back cleanly when token is missing or API returns 403', async () => {
@@ -129,4 +130,29 @@ test('route falls back to ubuntu-latest when runnerAvailability reports pools un
   assert.equal(mqOnline.self_hosted_merge_queue, true);
   assert.deepEqual(JSON.parse(mqOnline.ut_runner), [...SELF_HOSTED_HEAVY_RUNNER]);
   assert.deepEqual(JSON.parse(mqOnline.light_runner), [...SELF_HOSTED_LIGHT_RUNNER]);
+});
+
+test('pickRunnerArch detects an online pool runner that carries no self-hosted label', () => {
+  const runners = [runner('online', ['Linux', 'X64', 'sciencediscovery'])];
+  assert.equal(pickRunnerArch(runners, 'sciencediscovery'), 'X64');
+});
+
+test('pickRunnerArch ignores online runners without the pool label', () => {
+  const runners = [runner('online', ['Linux', 'X64', 'other-pool'])];
+  assert.equal(pickRunnerArch(runners, 'sciencediscovery'), null);
+});
+
+test('probeRunnerAvailability derives the trusted-PR pool from the light pool label', async () => {
+  const result = await probeRunnerAvailability({
+    repository: 'acme/sciencediscovery',
+    token: 'tok',
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ total_count: 1, runners: [runner('online', ['Linux', 'X64', 'sciencediscovery-light'])] }),
+    }),
+  });
+  assert.equal(result.pr, 'X64');
+  assert.equal(result.light, 'X64');
+  assert.equal(result.heavy, null);
 });

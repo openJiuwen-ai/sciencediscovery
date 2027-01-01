@@ -114,6 +114,24 @@ test("a notification wake inherits the last run's interface locale", async (cont
   assert.equal(wake?.uiLocale, "zh-CN");
 });
 
+test("#3170 a notification wake inherits the last run's model call policy", async (context) => {
+  const { store, session, libraries } = await fixture(context);
+  // The rollout pinned its resend budget and refused auxiliary calls; a wake that
+  // reverted to the deployment defaults would resend a turn it was told not to.
+  const run = await store.createSessionRun({
+    prompt: "Record exactly one answer", sessionId: session.id,
+    settingsSnapshot: store.resolveRuntimeSettings(session.id).effective,
+    modelCallPolicy: { modelRequestRetries: 0, disableAuxiliaryCalls: true },
+  });
+  await store.updateSessionRunStatus(session.id, run.id, "completed");
+  notice(store, session.id, "exec-policy");
+  const batch = store.notifications.prepareDelivery({ agentId: "main", sessionId: session.id });
+  assert.ok(batch);
+  const wake = await createNotificationRun(store, libraries, batch);
+  assert.deepEqual(wake?.modelCallPolicy, { modelRequestRetries: 0, disableAuxiliaryCalls: true });
+  assert.notEqual(wake?.modelCallPolicy, run.modelCallPolicy, "the policy is copied, not shared with the source run");
+});
+
 test("a second interruption continues the attempt chain, and a completed last run keeps the generic wake", async (context) => {
   const { store, session, libraries } = await fixture(context);
   const run = await interruptedRun(store, session.id);

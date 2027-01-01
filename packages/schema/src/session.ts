@@ -612,9 +612,34 @@ export interface SessionRunWorkflowDiagnostics {
   requestedSkillIds: string[];
 }
 
+/**
+ * #3170: how one run's main Agent calls the model. An RL training gateway
+ * needs to tell the Agent's own reasoning apart from auxiliary model calls
+ * (a session title, a context-compaction summary), and must never be handed
+ * a second answer for a request it already answered. Both are per-run, so a
+ * bounded rollout and a normal run can share one Session.
+ */
+export interface RunModelCallPolicy {
+  /** Skip auxiliary model calls: the session keeps its provisional title and
+   *  context compaction prunes instead of summarizing. The Agent's own turns
+   *  are unaffected. */
+  disableAuxiliaryCalls?: boolean;
+  /** Automatic resends per model request after a connection error, 429 or
+   *  5xx, from 0 to {@link MAX_RUN_MODEL_RETRIES}. `0` fails fast instead of
+   *  resending, which is what a rollout wants when its gateway cannot
+   *  deduplicate by request id. Absent: the environment default applies. */
+  modelRequestRetries?: number;
+}
+
+/** Upper bound for {@link RunModelCallPolicy.modelRequestRetries}. */
+export const MAX_RUN_MODEL_RETRIES = 5;
+
 export interface SessionRun {
   /** Host-validated, request-scoped workflow stages, retained across continuations. */
   workflowSelection?: { skillId: string; skillHash: string; profiles: string[] };
+  /** #3170: the per-run model-call policy this run was created with, frozen at
+   *  creation so a settings change cannot alter a run already queued. */
+  modelCallPolicy?: RunModelCallPolicy;
   /** Snapshot of available, missing, invalid and requested workflow profiles. */
   workflowDiagnostics?: SessionRunWorkflowDiagnostics;
   /** Trusted notification context, never accepted from SendMessageRequest. */
@@ -687,6 +712,9 @@ export interface SessionRun {
   error?: string;
   finishedAt?: string;
   id: string;
+  /** One-run inference endpoint override (Issue #3167): lives and dies with
+   *  this run, never written back to Session settings or the model catalog. */
+  inferenceOverride?: InferenceOverride;
   prompt: string;
   queueOrder: number;
   references: ComposerReference[];
@@ -869,7 +897,10 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
    *  call leaves its files in the workspace with no artifact version, so the
    *  reader needs the list to decide what to publish. Absent on records written
    *  before the field existed, and when the listing itself could not be read. */
-  | { files?: WorkspaceFile[]; reason?: string; runId: string; type: "run.cancelled" }
+  | { files?: WorkspaceFile[]; reason?: string; runId: string; type: "run.cancelled";
+      /** The last model-turn text produced before the cancel, if any (#3171). */
+      finalReply?: RunFinalReply | null;
+      stopReason?: Extract<RunStopReason, "cancelled">; }
   | { droppedEvents: number; type: "run.history.truncated" }
   | { phase: "thinking"; turn: number; type: "agent.phase" }
   | { delta: string; responseId?: string; turn: number; type: "assistant.thinking.delta" }
@@ -957,9 +988,9 @@ export type RunStreamEvent = { evidence?: AgentEventEvidence } & (
    * card used by a manual review rather than a generic tool-call placeholder.
    */
   | { message: ChatMessage; type: "reviewer_checkpoint.updated" }
-  | { files: WorkspaceFile[]; message: ChatMessage; type: "run.completed" }
-  | { files?: WorkspaceFile[]; reason: string; type: "run.cancelled" }
-  | { error: string; errorCode: RunFailureCode; files?: WorkspaceFile[]; type: "run.failed" });
+  | RunCompletedEvent
+  | RunCancelledEvent
+  | RunFailedEvent);
 
 /**
  * Every stable failure class, as a value so a test can require that each one has
@@ -993,6 +1024,73 @@ export const RUN_FAILURE_CODES = [
  * the user still sees what the provider actually said.
  */
 export type RunFailureCode = (typeof RUN_FAILURE_CODES)[number];
+
+/**
+ * Every reason a run can stop, as a value so consumers can validate an
+ * incoming `stopReason` without hard-coding the list.
+ */
+export const RUN_STOP_REASONS = [
+  "completed",
+  "no_answer",
+  "token_truncated",
+  "turn_limit",
+  "failure",
+  "timeout",
+  "cancelled",
+] as const;
+
+/**
+ * Why a run stopped, for a consumer that must branch on the outcome without
+ * reading a human-readable message. `errorCode` says *which* error a failure
+ * was; `stopReason` says *what kind of end* the run had, so a scorer can tell
+ * "the model answered" from "the model never answered" from "the run broke".
+ */
+export type RunStopReason = (typeof RUN_STOP_REASONS)[number];
+
+/**
+ * The main agent's final reply: the text of its last model turn only. Earlier
+ * turns are intermediate ("suggest A, call a tool, choose B" reports B), tool
+ * output and thinking never enter it, and the system notice written when the
+ * model produced no text is not a reply. `turn` is the turn that produced it.
+ */
+export interface RunFinalReply {
+  text: string;
+  turn: number;
+}
+
+export interface RunCompletedEvent {
+  /** The accumulated assistant text, kept for display; may mix turns. */
+  files: WorkspaceFile[];
+  message: ChatMessage;
+  /** Absent when the last model turn produced no text. */
+  finalReply?: RunFinalReply | null;
+  stopReason?: Extract<RunStopReason, "completed" | "no_answer" | "token_truncated">;
+  type: "run.completed";
+}
+
+export interface RunCancelledEvent {
+  files?: WorkspaceFile[];
+  /** The last model-turn text produced before the cancel, if any. */
+  finalReply?: RunFinalReply | null;
+  reason: string;
+  stopReason?: Extract<RunStopReason, "cancelled">;
+  type: "run.cancelled";
+}
+
+export interface RunFailedEvent {
+  error: string;
+  errorCode: RunFailureCode;
+  files?: WorkspaceFile[];
+  /** The last model-turn text produced before the failure, if any. */
+  finalReply?: RunFinalReply | null;
+  /**
+   * `turn_limit` when the agent ran out of turns, `token_truncated` when the
+   * model was cut off by its output limit and could not recover; every other
+   * failure is `failure`.
+   */
+  stopReason?: Extract<RunStopReason, "failure" | "turn_limit" | "token_truncated">;
+  type: "run.failed";
+}
 
 export interface SessionRunEvent {
   createdAt: string;
@@ -1063,12 +1161,45 @@ export interface SessionThinkingControls {
   supported: boolean;
 }
 
+/** Per-run inference endpoint override (Issue #3167). Scoped to the one Run
+ *  that carries it: it never writes Session settings, the model catalog, or the
+ *  global default, so concurrent rollouts can each target their own gateway
+ *  path (for example `/sessions/A/v1` and `/sessions/B/v1`).
+ *
+ *  A credential supplied with the run is NOT part of this record: it is stored
+ *  encrypted through the store secret key in `run_inference_secrets` and is
+ *  readable only by the run that owns it. `hasApiToken` says whether one is
+ *  stored; the token itself never appears in run reads or exports. */
+export interface InferenceOverride {
+  /** Full inference base URL for this run; its path is preserved on every
+   *  model call (`endpointRoot` only trims a trailing endpoint suffix). */
+  baseUrl: string;
+  /** Model name sent to the endpoint; defaults to the session model's name. */
+  model?: string;
+  /** Whether a per-run credential is stored (encrypted) for this run. */
+  hasApiToken?: boolean;
+}
+
+/** The override a caller sends on `POST /api/sessions/:id/runs`: the record
+ *  half plus the credential. The credential is written encrypted to the store
+ *  secret channel and never stored on the run record, so run reads and package
+ *  exports carry no secret. */
+export interface InferenceOverrideRequest extends InferenceOverride {
+  /** Credential for this run; when present it replaces the stored model token. */
+  apiToken?: string;
+}
+
 export interface SendMessageRequest {
   annotationIds?: string[];
   /** Set only by the application, never by a person typing: the turn the client
    *  sent on its own, and which ending sent it. See `ClientTurnOrigin`. */
   clientOrigin?: ClientTurnOrigin;
   content: string;
+  /** #3170: per-run model-call policy for the run this message creates. */
+  modelCallPolicy?: RunModelCallPolicy;
+  /** One-run inference endpoint override (Issue #3167); absent keeps the
+   *  session model's endpoint and credentials. */
+  inferenceOverride?: InferenceOverrideRequest;
   references?: ComposerReference[];
   /** Version-pinned skill libraries the application used to assemble this prompt. */
   skillLibraryRefs?: PromptSkillLibraryRef[];

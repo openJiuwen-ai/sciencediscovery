@@ -142,7 +142,7 @@ export async function testModelConnectivity(options: ModelConnectivityTestOption
       apiToken: options.apiToken, proxy, thinkingMode: "disabled" };
     const dispatchProfile: ModelProfile = { ...options.profile, apiProtocol, apiVariant: endpoint.apiVariant };
     const signal = AbortSignal.timeout(timeout);
-    const policy = { maxTokens: 64, maxRetries: 0, requestTimeoutMs: timeout, maxResponseBytes: 64 * 1024 };
+    const policy = { maxTokens: 64, maxRetries: 0, requestTimeoutMs: timeout, maxResponseBytes: 64 * 1024, requestPurpose: "probe" as const };
     let basic = unknown(), streaming = unknown(), tools = unknown();
     let usage: "available" | "unknown" = "unknown";
     // Fields to remove from the next dispatch's body, and the body of the most
@@ -176,7 +176,7 @@ export async function testModelConnectivity(options: ModelConnectivityTestOption
           signal: init?.signal as AbortSignal, headersTimeout: timeout, bodyTimeout: 0, idempotent: false,
           ...((init as RequestInit & { dispatcher?: Dispatcher })?.dispatcher ? { dispatcher: (init as RequestInit & { dispatcher?: Dispatcher }).dispatcher } : {}) });
         return new Response([204, 205, 304].includes(incoming.statusCode) ? null : Readable.toWeb(incoming.body) as ReadableStream<Uint8Array>, { status: incoming.statusCode });
-      }, 64 * 1024);
+      }, 64 * 1024, false, 64 * 1024, { requestPurpose: "probe" });
     };
     const readCompletion = async (response: Response): Promise<ModelCompatibilityOutcome> => {
       const payload = await response.json() as { usage?: unknown; choices?: Array<{ finish_reason?: string; message?: { content?: string; reasoning_content?: string; tool_calls?: unknown[]; anthropic_content?: unknown[]; response_items?: unknown[] } }> };

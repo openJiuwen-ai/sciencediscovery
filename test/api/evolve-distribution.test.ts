@@ -28,6 +28,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { defaultBootstrapIo, type BootstrapIo } from "../../services/launcher/src/bootstrap.js";
 import { startEvolveControl } from "../../services/launcher/src/evolve-runtime.js";
 import { EVOLVE_RELEASE } from "../../services/launcher/src/evolve-lock.js";
@@ -60,7 +61,28 @@ test("a user initializes the pinned release into an empty installation and compl
     const pins = JSON.parse(await readFile(join(repository, "scripts/binary-release/runtimes.json"), "utf8"));
     const architecture = process.arch === "arm64" ? "aarch64" : "x86_64";
     const runtimeCache = process.env.BINARY_CACHE_DIR?.trim() || join(workspace, "downloads");
-    await run(process.execPath, [join(repository, "scripts/binary-release/fetch-runtime.mjs"), "--runtime", "python", "--arch", architecture, "--output", join(workspace, "python"), "--cache", runtimeCache], { timeout: 5 * 60_000 });
+    const runtimeArgs = [join(repository, "scripts/binary-release/fetch-runtime.mjs"), "--runtime", "python",
+      "--arch", architecture, "--output", join(workspace, "python"), "--cache", runtimeCache];
+    // A cold runner can hit the rate guard in the first five seconds. Retry
+    // only a failed transfer within the original five-minute download budget.
+    const deadline = performance.now() + 5 * 60_000;
+    for (let attempt = 1; ; attempt++) {
+      const timeout = Math.floor(deadline - performance.now());
+      if (timeout <= 0) throw new Error("Pinned distribution Python download deadline exceeded");
+      try {
+        await run(process.execPath, runtimeArgs, { timeout });
+        break;
+      } catch (error) {
+        // Only the final CLI error describes the source failure. Earlier lines
+        // can include a cache miss even when the final error is a bad digest.
+        const last = (error as { stderr?: string }).stderr?.trim().split("\n").at(-1) ?? "";
+        const transient = /^(?:external asset download too slow:|fetch failed$|Download failed \((?:408|429|5\d\d)\):)/u.test(last);
+        const backoff = 1_000 * 2 ** (attempt - 1);
+        if (!transient || attempt >= 3 || performance.now() + backoff >= deadline) throw error;
+        record("Retry pinned Python transfer", { attempt, backoff });
+        await delay(backoff);
+      }
+    }
     record("Resolve and download the pinned distribution Python", { version: pins.python.version, sha256: pins.python.architectures[architecture].sha256 });
     const uv = pins.uv.architectures[architecture];
     const manifest: PayloadManifest = {

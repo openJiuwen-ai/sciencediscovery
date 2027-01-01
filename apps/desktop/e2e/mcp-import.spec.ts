@@ -244,6 +244,39 @@ test.describe("MCP 服务器 JSON 导入", () => {
 
   /**
    * E2E-META
+   * Purpose: Duplicate mcpServers keys are rejected with a visible error instead of silently losing an entry.
+   * Steps:
+   *   1. Paste JSON whose mcpServers object repeats the same server key.
+   *   2. Verify the alert names the duplicate key and Confirm add stays disabled.
+   *   3. Verify no configuration write was attempted.
+   * Environment: isolated desktop Vite and deterministic API fixture.
+   * Type: mocked
+   * LLM: none
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: in-memory configuration only
+   * OtherExternal: none
+   * Credentials: fixture token only
+   * CostSideEffects: isolated browser records only
+   */
+  test("duplicate mcpServers keys are rejected instead of silently overwriting the first entry", { tag: "@mocked" }, async ({ page, journey }) => {
+    test.setTimeout(90_000);
+    const mock = await installMockApi(page); await openMcp(page); const drawer = await openJson(page);
+    journey.scenario({ goal: "Reject duplicate MCP server keys instead of silently dropping an entry", preconditions: ["Empty MCP list"] });
+    await journey.step("Paste JSON with a duplicate server key", "The importer reports the repeated key and disables confirmation.", async () => {
+      const duplicate = '{"mcpServers":{"Dup":{"command":"node","args":["first.mjs"]},"Dup":{"command":"node","args":["second.mjs"]}}}';
+      await drawer.getByLabel("JSON", { exact: true }).fill(duplicate);
+      const alert = drawer.getByRole("alert");
+      await expect(alert).toContainText(/duplicate|重复/i);
+      await expect(alert).toContainText("Dup");
+      await expect(drawer.getByRole("button", { name: "确认添加", exact: true })).toBeDisabled();
+      expect(drawer.getByLabel("名称", { exact: true })).toHaveCount(0);
+      expect(mock.calls.filter((call) => call.method === "POST" && call.path.startsWith("/api/mcp/"))).toHaveLength(0);
+    });
+  });
+
+  /**
+   * E2E-META
    * Purpose: Hidden draft validation and partial retry prevent invalid or duplicate batch creation.
    * Steps:
    *   1. Correct a required field in a configuration that was not visible.

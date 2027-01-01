@@ -46,6 +46,10 @@ export interface AgentRunBindings {
   recordEvent?: (event: import("@sciencediscovery/schema").RunStreamEvent) => Promise<void>;
   planStore?: PlanStore;
   runIdleTimeoutMs?: number;
+  /** #3170: the run's model-call policy. Reaches every executor the run may
+   *  create (native, JiuwenSwarm, Hyperbot) so a per-run retry budget is
+   *  honoured wherever the model is actually called. */
+  modelCallPolicy?: import("@sciencediscovery/schema").RunModelCallPolicy;
   /** Notified when the run's idle deadline pauses or resumes for an external
    *  wait, so the run stream can hide its quiet-time budget note (#1630). */
   onIdleDeadlinePaused?: (paused: boolean) => void;
@@ -206,6 +210,7 @@ export function createAgentRun(
     ...(bindings.runIdleTimeoutMs !== undefined
       ? { runIdleTimeoutMs: bindings.runIdleTimeoutMs }
       : {}),
+    ...(bindings.modelCallPolicy ? { modelCallPolicy: bindings.modelCallPolicy } : {}),
     ...(bindings.onIdleDeadlinePaused ? { onIdleDeadlinePaused: bindings.onIdleDeadlinePaused } : {}),
     // The child's declared budget now reaches the loop; the engine clamps it to
     // its own ceiling and reports the effective bound (#1106).

@@ -22,7 +22,7 @@ import { join, resolve } from "node:path";
 
 import { envFileArgument } from "./cli.js";
 import { parseInvocation, USAGE } from "./cli-options.js";
-import { runCommand, thinkingChanges, thinkingRefusal } from "./run.js";
+import { runCommand, thinkingChanges, thinkingRefusal, buildInferenceOverride } from "./run.js";
 import { ControlPlaneClient, type SessionThinkingControls } from "./control-plane-client.js";
 import type { ServeSettings } from "./serve.js";
 
@@ -45,7 +45,13 @@ describe("run option parsing", () => {
   test("recognizes run and seeds empty run settings", () => {
     const inv = parseInvocation(["run"], {}, cwd);
     assert.equal(inv.command, "run");
-    assert.deepEqual(inv.runSettings, { stdin: false, autoApprove: false });
+    assert.deepEqual(inv.runSettings, { stdin: false, autoApprove: false, serve: false });
+  });
+
+  test("--serve asks run to start a local service and is off by default", () => {
+    assert.equal(parseInvocation(["run"], {}, cwd).runSettings?.serve, false);
+    assert.equal(parseInvocation(["run", "--serve"], {}, cwd).runSettings?.serve, true);
+    assert.equal(parseInvocation(["run", "--auto-approve", "--serve"], {}, cwd).runSettings?.autoApprove, true);
   });
 
   test("positional argument becomes the problem text", () => {
@@ -213,7 +219,7 @@ describe("run with --effort / --thinking", () => {
 
   const run = (extra: Partial<import("./cli-options.js").RunSettings>) => runCommand({
     settings: baseSettings(), baseEnv: {},
-    runSettings: { stdin: false, autoApprove: true, input: "sweep", output: "jsonl", token: "test-token", sessionId: "session", ...extra },
+    runSettings: { stdin: false, autoApprove: true, input: "sweep", output: "jsonl", token: "test-token", sessionId: "session", serve: false, ...extra },
   }, () => {});
 
   test("an accepted effort is saved on the session before the run starts", async (t) => {
@@ -233,6 +239,22 @@ describe("run with --effort / --thinking", () => {
     });
     assert.deepEqual(serve.updates, [{ approvalMode: "always_allow" }]);
     assert.equal(serve.runs.length, 0);
+  });
+
+  test("#3170 the model call policy reaches the createRun request: JSON input, then flags override it, absent when empty", async (t) => {
+    const serve = mockServe(t);
+    const policyOf = (body: unknown) => (body as { modelCallPolicy?: unknown }).modelCallPolicy;
+    // Neither a flag nor an input object: the field is not sent at all, so older backends see no change.
+    assert.equal((await run({})).exitCode, 0);
+    assert.equal(policyOf(serve.runs[0]), undefined);
+    // Flags map onto the policy's wire names.
+    assert.equal((await run({ noAuxiliaryCalls: true, modelRetries: 0 })).exitCode, 0);
+    assert.deepEqual(policyOf(serve.runs[1]), { disableAuxiliaryCalls: true, modelRequestRetries: 0 });
+    // A JSON input object is accepted, and a flag overrides the same key in it.
+    assert.equal((await run({ modelRetries: 2 })).exitCode, 0);
+    assert.deepEqual(policyOf(serve.runs[2]), { modelRequestRetries: 2 });
+    assert.equal((await run({ input: "{\"modelCallPolicy\":{\"disableAuxiliaryCalls\":false,\"maxTokensPerCall\":4096}}", modelRetries: 3 })).exitCode, 0);
+    assert.equal(serve.runs.length, 4);
   });
 
   const disconnects = [
@@ -268,7 +290,11 @@ describe("run with --effort / --thinking", () => {
       });
       const result = await run({});
       assert.equal(result.exitCode, status === "completed" ? 0 : status === "cancelled" ? 130 : 1);
-      assert.deepEqual(cursors, status === "failed" || status === "cancelled" ? [0] : [0, 8]);
+      // Every finished run is replayed once more, resuming after the last frame
+      // the live stream delivered, to recover its structured terminal event: a
+      // cancellation carries `stopReason` and the reply produced before the
+      // cancel just as a failure carries its own outcome.
+      assert.deepEqual(cursors, [0, 8]);
       const events = serve.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
       const summary = events.find((event) => event.type === "result");
       assert.equal(summary.status, status === "running" ? "failed" : status);
@@ -286,6 +312,106 @@ describe("run with --effort / --thinking", () => {
       }
     });
   }
+
+  test("#3171 a disconnected run keeps the persisted stop reason and reply instead of reporting a bare failure", async (t) => {
+    const serve = mockServe(t, false);
+    t.mock.method(ControlPlaneClient.prototype, "getRun", async () => ({ status: "failed", error: "Agent exceeded maxTurns=2" }));
+    let subscription = 0;
+    t.mock.method(globalThis, "fetch", async (input: string) => {
+      const headers = { "content-type": "text/event-stream" };
+      subscription += 1;
+      // The live stream drops before the terminal event; the replay resumes
+      // after the last delivered frame (4) and carries only the terminal one.
+      const frames = subscription === 1
+        ? 'id: 4\ndata: {"type":"agent.registered"}\n\n'
+        : 'id: 5\ndata: {"type":"run.failed","error":"Agent exceeded maxTurns=2","errorCode":"semantic-error","stopReason":"turn_limit","finalReply":{"text":"Here is my reasoning so far.","turn":1}}\n\n';
+      return new Response(frames, { headers });
+    });
+    const result = await run({});
+    assert.equal(result.exitCode, 1);
+    const events = serve.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
+    const summary = events.find((event) => event.type === "result");
+    assert.equal(summary.status, "failed");
+    assert.equal(summary.stopReason, "turn_limit", "the persisted reason survives the disconnect");
+    // The CLI `result` record carries the reply text; the turn it was produced
+    // on stays in the structured event the API persisted.
+    assert.equal(summary.finalReply, "Here is my reasoning so far.");
+    // The replay resumed after the last delivered frame, so nothing the live
+    // stream already printed is emitted a second time.
+    assert.equal(events.filter((event) => event.type === "agent.registered").length, 1);
+  });
+
+  test("#3171 a first stream that delivered no frame still replays the persisted terminal event", async (t) => {
+    const serve = mockServe(t, false);
+    t.mock.method(ControlPlaneClient.prototype, "getRun", async () => ({ status: "failed", error: "unrecovered output limit" }));
+    const cursors: number[] = [];
+    t.mock.method(globalThis, "fetch", async (input: string) => {
+      cursors.push(Number(new URL(input).searchParams.get("after")));
+      // The live subscription fails before it delivers a frame. That leaves the
+      // cursor at 0, which is not evidence that no history was persisted: the
+      // replay starts from the same cursor and carries the terminal event.
+      if (cursors.length === 1) throw new Error("fixture connection refused");
+      const frames = 'id: 3\ndata: {"type":"run.failed","error":"unrecovered output limit","errorCode":"output-limit","stopReason":"token_truncated","finalReply":{"text":"The first half of the answer","turn":1}}\n\n';
+      return new Response(frames, { headers: { "content-type": "text/event-stream" } });
+    });
+    const result = await run({});
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(cursors, [0, 0], "the replay resumes from the cursor the empty live stream left");
+    const summary = serve.stdout.join("").trim().split("\n").map((line) => JSON.parse(line)).find((event) => event.type === "result");
+    assert.equal(summary.stopReason, "token_truncated", "the persisted reason is not lost to the empty first stream");
+    assert.equal(summary.finalReply, "The first half of the answer");
+  });
+
+  test("#3171 a disconnected cancelled run recovers the reply produced before the cancel", async (t) => {
+    const serve = mockServe(t, false);
+    t.mock.method(ControlPlaneClient.prototype, "getRun", async () => ({ status: "cancelled" }));
+    let subscription = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+      subscription += 1;
+      const headers = { "content-type": "text/event-stream" };
+      const frames = subscription === 1
+        ? 'id: 6\ndata: {"type":"assistant.delta","delta":"Let me look"}\n\n'
+        : 'id: 7\ndata: {"type":"run.cancelled","reason":"Run cancelled","runId":"run","stopReason":"cancelled","finalReply":{"text":"Let me look","turn":1}}\n\n';
+      return new Response(frames, { headers });
+    });
+    const result = await run({});
+    assert.equal(result.exitCode, 130);
+    const events = serve.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
+    const summary = events.find((event) => event.type === "result");
+    assert.equal(summary.status, "cancelled");
+    assert.equal(summary.stopReason, "cancelled");
+    assert.equal(summary.finalReply, "Let me look", "the persisted cancellation carries the reply; the bare synthetic one would report null");
+    assert.equal(events.filter((event) => event.type === "run.cancelled").length, 1, "the replayed event is the only terminal cancellation");
+  });
+
+  test("#3171 a replay that delivered the terminal frame and then broke off is not completed with a second terminal event", async (t) => {
+    const serve = mockServe(t, false);
+    t.mock.method(ControlPlaneClient.prototype, "getRun", async () => ({ status: "failed", error: "Agent exceeded maxTurns=2" }));
+    let subscription = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+      subscription += 1;
+      const headers = { "content-type": "text/event-stream" };
+      if (subscription === 1) return new Response('id: 4\ndata: {"type":"agent.registered"}\n\n', { headers });
+      // The replay emits the terminal frame, then the connection resets before
+      // the body ends.
+      let delivered = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (delivered) throw new Error("fixture connection reset");
+          controller.enqueue(new TextEncoder().encode('id: 5\ndata: {"type":"run.failed","error":"Agent exceeded maxTurns=2","errorCode":"semantic-error","stopReason":"turn_limit","finalReply":{"text":"Here is my reasoning so far.","turn":1}}\n\n'));
+          delivered = true;
+        },
+      }, { highWaterMark: 0 });
+      return new Response(body, { headers });
+    });
+    const result = await run({});
+    assert.equal(result.exitCode, 1);
+    const events = serve.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
+    assert.equal(events.filter((event) => event.type === "error").length, 1, "the failure is reported once, not once from the replay and once from the synthetic fallback");
+    const summary = events.find((event) => event.type === "result");
+    assert.equal(summary.stopReason, "turn_limit", "the structured outcome the replay delivered survives the reset that followed it");
+    assert.equal(summary.finalReply, "Here is my reasoning so far.");
+  });
 
   test("without either flag the session's thinking is neither read nor written", async (t) => {
     const serve = mockServe(t);
@@ -313,7 +439,7 @@ describe("run command against an unreachable serve", () => {
         {
           // port 1 上没有服务,health 必失败
           settings: baseSettings({ dataDir, port: 1 }),
-          runSettings: { stdin: false, autoApprove: true, input: "hello", output: "jsonl" },
+          runSettings: { stdin: false, autoApprove: true, input: "hello", output: "jsonl", serve: false },
           baseEnv: {},
         },
         () => {},
@@ -349,7 +475,7 @@ describe("run command against an unreachable serve", () => {
       const result = await runCommand(
         {
           settings: baseSettings({ dataDir, port: 1 }),
-          runSettings: { stdin: false, autoApprove: false, input: "hello", output: "jsonl" },
+          runSettings: { stdin: false, autoApprove: false, input: "hello", output: "jsonl", serve: false },
           baseEnv: {},
         },
         () => {},
@@ -388,7 +514,7 @@ describe("tool progress rendering", () => {
       ) => { events.forEach(onEvent); });
       const result = await runCommand({
         settings: baseSettings(), baseEnv: {},
-        runSettings: { stdin: false, autoApprove: true, input: "inspect evidence", output, token: "test-token", sessionId: "session" },
+        runSettings: { stdin: false, autoApprove: true, input: "inspect evidence", output, token: "test-token", sessionId: "session", serve: false },
       }, () => {});
       assert.equal(result.exitCode, 0);
       if (output === "text") {
@@ -401,4 +527,137 @@ describe("tool progress rendering", () => {
       }
     });
   }
+});
+
+describe("run interrupted just after POST /runs answered", () => {
+  type Lab = {
+    stdout: string[];
+    stderr: string[];
+    cancelled: string[];
+    polled: string[];
+    subscriptions: () => number;
+    run: (output: "jsonl" | "text") => Promise<{ exitCode: number }>;
+  };
+  function lab(t: import("node:test").TestContext, options: { cancelStatus?: string; cancelError?: string; terminal?: string } = {}): Lab {
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    const cancelled: string[] = [];
+    const polled: string[] = [];
+    let subscriptions = 0;
+    t.mock.method(process.stdout, "write", (chunk: unknown) => { stdout.push(String(chunk)); return true; });
+    t.mock.method(process.stderr, "write", (chunk: unknown) => { stderr.push(String(chunk)); return true; });
+    t.mock.method(ControlPlaneClient.prototype, "health", async () => true);
+    t.mock.method(ControlPlaneClient.prototype, "updateSession", async () => ({}));
+    // The signal lands after the response is on its way back: the mock raises
+    // SIGINT and only then hands the created Run to the caller.
+    t.mock.method(ControlPlaneClient.prototype, "createRun", async () => { process.emit("SIGINT"); return { id: "run", status: "running" }; });
+    t.mock.method(ControlPlaneClient.prototype, "cancelRun", async (_session: string, runId: string) => {
+      cancelled.push(runId);
+      if (options.cancelError) throw new Error(options.cancelError);
+      return { id: runId, status: options.cancelStatus ?? "running" };
+    });
+    t.mock.method(ControlPlaneClient.prototype, "waitForTerminalRun", async (_session: string, runId: string) => {
+      polled.push(runId);
+      return { id: runId, status: options.terminal ?? "cancelled" };
+    });
+    t.mock.method(ControlPlaneClient.prototype, "getSessionUsage", async () => ({}));
+    t.mock.method(ControlPlaneClient.prototype, "subscribeRunEvents", async () => { subscriptions += 1; });
+    return {
+      stdout, stderr, cancelled, polled,
+      subscriptions: () => subscriptions,
+      run: (output) => runCommand({
+        settings: baseSettings(), baseEnv: {},
+        runSettings: { stdin: false, autoApprove: true, input: "sweep", output, token: "test-token", sessionId: "session", serve: true },
+      }, () => {}),
+    };
+  }
+
+  test("the created Run is cancelled through the bounded confirmation and the INTERRUPTED line says the backend confirmed it", async (t) => {
+    const fixture = lab(t);
+    assert.equal((await fixture.run("jsonl")).exitCode, 130);
+    assert.deepEqual(fixture.cancelled, ["run"], "the Run that was created is asked to stop");
+    assert.deepEqual(fixture.polled, ["run"], "and the stop is confirmed by a terminal status");
+    assert.equal(fixture.subscriptions(), 0, "the Run is never streamed");
+    const events = fixture.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(events.find((event) => event.type === "error"), {
+      type: "error", message: "run interrupted", code: "INTERRUPTED", stopConfirmed: true, finalStatus: "cancelled",
+    });
+  });
+
+  test("an unconfirmed stop is reported with its reason instead of a false assurance", async (t) => {
+    const fixture = lab(t, { cancelError: "POST /cancel timed out" });
+    assert.equal((await fixture.run("jsonl")).exitCode, 130);
+    assert.deepEqual(fixture.cancelled, ["run"]);
+    assert.deepEqual(fixture.polled, [], "no status poll after a failed cancel request");
+    const events = fixture.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(events.find((event) => event.type === "error"), {
+      type: "error", message: "run interrupted", code: "INTERRUPTED", stopConfirmed: false, finalStatus: null, stopConfirmReason: "POST /cancel timed out",
+    });
+  });
+
+  test("text output names the backend's answer on stderr", async (t) => {
+    const fixture = lab(t);
+    assert.equal((await fixture.run("text")).exitCode, 130);
+    assert.match(fixture.stderr.join(""), /\[run\] interrupted; the backend reports cancelled/u);
+  });
+
+  test("a signal that aborts POST /runs in flight creates nothing to cancel", async (t) => {
+    const fixture = lab(t);
+    t.mock.method(ControlPlaneClient.prototype, "createRun", async () => { process.emit("SIGINT"); throw new Error("This operation was aborted"); });
+    assert.equal((await fixture.run("jsonl")).exitCode, 130);
+    assert.deepEqual(fixture.cancelled, [], "no Run id exists yet, so nothing is cancelled");
+    const events = fixture.stdout.join("").trim().split("\n").map((line) => JSON.parse(line));
+    const error = events.find((event) => event.type === "error");
+    assert.equal(error.code, "INTERRUPTED");
+    assert.equal("stopConfirmed" in error, false, "no stop fields without a Run");
+  });
+});
+
+describe("per-run inference override (Issue #3167)", () => {
+  test("buildInferenceOverride prefers CLI flags over environment variables", () => {
+    assert.deepEqual(buildInferenceOverride({
+      inferenceUrl: "http://127.0.0.1:9000/sessions/A/v1",
+      inferenceModel: "cli-model",
+      inferenceToken: "cli-token",
+    }, {}), { baseUrl: "http://127.0.0.1:9000/sessions/A/v1", model: "cli-model", apiToken: "cli-token" });
+    assert.deepEqual(buildInferenceOverride({}, {
+      SCIENCE_DISCOVERY_INFERENCE_URL: "http://127.0.0.1:9000/sessions/B/v1",
+      SCIENCE_DISCOVERY_INFERENCE_MODEL: "env-model",
+      SCIENCE_DISCOVERY_INFERENCE_TOKEN: "env-token",
+    }), { baseUrl: "http://127.0.0.1:9000/sessions/B/v1", model: "env-model", apiToken: "env-token" });
+  });
+
+  test("buildInferenceOverride returns undefined without a URL", () => {
+    assert.equal(buildInferenceOverride({}, {}), undefined);
+    assert.equal(buildInferenceOverride({ inferenceModel: "m", inferenceToken: "t" }, {}), undefined);
+  });
+
+  test("runCommand sends the override in the run request only, never to the session", async (t) => {
+    const stdout: string[] = [];
+    const updates: unknown[] = [];
+    const runs: unknown[] = [];
+    t.mock.method(process.stdout, "write", (chunk: unknown) => { stdout.push(String(chunk)); return true; });
+    t.mock.method(process.stderr, "write", () => true);
+    t.mock.method(ControlPlaneClient.prototype, "health", async () => true);
+    t.mock.method(ControlPlaneClient.prototype, "updateSession", async (_session: string, body: unknown) => { updates.push(body); return {}; });
+    t.mock.method(ControlPlaneClient.prototype, "createRun", async (_session: string, body: unknown) => { runs.push(body); return { id: "run", status: "running" }; });
+    t.mock.method(ControlPlaneClient.prototype, "getSessionUsage", async () => ({}));
+    t.mock.method(ControlPlaneClient.prototype, "subscribeRunEvents", async (
+      _session: string, _run: string, _after: number, onEvent: (event: unknown) => void,
+    ) => { onEvent({ type: "run.completed", message: { content: "answer" } }); });
+    const result = await runCommand({
+      settings: baseSettings(), baseEnv: {},
+      runSettings: {
+        stdin: false, autoApprove: true, input: "solve", output: "jsonl", token: "test-token", sessionId: "session", serve: false,
+        inferenceUrl: "http://127.0.0.1:9000/sessions/A/v1", inferenceModel: "m", inferenceToken: "tok",
+      },
+    }, () => {});
+    assert.equal(result.exitCode, 0);
+    assert.equal(runs.length, 1);
+    assert.deepEqual((runs[0] as { inferenceOverride?: unknown }).inferenceOverride, {
+      baseUrl: "http://127.0.0.1:9000/sessions/A/v1", model: "m", apiToken: "tok",
+    });
+    // The session settings must not carry the override (it is run-scoped).
+    assert.deepEqual(updates, [{ approvalMode: "always_allow" }]);
+  });
 });

@@ -191,7 +191,9 @@ export async function prepareHyperbotTools(
   // registry. Share the set create_skill's guard reads with both the registry
   // and the skill plugin; mark a load only after its native pages are complete.
   const loadedSkillIds = options.loadedSkillIds ?? new Set<string>();
-  const plugins = await startPluginScope({ ...options, loadedSkillIds }, durable, signal);
+  const hyperbotOptions: NativeAgentOptions = { ...options, projectArtifactReadTool, compactFixedPrompt: true };
+  const hyperbotDeferTool = toolDeferral(hyperbotOptions.eagerToolNames);
+  const plugins = await startPluginScope({ ...hyperbotOptions, loadedSkillIds }, durable, signal, undefined, hyperbotDeferTool);
   /** One disposition per proposed model call for this run (#2468 A10-01). */
   const dispositions = new ToolDispositionLedger();
   /** Creation targets refused before dispatch, for a narrow later hint (#2468 A9-04). */
@@ -203,10 +205,10 @@ export async function prepareHyperbotTools(
     // Bot without native web_search (or a failed grant read) still submits the
     // product web_search the Session enabled.
     const registry = createToolRegistry({
-      ...options, projectArtifactReadTool, loadedSkillIds, restrictSkillPackageReads: true,
-      webSearch: nativeSearch ? undefined : options.webSearch, ...(nativePageReader && { webFetch: undefined }),
+      ...hyperbotOptions, loadedSkillIds, restrictSkillPackageReads: true,
+      webSearch: nativeSearch ? undefined : hyperbotOptions.webSearch, ...(nativePageReader && { webFetch: undefined }),
     }, plugins, durable, {
-      deferTool: toolDeferral(options.eagerToolNames),
+      deferTool: hyperbotDeferTool,
       onProgress: (call, chunk) => emit({ type: "tool_execution_progress", toolCallId: call.id, toolName: call.name, chunk }),
     });
     // Hyperbot's agent-native-skills plugin already offers read_skill. Submitting
@@ -228,21 +230,18 @@ export async function prepareHyperbotTools(
         if (description !== tool.description) return { ...tool, description };
       }
       if (tool.name !== "task" || typeof tool.description !== "string") return tool;
-      // Keep specialistId's parameter description as the single specialist list;
-      // strip the duplicate "Available specialists: …" block from the tool prose.
+      // Non-compact task prose can carry an "Available specialists: …" block;
+      // compact mode keeps the specialist and workflow ids in the schema and
+      // loads the full catalog on demand through list_specialists.
       const description = tool.description.replace(
         /\s*Choose specialistId by semantic match against specialist descriptions\. Set specialistId so the specialist's instructions, skills, and connectors are applied\. Available specialists: [\s\S]*$/,
         " Choose specialistId from the specialistId parameter; that field lists each specialist's description, skills, and connectors.",
       );
       return description === tool.description ? tool : { ...tool, description };
     });
-    // A mounted connector is a capability the user already chose, so its tools stay
-    // first-turn visible: hiding them behind tool_search only buys a round trip.
-    // Unready connectors are submitted as placeholders below instead.
-    const mounted = catalog.map((spec) => spec.name.startsWith("mcp__") && spec.discover
-      ? { description: spec.description, name: spec.name, parameters: spec.parameters,
-        ...(spec.concurrencySafe ? { concurrencySafe: true as const } : {}) }
-      : spec);
+    // Mounted connectors follow the shared discovery policy; unready connectors
+    // are submitted as searchable placeholders below instead.
+    const mounted = catalog;
     const placeholders = connectorPlaceholders(options, mounted);
     const submittedCatalog = [...mounted, ...placeholders.specs];
     // A tool the model was never offered must not run. Keeping it unpromoted lets
@@ -281,8 +280,7 @@ export async function prepareHyperbotTools(
     });
     const names = new Set(submittedCatalog.map(({ name }) => name));
     const { systemPrompt: workspacePrompt } = composeSystemPrompt(
-      { ...options, projectArtifactReadTool,
-        runContract: undefined, specialists: undefined, disclosedToolNames: eagerNames },
+      { ...hyperbotOptions, runContract: undefined, specialists: undefined, disclosedToolNames: eagerNames },
       names,
       [],
       promptSections,
@@ -301,12 +299,14 @@ export async function prepareHyperbotTools(
       "When the request requires file access, code execution, or checking a live source, use the matching tool before reporting the result. If it is absent from the current tool list, use Hyperbot's tool_search with a short English action and object, select:tool_name for an exact name, or list:all to browse Hyperbot's catalog. Retry an empty or irrelevant search with a narrower query. Call the matching tool by its original name.",
       nativeSearch && "Use Hyperbot's web_search for public web searches. A routine lookup belongs in the main conversation. Delegate only when the request actually needs independent research or parallel work. If results could refer to different people or entities, summarize the ambiguity or ask for a distinguishing detail.",
       nativePageReader && "Use fetch_webpage for public page text. When a page is unavailable, try another public source or report the gap.",
-      "Load Skill instructions only with Hyperbot's read_skill (name=<skill name>). Use search_skills when you need to discover a name. For attached resources, call read_skill again with the same name and that path. Never load a Skill via read_file, run_shell, cat, or $SCIENCEDISCOVERY_SKILLS_DIR/…/SKILL.md — those paths are not the Skill loader. Do not call a host read_skill or read_skill_resource tool.",
+      `Load Skill instructions only with Hyperbot's read_skill (name=<skill name>). Use search_skills when you need to discover a name. For attached resources, call read_skill again with the same name and that path. Never load a Skill via ${names.has("run_shell") ? "read_file, run_shell, cat" : "read_file or cat"}, or $SCIENCEDISCOVERY_SKILLS_DIR/…/SKILL.md — those paths are not the Skill loader. Do not call a host read_skill or read_skill_resource tool.`,
       "Use read_tool_result only when a response explicitly supplies a result_id and a non-null next_offset. Copy the result_id and pass next_offset as offset.",
-      names.has(projectArtifactReadTool) && `Use ${projectArtifactReadTool} for ScienceDiscovery Project artifact IDs and versions, including artifacts declared by a subagent. Use Hyperbot's read_artifact for native task attachment IDs.`,
+      eagerNames.has(projectArtifactReadTool)
+        ? `Use ${projectArtifactReadTool} for ScienceDiscovery Project artifact IDs and versions, including artifacts declared by a subagent. Use Hyperbot's read_artifact for native task attachment IDs.`
+        : "Discover the ScienceDiscovery Project artifact reader with tool_search for Project artifact IDs and versions, including artifacts declared by a subagent. Use Hyperbot's read_artifact for native task attachment IDs.",
       "After fetch_webpage returns status partial, continue that same result with read_tool_result instead of fetching the URL again. Each fetch receipt reports remainingPages: when it is low (for example 2 or fewer), stop opening new pages and synthesize from the sources already read. After retrieval_budget_exhausted, stop fetching and use the sources already read. If fetch_webpage returns retryable:false, do not repeat that URL; try web_search for the title/DOI and an accessible copy, or another official/preprint source. State the evidence gap only if none works; do not claim the page was read.",
-      "A page you read with fetch_webpage is a WebPage even when its URL is a DOI or publisher link: pass source_webpage_link to declare_evidence. source_paper_link only resolves a Paper already in the graph (for example from a literature connector); otherwise it returns source_paper_not_found.",
-      "Keep later turns cache-friendly: prefer paged reads (offset/limit, read_tool_result, execution_logs cursor) over dumping whole files or full stdout into chat; write large working data to workspace files and return paths/summaries; do not re-read the same artifact or report for verification when a short excerpt or checksum already confirms it.",
+      "A page you read with fetch_webpage is a WebPage even when its URL is a DOI or publisher link: pass source_webpage_link to the evidence declaration tool (discover it with tool_search first). source_paper_link only resolves a Paper already in the graph (for example from a literature connector); otherwise it returns source_paper_not_found.",
+      "Keep later turns cache-friendly: prefer paged reads (offset/limit, read_tool_result, execution log cursors) over dumping whole files or full stdout into chat; write large working data to workspace files and return paths/summaries; do not re-read the same artifact or report for verification when a short excerpt or checksum already confirms it.",
       names.has("task")
         ? "Use the platform task tool to delegate and collect results."
         : "Delegation is unavailable in this run.",

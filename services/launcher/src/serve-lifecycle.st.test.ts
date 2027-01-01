@@ -7,7 +7,6 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import type { TestContext } from "node:test";
@@ -75,16 +74,25 @@ server.listen(Number(process.env[prefix + '_PORT']), '127.0.0.1');
 process.on('SIGTERM', () => { server.closeAllConnections(); server.close(() => process.exit(0)); });
 `;
 
-async function takePorts() {
-  const sockets = Array.from({ length: 3 }, () => createServer());
-  await Promise.all(sockets.map(socket => new Promise<void>(done => socket.listen(0, "127.0.0.1", done))));
-  const ports = sockets.map(socket => (socket.address() as AddressInfo).port);
-  await Promise.all(sockets.map(socket => new Promise<void>(done => socket.close(() => done()))));
-  return { api: ports[0]!, runner: ports[1]!, memory: ports[2]! };
+async function takePorts(t: TestContext, modes: Partial<Record<Service, Mode>>) {
+  const services = ["api", "runner", "memory"] as const;
+  // A startup-exit child never binds its port. Keep it reserved and unhealthy
+  // so a parallel worker cannot answer the launcher's first probe with 200.
+  const reserve = () => createServer((_request, response) => response.writeHead(503, { connection: "close" }).end());
+  const sockets = { api: reserve(), runner: reserve(), memory: reserve() };
+  const release = async (name: Service) => {
+    const socket = sockets[name];
+    if (socket.listening) await new Promise<void>(done => socket.close(() => done()));
+  };
+  t.after(async () => { await Promise.all(services.map(release)); });
+  await Promise.all(services.map(name => new Promise<void>(done => sockets[name].listen(0, "127.0.0.1", done))));
+  const ports = { api: boundPort(sockets.api), runner: boundPort(sockets.runner), memory: boundPort(sockets.memory) };
+  await Promise.all(services.filter(name => modes[name] !== "startup-exit").map(release));
+  return { ports, release };
 }
 
 async function launch(t: TestContext, modes: Partial<Record<Service, Mode>> = {}, baseOverrides: NodeJS.ProcessEnv = {}) {
-  const ports = await takePorts();
+  const { ports, release } = await takePorts(t, modes);
   const root = await mkdtemp(resolve(tmpdir(), "sd-launcher-lifecycle-"));
   const data = resolve(root, "data");
   let stop = async () => {};
@@ -158,6 +166,7 @@ async function launch(t: TestContext, modes: Partial<Record<Service, Mode>> = {}
   };
   const terminate = async (name: Service, code: number) => assert.equal((await call(name, `/owned/exit?code=${code}`, "POST")).status, 204);
   const gone = async (name: Service) => {
+    await release(name);
     await observe(() => call(name).then(() => false, () => true), stopped => stopped, `${name} stops accepting HTTP`);
   };
   const awaitUnhealthyProbe = (name: Service) => observe(() => readFile(resolve(data, `${name}.health`), "utf8").catch(() => ""),
@@ -225,7 +234,7 @@ test("a live control API exit becomes the Launcher exit code and drains both own
 
 test("a control API that exits before health stops already-started children and reports no ready banner", { timeout: 60_000 }, async t => {
   const stack = await launch(t, { api: "startup-exit" });
-  assert.deepEqual(await stack.ended, [1, null]);
+  assert.deepEqual(await stack.ended, [1, null], stack.log());
   assert.match(stack.log(), /control API and Desktop client exited before becoming healthy \(status 17\)/);
   assert.doesNotMatch(stack.log(), /ScienceDiscovery Desktop client is available/);
   await access(resolve(stack.data, "runner.health"));

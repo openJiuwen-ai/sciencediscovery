@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { directShellFailureContext, shellFailureDiagnostic, createShimWarningStreamFilter, stripShimCacheWarnings, resolvesToWindowsStorePythonAlias } from "./shell-diagnostics.js";
 
 const AVAILABLE = "Use an available command instead of retrying unchanged: python3 and cksum are on the sandbox PATH";
-const DIRECT = "Use an available command or a Python equivalent instead of retrying the same command unchanged";
+const DIRECT = "Use an available command or a Python equivalent instead of retrying the same command unchanged; if the tool lives outside PATH (for example under ~/.local/bin, ~/.cargo/bin, or /opt/local/bin), call it by absolute path";
 const WINDOWS = "On Windows managed Bash only cat, grep, head, sed, tail and wc are guaranteed; check_runner reports the rest.";
 
 test("command-not-found failures carry bounded recovery guidance", () => {
@@ -20,14 +20,14 @@ test("command-not-found failures carry bounded recovery guidance", () => {
   assert.equal(shellFailureDiagnostic(127, "bad command; rm -rf workspace: command not found\n"), undefined);
 });
 
-test("only a Seatbelt execution is told that /sbin tools resolve by name", () => {
-  // Seatbelt is the only provider whose PATH reaches /sbin (#2072).
+test("only a Seatbelt execution is told about macOS system and Homebrew PATH directories", () => {
+  // Seatbelt is the only sandbox provider whose PATH reaches macOS system,
+  // Homebrew, and Seatbelt-readable /etc/paths directories (#2072, #2969).
   assert.equal(
-    shellFailureDiagnostic(127, "/bin/bash: line 3: md5: command not found\n", "seatbelt")?.instruction,
-    `${AVAILABLE}, and on macOS /sbin tools such as md5 resolve by name. ${WINDOWS}`,
+    shellFailureDiagnostic(127, "/bin/bash: line 3: gh: command not found\n", "seatbelt")?.instruction,
+    `${AVAILABLE}, and on macOS installed tools in /usr/sbin, /sbin, /opt/homebrew/bin, /usr/local/bin, and Seatbelt-readable /etc/paths entries resolve by name (user-home tools such as ~/.local/bin or ~/.cargo/bin are outside the sandbox). ${WINDOWS}`,
   );
-  // A Bubblewrap sandbox has no /sbin. Told that md5 resolves by name, the
-  // model would retry the command that just failed.
+  // A Bubblewrap sandbox keeps /usr/bin:/bin only.
   for (const sandbox of ["bubblewrap", undefined] as const) {
     assert.equal(
       shellFailureDiagnostic(127, "/bin/bash: line 3: md5: command not found\n", sandbox)?.instruction,
@@ -38,12 +38,10 @@ test("only a Seatbelt execution is told that /sbin tools resolve by name", () =>
 });
 
 test("a direct execution is not told which tools are on a sandbox PATH", () => {
-  // Windows managed Bash, the POSIX host shell and the direct shell all run
-  // without a sandbox, so there is no sandbox PATH for python3 and cksum to be
-  // on. The direct shell keeps PATH=/usr/bin:/bin even on macOS, so the /sbin
-  // clause is left out as well.
+  // Direct executions run without a sandbox, so there is no sandbox PATH to
+  // cite; tell the model to use an absolute path for user-home/custom installs.
   assert.equal(
-    shellFailureDiagnostic(127, "/bin/bash: line 1: md5: command not found\n", "none")?.instruction,
+    shellFailureDiagnostic(127, "/bin/bash: line 1: uv: command not found\n", "none")?.instruction,
     `${DIRECT}. ${WINDOWS}`,
   );
 });

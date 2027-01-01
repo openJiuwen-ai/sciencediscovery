@@ -5,7 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,6 +36,29 @@ function writeFixture(rootDir: string, relativePath: string, content = "x = 1\n"
   const full = join(rootDir, ...relativePath.split("/"));
   mkdirSync(dirname(full), { recursive: true });
   writeFileSync(full, content);
+}
+
+function bundledNodeExecutable(home: string, platform: NodeJS.Platform = process.platform) {
+  return join(home, "bin", platform === "win32" ? "node.exe" : "node");
+}
+
+async function writeBundledNodeFixture(home: string, platform: NodeJS.Platform = process.platform) {
+  const executable = bundledNodeExecutable(home, platform);
+  await mkdir(dirname(executable), { recursive: true });
+  if (platform === "win32") {
+    await copyFile(process.execPath, executable);
+    return executable;
+  }
+  try {
+    await symlink(process.execPath, executable, "file");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // A Windows host without symlink privilege rejects the POSIX fixture link
+    // with EPERM; a regular copy still satisfies the fixture's path assertion.
+    if (code !== "EPERM" && code !== "EACCES" && code !== "ENOSYS" && code !== "ENOTSUP") throw error;
+    await copyFile(process.execPath, executable);
+  }
+  return executable;
 }
 
 test("worker pyc statistics classify startup and optional dependency packages", () => {
@@ -334,7 +357,7 @@ test("precompileWorkerBytecode writes runtime-neutral co_filenames that hit afte
       "sys.addaudithook(audit)",
       "sys.path.insert(0, sys.argv[1])",
       "import openai.m0 as mod",
-      "print(json.dumps({'filename': mod.hello.__code__.co_filename, 'cached': mod.__cached__, 'compiled': compiled}))",
+      "print(json.dumps({'filename': mod.hello.__code__.co_filename, 'cached': mod.__spec__.cached, 'compiled': compiled}))",
     ].join("\n"), sitePackages, sitePackages], {
       encoding: "utf8", env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1", PYTHONNOUSERSITE: "1" },
     });
@@ -426,6 +449,23 @@ test("packaging wiring applies the Worker timing patch and gates Worker bytecode
     /node scripts\/binary-release\/bundle-payload-hyperbot\.mjs/);
 });
 
+test("desktop launcher fixture creates the platform-specific node executable", async () => {
+  const temp = await mkdtemp(join(tmpdir(), "sd-hyperbot-desktop-node-"));
+  try {
+    const winHome = join(temp, "win32");
+    const posixHome = join(temp, "posix");
+    const winNode = await writeBundledNodeFixture(winHome, "win32");
+    const posixNode = await writeBundledNodeFixture(posixHome, "linux");
+    assert.equal(winNode, join(winHome, "bin", "node.exe"));
+    assert.equal(posixNode, join(posixHome, "bin", "node"));
+    assert.ok(existsSync(winNode), "win32 fixture must provide bin/node.exe");
+    assert.ok(existsSync(posixNode), "POSIX fixture must provide bin/node");
+    assert.ok(!existsSync(join(winHome, "bin", "node")), "win32 fixture must not create extensionless bin/node");
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+});
+
 test("desktop launcher tracks Worker stages and includes them in early-exit errors", async () => {
   const temp = await mkdtemp(join(tmpdir(), "sd-hyperbot-desktop-"));
   try {
@@ -437,11 +477,11 @@ test("desktop launcher tracks Worker stages and includes them in early-exit erro
       appId: "app", userId: "user", botId: "bot", token: "token", gatewayToken: "gateway", ownerToken: "owner",
       bindingFile, database: join(dataDir, "hyperbot", "hyperbot.sqlite"),
     };
-    await mkdir(join(home, "bin"), { recursive: true });
     await mkdir(join(server, "dist"), { recursive: true });
     await mkdir(join(server, "node_modules", "@hyperbot", "persistence"), { recursive: true });
     await mkdir(join(dataDir, "hyperbot"), { recursive: true });
-    await symlink(process.execPath, join(home, "bin", "node"));
+    const bundledNode = await writeBundledNodeFixture(home);
+    assert.ok(existsSync(bundledNode), `bundled launcher fixture missing ${bundledNode}`);
     await writeFile(bindingFile, JSON.stringify(binding));
     await writeFile(join(server, "package.json"), JSON.stringify({ name: "@hyperbot/server", type: "module" }));
     await writeFile(join(server, "node_modules", "@hyperbot", "persistence", "package.json"),

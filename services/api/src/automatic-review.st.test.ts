@@ -3,15 +3,20 @@ const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:requ
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import type { ArtifactReviewRun, ChatMessage, ReviewFeedback, ReviewerAuditTask, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { apiFixture, discoverOwnedModelTool, ownedHttp } from "./http.fixture.js";
 
 test("R2-CAPI-009 actual Native artifact declaration automatically admits a durable Quick review after the real quiet window", { timeout: 130_000 }, async context => {
   const planned: Array<{ id: string; name: string; arguments: Record<string, unknown> }> = [];
+  const discoveryAttempts = new WeakSet<object>();
   const modelRequests: string[] = [];
   const model = await ownedHttp(async (request, response) => {
     let input = ""; for await (const chunk of request) input += chunk;
-    if ((JSON.parse(input) as { stream?: boolean }).stream === false) { response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: '{"title":"Owned automatic review"}' }, finish_reason: "stop" }] })); return; }
-    modelRequests.push(input); const tool = planned.shift();
+    const body = JSON.parse(input) as { stream?: boolean };
+    if (body.stream === false) { response.setHeader("content-type", "application/json"); response.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: '{"title":"Owned automatic review"}' }, finish_reason: "stop" }] })); return; }
+    modelRequests.push(input);
+    const queued = planned[0];
+    const discovery = queued ? discoverOwnedModelTool(body as unknown as Record<string, unknown>, queued, discoveryAttempts) : undefined;
+    const tool = discovery ? { id: `owned-discover-${randomUUID()}`, ...discovery } : planned.shift();
     const delta = tool ? { role: "assistant", tool_calls: [{ index: 0, id: tool.id, type: "function", function: { name: tool.name, arguments: JSON.stringify(tool.arguments) } }] } : { role: "assistant", content: "The owned report is published." };
     response.setHeader("content-type", "text/event-stream");
     response.end(`data: ${JSON.stringify({ id: "owned-auto", object: "chat.completion.chunk", model: "owned-auto-model", choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: tool ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`);
@@ -55,7 +60,7 @@ test("R2-CAPI-009 actual Native artifact declaration automatically admits a dura
   const detail = await (await api.request(`/api/sessions/${sessionId}`)).json() as { messages: ChatMessage[] };
   const checkpoint = detail.messages.filter(value => value.id === finished.checkpointMessageId); assert.equal(checkpoint.length, 1); assert.equal(checkpoint[0]?.reviewerCheckpoint?.status, "completed");
   assert.equal(detail.messages.filter(value => value.id === completedRun.userMessageId).length, 1); assert.equal(detail.messages.filter(value => value.id === completedRun.assistantMessageId).length, 1);
-  assert.equal(modelRequests.length, 2, "Quick review spends no extra model turn and does not wake the lead Agent");
+  assert.equal(modelRequests.length, 3, "Only the lead declaration turn plus its deferred-tool discovery and final answer call the model; Quick review spends no extra model turn and does not wake the lead Agent");
   await api.stop(); await api.start();
   assert.deepEqual(await (await api.request(`/api/sessions/${sessionId}/artifact-reviews`)).json(), reviews);
   assert.deepEqual(await (await api.request(`/api/sessions/${sessionId}/review-feedback`)).json(), feedback);

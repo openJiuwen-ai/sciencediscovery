@@ -13,7 +13,7 @@
 // limitations under the License.
 
 import { randomUUID } from "node:crypto";
-import { filterTools, stripVisionImageMarkers, visionImageDataUrl, visionImageMarkers, type ToolFilterPolicy } from "@sciencediscovery/workspace";
+import { filterTools, filterToolsKeepingTaskCatalog, stripVisionImageMarkers, visionImageDataUrl, visionImageMarkers, type ToolFilterPolicy } from "@sciencediscovery/workspace";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { recordingStage, waitForRecording } from "./recording-wait.js";
@@ -31,9 +31,11 @@ import {
   isEmptyTerminalTurn,
   isModelInputTooLargeError,
   modelEndpointIdentity,
+  RetryBudget,
   streamModelTurn,
   type ModelClientPolicy,
   type ModelEndpoint,
+  type ModelRequestPurpose,
   type ModelTurn,
   type ModelUsage,
   type ModelWireDiagnostics,
@@ -563,6 +565,52 @@ const isExpiredCredentialError = (error: unknown, classification: string) =>
   && error.statusCode === 401
   && isInvalidTokenMessage(error.message);
 const finishReason = (turn: ModelTurn) => turn.truncated ? "length" : turn.toolCalls.length ? "tool_calls" : "stop";
+
+/** Read reasoning text from the normalized protocol shapes the model client returns. */
+function reasoningValueText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(reasoningValueText).join("");
+  if (!value || typeof value !== "object") return "";
+  const record = value as Record<string, unknown>;
+  for (const key of ["text", "content", "reasoning", "reasoning_content", "thinking", "summary"]) {
+    const text = reasoningValueText(record[key]);
+    if (text) return text;
+  }
+  return "";
+}
+
+/** Reasoning the provider returned only in its completed turn, without streaming deltas. */
+function completedTurnThinking(turn: ModelTurn): string {
+  const message = turn.assistantMessage as Record<string, unknown>;
+  const direct = [message.reasoning_content, message.reasoning, message.reasoning_details]
+    .map(reasoningValueText).find(Boolean);
+  if (direct) return direct;
+  const anthropic = Array.isArray(message.anthropic_content) ? message.anthropic_content : [];
+  const thinkingBlocks = anthropic.flatMap((block) => {
+    if (!block || typeof block !== "object" || (block as { type?: unknown }).type !== "thinking") return [];
+    const thinking = (block as { thinking?: unknown }).thinking;
+    return typeof thinking === "string" ? [thinking] : [];
+  }).join("");
+  if (thinkingBlocks) return thinkingBlocks;
+  const items = Array.isArray(message.response_items) ? message.response_items : [];
+  return items.flatMap((item) => {
+    if (!item || typeof item !== "object" || (item as { type?: unknown }).type !== "reasoning") return [];
+    const reasoning = reasoningValueText((item as { summary?: unknown }).summary
+      ?? (item as { content?: unknown }).content);
+    return reasoning ? [reasoning] : [];
+  }).join("");
+}
+
+/** Keep the complete reasoning text, extending a streamed prefix with the completed turn when needed. */
+function completionThinking(streamed: string, turn: ModelTurn): string {
+  const completed = completedTurnThinking(turn);
+  if (!completed) return streamed;
+  if (!streamed) return completed;
+  if (completed.startsWith(streamed)) return completed;
+  if (streamed.startsWith(completed)) return streamed;
+  // The two shapes differ only in representation; the streamed text was already shown.
+  return streamed;
+}
 /** Which recovery attempt a request is, from the feedback Swarm's recovery boundary appended last. */
 const recoveryAttemptOf = (body: ChatRequest) => {
   const latest = body.messages?.at(-1);
@@ -618,6 +666,9 @@ export const MODEL_RESPONSE_ID_HEADER = "x-sciencediscovery-response-id";
 export interface ModelGatewayLifecycle {
   /** Execution ceiling, applied to native SDK tools as well as host tools. */
   toolPolicy?: ToolFilterPolicy;
+  /** Compact task executors keep the deferred list_specialists catalog permitted
+   *  alongside task even when an allowlist names task but not the catalog tool. */
+  keepTaskCatalogWithTask?: boolean;
   progress(): void;
   onTextDelta?(delta: string): void;
   onThinkingDelta?(delta: string): void;
@@ -802,6 +853,17 @@ export function prepareModelGateway(
     }
     let translated: ReturnType<typeof toModelRequest>;
     let requestPolicy = policy;
+    // #3170: one resend allowance for this whole gateway request. The transport's
+    // pre-stream retries, the empty-turn replay and the interrupted-stream replay
+    // below all draw from it, so `modelRequestRetries: N` means at most N resends.
+    const retryBudget = new RetryBudget(policy.maxRetries);
+    // #3170: set when the interrupted-stream replay gives up on a failure it
+    // would otherwise resend — because the turn already exposed text, or because
+    // the replay's own ceiling was reached — without consulting the budget. The
+    // budget may then still show room, so the failure mapping at the end of this
+    // request needs this to answer 400 instead of a 5xx the Swarm client would
+    // resend as a fresh request with a fresh budget.
+    let replayDeclined = false;
     let requestEndpoint = endpoint;
     try {
       const unsupported = Object.keys(body).filter(k => !["model", "messages", "stream", "tools", "max_tokens", "max_completion_tokens", "temperature", "top_p", "thinking", "reasoning_split", "enable_thinking", "reasoning", "tool_choice", "parallel_tool_calls", "stream_options", "n"].includes(k));
@@ -860,16 +922,23 @@ export function prepareModelGateway(
       ? await attachRegisteredVisionImages(requestHistory)
       : { history: requestHistory, injectedMessages: [] as HistoryMessage[] };
     const visionHistory = vision.history;
-    const permitted = (name: string) => !lifecycle?.toolPolicy?.disallowed?.includes(name)
-      && (lifecycle?.toolPolicy?.allowed == null || lifecycle.toolPolicy.allowed.includes(name));
-    translated.tools = filterTools(translated.tools, lifecycle?.toolPolicy);
+    const filterGatewayTools = (tools: WireToolSpec[]) => lifecycle?.keepTaskCatalogWithTask === true
+      ? filterToolsKeepingTaskCatalog(tools, { toolPolicy: lifecycle?.toolPolicy, compactFixedPrompt: true })
+      : filterTools(tools, lifecycle?.toolPolicy);
+    const permitted = (name: string) => lifecycle?.keepTaskCatalogWithTask === true && name === "list_specialists"
+      ? filterToolsKeepingTaskCatalog([{ name: "task" }, { name }], {
+        toolPolicy: lifecycle?.toolPolicy, compactFixedPrompt: true,
+      }).some(tool => tool.name === name)
+      : !lifecycle?.toolPolicy?.disallowed?.includes(name)
+        && (lifecycle?.toolPolicy?.allowed == null || lifecycle.toolPolicy.allowed.includes(name));
+    translated.tools = filterGatewayTools(translated.tools);
     const exposed = lifecycle?.exposeTools?.(translated.tools, translated.systemPrompt, requestHistory);
     const systemPrompt = exposed?.systemPrompt ?? translated.systemPrompt;
     const systemVolatileSuffix = exposed?.systemVolatileSuffix;
     const effectiveSystemPrompt = systemVolatileSuffix
       ? (systemPrompt ? `${systemPrompt}\n\n${systemVolatileSuffix}` : systemVolatileSuffix)
       : systemPrompt;
-    const tools = filterTools(exposed?.tools ?? translated.tools, lifecycle?.toolPolicy);
+    const tools = filterGatewayTools(exposed?.tools ?? translated.tools);
     const history = lifecycle?.historyPrefix?.length ? [...lifecycle.historyPrefix, ...visionHistory] : visionHistory;
     // Task-history eviction must protect the real task anchor separately from
     // messages this gateway appended itself as trailing user instructions.
@@ -880,16 +949,22 @@ export function prepareModelGateway(
     const usePromptCache = !auxiliary && promptCacheEnabled()
       && Boolean(lifecycle?.promptCacheKey || systemVolatileSuffix);
     const turnSystemPrompt = usePromptCache ? systemPrompt : effectiveSystemPrompt;
+    // #3170: the gateway already tells auxiliary traffic apart for prompt
+    // caching and review feedback. Carry that verdict to the upstream wire so
+    // an RL training gateway can exclude it too (`x-sd-request-purpose`).
+    const requestPurpose: ModelRequestPurpose = auxiliary ? "compaction" : "main";
     const turnPolicy: ModelClientPolicy = usePromptCache
       ? {
         ...requestPolicy,
+        requestPurpose,
+        retryBudget,
         promptCache: {
           ...(lifecycle?.promptCacheKey ? { promptCacheKey: lifecycle.promptCacheKey } : {}),
           anthropicBreakpoints: true,
           ...(systemVolatileSuffix ? { systemVolatileSuffix } : {}),
         },
       }
-      : requestPolicy;
+      : { ...requestPolicy, requestPurpose, retryBudget };
     // The Adapter sends the original prompt to the SDK. Add feedback on the
     // model wire only, so a consumed diagnostic cannot reappear in saved history.
     const feedback = auxiliary ? undefined : [
@@ -943,6 +1018,26 @@ export function prepareModelGateway(
     }
     // The legacy default-model route selects the latest active endpoint, not
     // necessarily the owner of its housekeeping work. It cannot renew a run.
+    // #3170: a run that disabled auxiliary calls gets none from this executor
+    // either. Swarm housekeeping/compaction and Hyperbot context-compaction are
+    // answered locally with an empty completion, so no upstream request is made.
+    // This runs before the per-request controller and abort listener are set up,
+    // so a suppressed request leaves nothing attached to the run's signal.
+    if (auxiliary && policy.disableAuxiliaryCalls) {
+      const id = `chatcmpl-${randomUUID()}`;
+      console.info(`[model-gateway] auxiliary model request suppressed request=${id} kind=${housekeeping ? "housekeeping" : "compaction"}`);
+      if (body.stream) {
+        response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        response.end(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", model: endpoint.model, created: Math.floor(Date.now() / 1000), choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+      } else {
+        response.writeHead(200, { "content-type": "application/json" });
+        response.end(JSON.stringify({
+          id, object: "chat.completion", created: Math.floor(Date.now() / 1000), model: endpoint.model,
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "" } }],
+        }));
+      }
+      return;
+    }
     const progress = () => { if (!housekeeping) lifecycle?.progress(); };
     const observed = auxiliary ? undefined : observer;
     const controller = new AbortController();
@@ -1143,8 +1238,11 @@ export function prepareModelGateway(
       // The bounded replay of an empty terminal turn is shared with the native
       // model client; the gateway only adds its own request log and its own
       // separate budget for interrupted streams below.
+      // #3170: the replay draws from the same resend allowance as the transport
+      // retries and the interrupted-stream replay, so the run's budget is one cap.
       const replay = new EmptyTurnReplay(controller.signal, {
         enabled: !auxiliary,
+        budget: retryBudget,
         onRetry: ({ attempt, maxRetries, classification, delayMs }) => {
           streamRetryErrors.push(classification);
           console.warn(`[model-gateway] retrying an empty terminal model turn request=${id} classification=${classification} attempt=${attempt}/${maxRetries} delayMs=${delayMs}`);
@@ -1155,14 +1253,18 @@ export function prepareModelGateway(
         try {
           if (!auxiliary) lifecycle?.onRequest?.({ tools, systemPrompt: effectiveSystemPrompt, responseId: call?.responseId, deferredToolNames: exposed?.deferredToolNames ?? [] });
           let thinking = "";
-          const turn = await streamer(requestEndpoint, turnSystemPrompt, turnHistory, tools, turnPolicy, controller.signal, replay.callbacksFor(attempt, {
+          // #3170: every attempt of this gateway request — the HTTP-level resends inside
+          // the model client and the mid-stream replays below — carries one stable
+          // `x-request-id`, so a training gateway can recognise a resend of a turn
+          // it already answered instead of producing a second answer.
+          const turn = await streamer(requestEndpoint, turnSystemPrompt, turnHistory, tools, { ...turnPolicy, requestId: id }, controller.signal, replay.callbacksFor(attempt, {
             ...callbacks,
             onThinkingDelta: (delta) => {
               if (observed) thinking += delta;
               callbacks.onThinkingDelta?.(delta);
             },
           }));
-          completedThinking = thinking;
+          completedThinking = completionThinking(thinking, turn);
           return turn;
         } catch (error) {
           // A model stream can fail after sending hidden reasoning or partial
@@ -1196,10 +1298,26 @@ export function prepareModelGateway(
               continue;
             }
           }
-          if (attempt >= MAX_STREAM_RETRIES || auxiliary || !["network", "timeout"].includes(classification) || state.text) throw error;
+          // #3170: the run's retry budget caps the mid-stream replays too. A replay
+          // of an interrupted stream is another send of the same turn, so a rollout
+          // that pinned `modelRequestRetries: 0` must not get one here either. The
+          // replay spends from the same allowance the transport retries and the
+          // empty-turn replay draw from, so the layers add up instead of multiplying.
+          const streamRetryLimit = Math.min(MAX_STREAM_RETRIES, requestPolicy.maxRetries);
+          if (auxiliary || !["network", "timeout"].includes(classification)) throw error;
+          if (attempt >= streamRetryLimit || state.text) {
+            // Giving up here is not the budget's verdict: a turn that already
+            // exposed text cannot be replayed without answering twice, and the
+            // ceiling above is the gateway's own bound, not the run's. Either
+            // way no layer will resend this turn, so remember that for the
+            // failure mapping — the budget itself may still show room.
+            replayDeclined = true;
+            throw error;
+          }
+          if (!retryBudget.take()) throw error;
           streamRetryErrors.push(classification);
           const delayMs = 250 * 2 ** attempt;
-          console.warn(`[model-gateway] retrying an interrupted model stream request=${id} attempt=${attempt + 1}/${MAX_STREAM_RETRIES} delayMs=${delayMs}`);
+          console.warn(`[model-gateway] retrying an interrupted model stream request=${id} attempt=${attempt + 1}/${streamRetryLimit} delayMs=${delayMs}`);
           await new Promise<void>((resolve, reject) => {
             const timer = setTimeout(resolve, delayMs);
             controller.signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("aborted")); }, { once: true });
@@ -1519,19 +1637,44 @@ export function prepareModelGateway(
         lastStreamFailure = { requestId: id, classification, contextWindowExceeded: true as const };
       }
       trace(controller.signal.aborted ? "cancelled" : "error", true);
+      // #3170: when the run's resend allowance is spent and this failure is one
+      // the transport would have retried — a connection error, a timeout, a
+      // provider 5xx or 429 — the budget is exhausted. The gateway honours that,
+      // but the Swarm side speaks OpenAI and retries 5xx answers on its own,
+      // which would mint a fresh gateway request with a fresh budget and resend
+      // the turn the run asked not to resend. A 4xx is the one status the client
+      // will not retry, so report the exhausted budget as a non-retryable
+      // request failure with an explicit code, whatever the wire failure was.
+      // An empty-terminal-turn replay only runs when the gateway wanted to resend
+      // the turn. Once it gives up — because the shared budget refused the replay,
+      // or because the replay's own bound was reached first for a larger budget —
+      // the turn is over for this run; a 5xx here would let the client restart it
+      // with a fresh budget, so that exhaustion is non-retryable on its own. The
+      // same holds for an interrupted stream the gateway declined to replay
+      // because the turn had already exposed text, or because its own replay
+      // ceiling was reached while the budget still had room.
+      const emptyTurnExhausted = failure instanceof EmptyTurnRecoveryExhaustedError;
+      const retryableFailure = ["network", "timeout"].includes(classifyModelWireError(failure))
+        || (failure instanceof ModelRequestError && (failure.statusCode === 429 || failure.statusCode >= 500));
+      const budgetExhausted = !auxiliary
+        && !(failure instanceof ContextWindowExceededError)
+        && (emptyTurnExhausted
+          || (retryableFailure && (replayDeclined || retryBudget.refused || retryBudget.consumed >= retryBudget.maxRetries)));
       const status = failure instanceof ContextWindowExceededError ? 400
+        : budgetExhausted ? 400
         : failure instanceof ModelRequestError && failure.statusCode >= 400 && failure.statusCode < 600 ? failure.statusCode : 502;
       const original = failure instanceof Error ? failure.message : String(failure);
       const message = [requestEndpoint.apiToken, endpoint.apiToken].reduce<string>(
         (text, token) => token ? text.split(token).join("[redacted]") : text, original,
       );
       if (!auxiliary && !controller.signal.aborted) lifecycle?.onFailure?.(message);
+      const code = contextWindowExceeded ? "context-window-exceeded" : budgetExhausted ? "retry-budget-exhausted" : undefined;
       if (response.headersSent) {
         // Mid-stream: tell the client the way OpenAI does, then stop.
-        response.write(`data: ${JSON.stringify({ error: { message, type: "model_gateway_error", ...(contextWindowExceeded ? { code: "context-window-exceeded" } : {}) } })}\n\n`);
+        response.write(`data: ${JSON.stringify({ error: { message, type: "model_gateway_error", ...(code ? { code } : {}) } })}\n\n`);
         response.end();
       } else {
-        fail(status, message, contextWindowExceeded ? "context-window-exceeded" : undefined);
+        fail(status, message, code);
       }
     } finally {
       active.delete(id);

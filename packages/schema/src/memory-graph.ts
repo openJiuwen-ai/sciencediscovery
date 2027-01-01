@@ -203,6 +203,8 @@ export interface MemoryGraphTraceNode {
   /** 该节点正文内容的 CAS hash(Artifact: content_hash; Code: code_hash)。
    * 无正文 hash 的 label(Task/ToolCall/ResearchGoal/…) 省略此字段。 */
   contentHash?: string;
+  /** Artifact 节点解析到的版本号(其他 label 省略此字段)。 */
+  version?: number;
 }
 
 /**

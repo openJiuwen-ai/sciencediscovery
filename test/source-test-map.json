@@ -1243,6 +1243,11 @@
           "source": "apps/desktop/tests/model-form-combo.test.tsx",
           "layer": "ut",
           "complexity": "C3"
+        },
+        {
+          "source": "apps/desktop/tests/model-form-secret.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
@@ -6330,6 +6335,23 @@
       ]
     },
     {
+      "source": "services/api/src/runs/final-reply.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/final-reply.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/runs/final-reply.st.test.ts",
+          "layer": "st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/runs/idle-deadline.ts",
       "risk": "P2",
       "owner": "api",
@@ -6355,6 +6377,23 @@
           "source": "services/api/src/session-list-active-run.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/runs/model-call-policy.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/model-call-policy.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/runs/model-call-policy.st.test.ts",
+          "layer": "st",
+          "complexity": "C3"
         }
       ]
     },
@@ -6803,6 +6842,23 @@
         },
         {
           "source": "services/launcher/src/payload-system.test.ts",
+          "layer": "st",
+          "complexity": "C3"
+        }
+      ]
+    },
+    {
+      "source": "services/launcher/src/local-service.ts",
+      "risk": "P1",
+      "owner": "launcher",
+      "tests": [
+        {
+          "source": "services/launcher/src/local-service.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/launcher/src/run-serve.st.test.ts",
           "layer": "st",
           "complexity": "C3"
         }
@@ -7275,6 +7331,18 @@
       ]
     },
     {
+      "source": "services/runner/src/system-path.ts",
+      "risk": "P1",
+      "owner": "runner",
+      "tests": [
+        {
+          "source": "services/runner/src/system-path.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/runner/src/version.ts",
       "risk": "P1",
       "owner": "runner",
@@ -7365,6 +7433,18 @@
           "source": "packages/schema/src/workspace-ignore.test.ts",
           "layer": "ut",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/subagent-continuation.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/subagent-continuation.test.ts",
+          "layer": "ut",
+          "complexity": "C1"
         }
       ]
     }

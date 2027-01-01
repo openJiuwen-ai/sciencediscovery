@@ -292,7 +292,9 @@ test('Nightly requires installed Windows L4 and L5 using the existing installer'
   for (const suite of [l4, l5]) {
     assert.match(suite, /download-artifact@v4\n        with:\n          name: windows-desktop-installer/);
   }
-  assert.match(l4, /run-packaged-smoke\.mjs --installer/);
+  assert.match(l4, /pnpm\/action-setup@/);
+  assert.match(l4, /pnpm install --frozen-lockfile[\s\S]*pnpm --filter "@sciencediscovery\/api\.\.\." build[\s\S]*run-packaged-smoke\.mjs --installer/,
+    'Windows L4 must build the offline M07 Store and CAS dependencies before running the installed client');
   assert.match(l5, /needs: windows-l4/);
   assert.match(l5, /environment: nightly-research/);
   assert.match(l5, /run-packaged-smoke\.mjs --l5 --installer/);

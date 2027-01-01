@@ -49,8 +49,13 @@ export function packagePreview(client: ApiClient, project: string, session: stri
   if (files) { params.set("customFiles", "1"); files.forEach(path => params.append("filePath", path)); }
   return client.request<PackagePreview>(`${projectPath(project)}/preview?${params}`);
 }
-export function inspectPackage(client: ApiClient, project: string, file: Blob) {
-  return client.request<PackageInspection>(`${projectPath(project)}/inspect`, { method: "POST", body: file, headers: { "content-type": "application/octet-stream" } });
+export function inspectPackage(client: ApiClient, project: string, file: Blob, signal?: AbortSignal) {
+  return client.request<PackageInspection>(`${projectPath(project)}/inspect`, { method: "POST", body: file, headers: { "content-type": "application/octet-stream" }, signal });
+}
+/** Give back a finished inspection the dialog is closing without importing. */
+export function discardInspection(client: ApiClient, project: string, inspectionChecksum: string) {
+  const query = new URLSearchParams({ inspectionChecksum });
+  return client.request<{ discarded: boolean }>(`${projectPath(project)}/inspect?${query}`, { method: "DELETE" });
 }
 export async function importPackage(client: ApiClient, project: string, file: Blob, inspectionChecksum?: string): Promise<{ importedSessionIds: string[]; omissions?: string[]; alreadyImported?: boolean; duplicateInProject?: boolean }> {
   const query = inspectionChecksum ? `?inspectionChecksum=${encodeURIComponent(inspectionChecksum)}` : "";

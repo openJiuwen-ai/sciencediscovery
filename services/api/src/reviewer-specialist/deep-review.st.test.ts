@@ -617,6 +617,32 @@ test("R-ST-05 main-run review_checkpoint keeps a JSON-only Deep Session at Quick
   }
 });
 
+test("R-ST-06 per-run inference override applies to both the main Agent run and its Deep Reviewer", async (context) => {
+  const f = await fixture(context, { report: NUMERIC_EVIDENCE_REPORT });
+  await f.ok(`${f.path}/settings`, { modelId: f.model.id, reviewModelId: f.reviewModel.id }, "PUT", 200);
+  const run = await f.ok<SessionRun>(`${f.path}/runs`, {
+    content: "Use the Reviewer Specialist to run a Deep review of the fixed report. Work in the main Agent.",
+    inferenceOverride: {
+      apiToken: "override-token",
+      baseUrl: `${f.reviewModel.baseUrl}/override`,
+      model: "override-model",
+    },
+  });
+  await f.waitRun(run.id);
+
+  assert.equal(f.modelRequests.A.length, 0, "the per-run override replaces the main Agent model endpoint");
+  assert.ok(f.modelRequests.B.length > 0, "the per-run override routes main and Reviewer calls to the override endpoint");
+  assert.ok(f.modelRequests.B.every((request) => request.model === "override-model"),
+    "every model call in the run sends the override model name");
+  assert.ok(f.modelRequests.B.some((request) => transcriptOf(request).includes('<reviewer-skill id="citation-reviewer"')),
+    "the Deep Reviewer follows the same per-run override as the main Agent");
+  assert.deepEqual(new Set(f.modelAuthorizations.B), new Set(["Bearer override-token"]));
+  const stored = (await f.ok<ArtifactReviewRun[]>(`${f.path}/artifact-reviews`))
+    .find((item) => item.artifactVersionId === f.version.id);
+  assert.equal(stored?.reviewLevel, "deep");
+  assert.equal(stored?.smartStatus, "completed");
+});
+
 test("manual Deep reviewer workspace carries disabled selected custom MCP sources", async (context) => {
   const f = await fixture(context, { executor: "jiuwenswarm" });
   const disabled = await f.ok<{ id: string; name: string }>("/api/mcp/servers", {

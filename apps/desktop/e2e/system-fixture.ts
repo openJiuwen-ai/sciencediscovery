@@ -158,11 +158,21 @@ export const test = base.extend<{
         const provisioner = resolve(directory, "owned-micromamba-barrier.sh");
         const micromamba = productEnvironment.ROUND2_MICROMAMBA ?? process.env.ROUND2_MICROMAMBA ?? resolve(homedir(), ".cache", "sd-st-micromamba");
         if (science) await writeFile(provisioner, `#!/bin/sh\ncase " $* " in *" create "*) while ! test -f "$SD_TEST_SETUP_RELEASE"; do sleep 0.1; done;; esac\nexec "$ROUND2_MICROMAMBA" "$@"\n`, { mode: 0o700 });
-        const config = { authToken: runnerToken, dataDir: data, host: "127.0.0.1", port: runnerPort, sandboxProvider: "bubblewrap", bwrapPath: "/usr/bin/bwrap", scientificEnvsEnabled: science, ...(science ? { scientificAllowedChannels: ["conda-forge"], provisionerPath: provisioner } : {}), execTimeoutMs: 0, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 100_000_000, npuBrokerEnabled: false };
+        const config = {
+          authToken: runnerToken, dataDir: data, host: "127.0.0.1", port: runnerPort, sandboxProvider: "bubblewrap", bwrapPath: "/usr/bin/bwrap",
+          scientificEnvsEnabled: science,
+          ...(science ? {
+            scientificAllowedChannels: ["conda-forge"], provisionerPath: provisioner,
+            scientificPackageCacheDir: process.env.ROUND2_CONDA_CACHE || undefined,
+          } : {}),
+          execTimeoutMs: 0, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 100_000_000, npuBrokerEnabled: false,
+        };
         const secondary = secondaryPort ? `const secondary = await startRunnerServer(${JSON.stringify({ ...config, dataDir: resolve(directory, "second-runner"), port: secondaryPort, scientificEnvsEnabled: false })});\n` : "";
         await writeFile(bootstrap, `import { startRunnerServer } from ${JSON.stringify(pathToFileURL(resolve(root, "services/runner/dist/server.js")).href)};\nconst server = await startRunnerServer(${JSON.stringify(config)});\n${secondary}for (const signal of ["SIGTERM", "SIGINT"]) process.once(signal, () => { ${secondaryPort ? "secondary.closeAllConnections(); secondary.close();" : ""} server.closeAllConnections(); server.close(() => process.exit(0)); });\n`);
         await runnerSlot?.release(); await secondarySlot?.release();
-        runnerChild = start([bootstrap], root, { ROUND2_MICROMAMBA: micromamba, SD_TEST_SETUP_RELEASE: setupRelease });
+        runnerChild = start([bootstrap], root, {
+          ROUND2_MICROMAMBA: micromamba, SD_TEST_SETUP_RELEASE: setupRelease,
+        });
         await ready(`${runnerOrigin}/health`, runnerChild, { authorization: `Bearer ${runnerToken}` });
         expect(await (await fetch(`${runnerOrigin}/health`, { headers: { authorization: `Bearer ${runnerToken}` } })).json()).toMatchObject({ sandbox: "bubblewrap" });
       }

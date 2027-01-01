@@ -1,0 +1,118 @@
+diff --git a/apps/desktop/e2e/m07-gap-issue-13-sessions-failure.spec.ts b/apps/desktop/e2e/m07-gap-issue-13-sessions-failure.spec.ts
+new file mode 100644
+index 000000000..1dd1bddb2
+--- /dev/null
++++ b/apps/desktop/e2e/m07-gap-issue-13-sessions-failure.spec.ts
+@@ -0,0 +1,112 @@
++// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++/**
++ * E2E-META
++ * Purpose: Strict gap candidate (G-M07-13): a failed project-session-list read while opening an artifact must not be presented as a deleted source Session.
++ * Steps:
++ *   1. Open a report whose artifact citation points to a version in the same Session.
++ *   2. Fail the project Session list route and open the artifact dialog.
++ *   3. Assert the dialog does not label the source Session as deleted on a read failure.
++ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
++ * Type: mocked
++ * LLM: none
++ * WebSearch: none
++ * PaperSources: none
++ * MCP: none
++ * OtherExternal: none
++ * Credentials: fixture access token only
++ * CostSideEffects: isolated browser state only
++ */
++
++import { expect, test, type JsonRecord } from "@playwright/test";
++
++import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSessionWithTranscript } from "./fixtures.js";
++
++const SESSION = "session-1";
++const TITLE = "来源会话标题";
++
++function artifactOutput(artifactId: string, name: string, versionId: string, version: number, references?: JsonRecord[]): JsonRecord {
++  return {
++    artifact: {
++      createdAt: "2026-10-01T08:00:00.000Z",
++      createdInSessionId: SESSION,
++      createdInSessionTitle: TITLE,
++      currentVersion: version,
++      id: artifactId,
++      kind: artifactId === "artifact-report" ? "markdown" : "table",
++      logicalName: name,
++      name,
++      origin: "run",
++      projectId: "project-1",
++      sessionId: SESSION,
++      updatedAt: "2026-10-01T09:00:00.000Z",
++    },
++    version: {
++      artifactId,
++      content: { hash: `sha256:${versionId}`, size: 20 },
++      createdAt: "2026-10-01T09:00:00.000Z",
++      executionRunIds: [],
++      id: versionId,
++      inputArtifactVersionIds: [],
++      mediaType: artifactId === "artifact-report" ? "text/markdown" : "text/csv",
++      projectId: "project-1",
++      ...(references === undefined ? {} : { references }),
++      sessionId: SESSION,
++      sourcePath: `/runs/${versionId}/${name}`,
++      version,
++    },
++  };
++}
++
++test("G-M07-13 a Session list read failure is not shown as a deleted source Session", async ({ page }) => {
++  test.setTimeout(60_000);
++  await page.setViewportSize({ height: 900, width: 1280 });
++  await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [TOKEN_STORAGE_KEY, TOKEN] as const);
++  const data = artifactOutput("artifact-data", "结果.csv", "data-v1", 1);
++  const report = artifactOutput("artifact-report", "report.md", "report-v1", 1, [
++    { id: "artifact-data", kind: "artifact", label: "artifact1", version: 1 },
++  ]);
++  await installMockApi(page, {
++    artifactContents: { "data-v1": "样品,值\nA,旧值\n", "report-v1": "# 报告\n\n见 [artifact1]。\n" },
++    artifactVersions: {
++      [`${SESSION}|artifact-data`]: [data.version],
++      [`${SESSION}|artifact-report`]: [report.version],
++    },
++    artifactsBySession: { [SESSION]: [report, data] },
++    sessions: [makeSessionWithTranscript({ id: SESSION, title: TITLE })],
++  });
++  let failList = false;
++  await page.route(/\/api\/projects\/[^/]+\/sessions(?:\?|$)/u, async (route) => {
++    if (!failList) { await route.fallback(); return; }
++    await route.fulfill({ contentType: "application/json", status: 500, body: JSON.stringify({ error: "session list unavailable" }) });
++  });
++  await page.goto("/");
++  await expect(page.locator("#composer-textarea")).toBeVisible();
++  await page.locator(".side-session-name", { hasText: TITLE }).click();
++  await expect(page.locator(".task-head-title")).toHaveText(TITLE);
++  const panel = page.locator(".workspace-panel");
++  if (!(await panel.isVisible().catch(() => false))) await page.getByRole("button", { name: "工作区面板" }).click();
++  await panel.getByRole("tab", { name: "产物" }).click();
++  await panel.getByRole("button", { name: "report.md" }).click();
++  await expect(panel.locator(".graph-chip").filter({ hasText: "artifact1" })).toBeVisible();
++  failList = true;
++  await panel.locator(".graph-chip").filter({ hasText: "artifact1" }).first().click();
++  const dialog = page.locator(".artifact-dialog");
++  await expect(dialog).toBeVisible();
++  await expect(dialog.locator("h2")).toHaveText("结果.csv");
++  const source = dialog.locator(".artifact-dialog-source");
++  await expect(source).toBeVisible();
++  await expect(source).not.toContainText("已删除会话");
++});

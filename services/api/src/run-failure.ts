@@ -222,3 +222,36 @@ export function runFailureMessage(error: unknown): string {
   const text = String(error ?? "").trim();
   return text || "Agent run failed";
 }
+
+/**
+ * The run stopped because it reached the maximum number of model turns. The
+ * optional Hyperbot executor reports this as prose today (`Agent exceeded
+ * maxTurns=N`); there is no typed failure code for it in this baseline, so the
+ * sentence is what identifies the class. A stable `max_turns` code is tracked
+ * separately and will replace this match.
+ */
+export function isTurnLimitFailure(error: unknown): boolean {
+  return runFailureMessage(error).toLowerCase().includes("agent exceeded maxturns=");
+}
+
+/**
+ * The model was cut off by its output limit and no executor recovered it. Each
+ * executor reports this as a failure with its own sentence (the native agent and
+ * Swarm say "unrecovered output limit", Hyperbot says the model "reached its
+ * output limit"), so the shared phrase is what identifies the class.
+ */
+export function isOutputTruncationFailure(error: unknown): boolean {
+  return runFailureMessage(error).toLowerCase().includes("output limit");
+}
+
+/**
+ * The `stopReason` for a `run.failed` event. Two failure classes name the kind
+ * of end the run had rather than a defect: the agent ran out of turns
+ * (`turn_limit`), or the model was cut off by its output limit
+ * (`token_truncated`). Everything else is `failure`.
+ */
+export function stopReasonOfFailure(error: unknown): "failure" | "turn_limit" | "token_truncated" {
+  if (isTurnLimitFailure(error)) return "turn_limit";
+  if (isOutputTruncationFailure(error)) return "token_truncated";
+  return "failure";
+}

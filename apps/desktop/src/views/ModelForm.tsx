@@ -510,6 +510,7 @@ export function ModelForm({
   testLabel,
   trailingAction,
 }: Props) {
+  const apiKeyId = useId();
   const [presetId, setPresetId] = useState<string>(presets[0]?.id ?? CUSTOM);
   const preset = presets.find((candidate) => candidate.id === presetId);
   const custom = preset === undefined;
@@ -858,16 +859,17 @@ export function ModelForm({
         />
       </label>
 
-      <label className="field">
-        <span className="field-label">
+      <div className="field">
+        <label className="field-label" htmlFor={apiKeyId}>
           {TEXT.wizard.provider.apiKey}
           {tokenOptional ? <span className="opt">{TEXT.wizard.optional}</span> : null}
-        </span>
+        </label>
         <span className="field-secret">
           <input
             autoComplete="off"
             className="field-input"
             disabled={busy !== ""}
+            id={apiKeyId}
             onChange={(event) => {
               setApiKey(event.target.value);
               invalidate();
@@ -882,6 +884,7 @@ export function ModelForm({
             value={apiKey}
           />
           <button
+            aria-label={revealed ? TEXT.wizard.provider.conceal : TEXT.wizard.provider.reveal}
             className="field-secret-toggle"
             onClick={() => setRevealed((current) => !current)}
             type="button"
@@ -889,7 +892,7 @@ export function ModelForm({
             {revealed ? TEXT.wizard.provider.conceal : TEXT.wizard.provider.reveal}
           </button>
         </span>
-      </label>
+      </div>
 
       <div className="field">
         <span className="field-label">{TEXT.wizard.provider.model}</span>

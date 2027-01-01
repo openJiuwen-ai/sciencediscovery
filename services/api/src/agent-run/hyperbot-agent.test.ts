@@ -638,7 +638,7 @@ test("run_contract is a systemPromptTail, not part of the stable systemPrompt", 
   }
 });
 
-test("a mounted connector stays first-turn visible while an unauthorized one is a discoverable placeholder", async () => {
+test("mounted connectors follow discovery while an unauthorized one is a discoverable placeholder", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "sd-connector-visibility-"));
   const unused = async () => { throw new Error("this test only assembles tools"); };
   const routing = { keywords: [], mode: "off" as const, priority: 0 };
@@ -665,8 +665,8 @@ test("a mounted connector stays first-turn visible while an unauthorized one is 
     }, new AbortController().signal, () => {});
     try {
       const byName = Object.fromEntries(tools.catalog.map(tool => [tool.name, tool.discover]));
-      // The user mounted arXiv, so hiding its tools behind tool_search buys nothing.
-      assert.equal(byName.mcp__arxiv__search, undefined, "a mounted connector is first-turn visible");
+      // Mounted connectors follow the shared discovery policy to keep first-turn schemas small.
+      assert.equal(byName.mcp__arxiv__search, true, "a mounted connector stays discoverable via tool_search");
       // PubMed is enabled but unauthorized: searchable, never eager, never runnable.
       assert.equal(byName.mcp__pubmed__search, true, "an unauthorized connector stays discoverable");
       const placeholder = tools.catalog.find(tool => tool.name === "mcp__pubmed__search");
@@ -680,8 +680,8 @@ test("a mounted connector stays first-turn visible while an unauthorized one is 
       const mounted = await tools.execute({ callId: "a1", modelToolCallId: "a1", name: "mcp__arxiv__search", parameters: {} });
       assert.equal(mounted.ok, true);
       assert.ok(tools.deferredNames().has("mcp__pubmed__search"));
-      assert.ok(!tools.deferredNames().has("mcp__arxiv__search"));
-      assert.deepEqual([...tools.deferredNames()].sort(), ["mcp__pubmed__search", "mcp_readiness", "mcp_recovered_call"]);
+      assert.ok(tools.deferredNames().has("mcp__arxiv__search"));
+      assert.deepEqual([...tools.deferredNames()].sort(), ["mcp__arxiv__search", "mcp__pubmed__search", "mcp_readiness", "mcp_recovered_call"]);
       assert.match(tools.systemPrompt, /list:all/, "Hyperbot provides the names when the model browses the catalog");
       assert.doesNotMatch(tools.systemPrompt, /mcp__pubmed__search/, "the product prompt does not duplicate the catalog");
     } finally {
@@ -721,8 +721,10 @@ test("the tools an Agent's instructions name are on its first turn, and only for
     try {
       const unlisted = await prepareHyperbotTools({ config, ...reportWriter, extraTools, sessionId: "unlisted", workspaceRoot: dataDir }, signal, () => {});
       try {
-        // The report-writer's instructions tell it to call these by name, so it is offered them at once.
-        assert.match(report.systemPrompt, /declare_claim —/);
+        // Hyperbot always uses its compact fixed prompt; the report-writer's instructions still
+        // tell it to call these by name, so they are offered on its first turn.
+        assert.match(report.systemPrompt, /discover the citation tools with tool_search/);
+        assert.doesNotMatch(report.systemPrompt, /Citation chain —/);
         for (const name of cited) {
           assert.equal(behindDiscovery(report, name), false, `${name} is on the report-writer's first turn`);
           assert.equal(behindDiscovery(unlisted, name), true, `${name} stays behind discovery for an Agent without the list`);
@@ -964,7 +966,7 @@ test("Hyperbot prompt drops SD skill catalog and specialist prose while keeping 
         builtIn: true, id: "builtin-literature-searcher", name: "literature-searcher",
         description: specialistDescription, enabledSkillIds: ["literature-searcher"], connectorIds: ["pubmed"],
       }],
-    }, new AbortController().signal, () => {});
+    }, new AbortController().signal, () => {}, undefined, undefined, () => true);
     try {
       assert.doesNotMatch(tools.systemPrompt, /<available_skills>|package_path|package_hash/);
       assert.doesNotMatch(tools.systemPrompt, /Built-in research specialists available for delegation/);
@@ -982,8 +984,14 @@ test("Hyperbot prompt drops SD skill catalog and specialist prose while keeping 
       assert.doesNotMatch(task.description, /Available specialists:/);
       const specialistId = (task.parameters as { properties?: { specialistId?: { description?: string } } })
         ?.properties?.specialistId;
-      assert.match(String(specialistId?.description ?? ""), /Available specialists:/);
-      assert.match(String(specialistId?.description ?? ""), /literature-searcher|builtin-literature-searcher/);
+      assert.match(String(specialistId?.description ?? ""), /discover list_specialists with tool_search/);
+      assert.match(JSON.stringify(specialistId), /builtin-literature-searcher/);
+      const catalogTool = tools.catalog.find((tool) => tool.name === "list_specialists");
+      assert.ok(catalogTool, "the compact task schema defers the specialist catalog to a discovery tool");
+      assert.equal(catalogTool.discover, true);
+      const listed = await tools.execute({ callId: "ls", modelToolCallId: "ls", name: "list_specialists", parameters: {} });
+      assert.equal(listed.ok, true);
+      assert.ok(listed.content.includes(specialistDescription), "list_specialists returns the full specialist catalog on demand");
     } finally {
       await tools.dispose();
     }
@@ -1550,7 +1558,7 @@ test("projects native tool replies when the model gateway and tool status arrive
     for (const input of inputs) {
       if (input.type !== "model_input") continue;
       assert.equal(input.metrics.visibleToolCount, 1);
-      assert.equal(input.metrics.deferredToolCount, 0, "read_tool_output is eager now, so nothing stays hidden");
+      assert.equal(input.metrics.deferredToolCount, 0, "no workspace tool in this minimal fixture stays deferred");
       assert.equal(input.metrics.disclosedToolCount, 0, "this run never disclosed a schema");
       assert.ok(input.metrics.toolsSchemaBytes > 0);
       assert.ok(input.metrics.systemPromptBytes > 0);
@@ -1795,7 +1803,7 @@ test("a deferred tool the model calls unoffered is disclosed once, then runs on 
     const inputs = observed.flatMap(event => event.type === "model_input" ? [event.metrics] : []);
     assert.equal(inputs.length, 3, "one gateway model call per attempt");
     assert.equal(inputs[0]!.visibleToolCount, 1);
-    assert.equal(inputs[0]!.deferredToolCount, 1);
+    assert.equal(inputs[0]!.deferredToolCount, 1, "only the probe stays hidden");
     assert.equal(inputs[0]!.disclosedToolCount, 0);
     assert.equal(inputs[1]!.deferredToolCount, 0, "a disclosed tool leaves the hidden count");
     assert.equal(inputs[1]!.disclosedToolCount, 1);
@@ -3263,6 +3271,161 @@ test("the disposition ledger keys the model call ID while the events keep the ho
   } finally {
     await tools.dispose();
   }
+});
+
+test("Hyperbot emits streamed reasoning once without appending the completed aggregate again", async (context) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-thinking-stream-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const gatewayToken = randomUUID();
+  const reasoning = ["First thought paragraph.\n\n", "Second thought paragraph."];
+  let base: URL;
+  let externalId = "";
+  let state = "queued";
+  const execution = () => ({ externalId, run: { id: "host-run", state, output: state === "succeeded" ? "Done." : null } });
+  const requestModel = async () => {
+    const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+      method: "POST", headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "fixture", messages: [{ role: "user", content: "你好" }], stream: true }),
+      signal: AbortSignal.timeout(6000),
+    });
+    assert.equal(result.status, 200);
+    assert.match(await result.text(), /data: \[DONE\]/);
+  };
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/provider/chat/completions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        for (const thought of reasoning) {
+          response.write(`data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: thought } }] })}\n\n`);
+        }
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "Done." } }] })}\n\n`);
+        response.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+        response.end("data: [DONE]\n\n");
+      } else if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        ({ externalId } = JSON.parse(Buffer.concat(chunks).toString()) as { externalId: string });
+        await requestModel();
+        state = "succeeded";
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        const event = (id: number, entry: Record<string, unknown>) =>
+          `id: ${id}\ndata: ${JSON.stringify({ id, runId: "host-run", attempt: 0, ...entry })}\n\n`;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(event(1, { type: "run.state_changed", state }));
+      } else response.end(JSON.stringify(execution()));
+    })().catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  context.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const unused = async () => { throw new Error("local tools were invoked"); };
+  const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken })({
+    config: { baseUrl: new URL("provider", base).href, model: "fixture", dataDir },
+    enabledConnectorIds: [], sessionId: "thinking-stream", workspaceRoot, runTimeoutMs: 8000,
+    versioning: { agentId: "main", trajectoryId: "thinking-stream", requestExecutionId: "thinking-stream-request" },
+    executePython: unused, executeShell: unused,
+  });
+  const observed: AgentEvent[] = [];
+  handle.subscribe(event => observed.push(event));
+  await handle.execute("你好");
+
+  const thinkingEvents = observed.flatMap(event => event.type === "message_update"
+    && event.assistantMessageEvent.type === "thinking_delta" ? [event.assistantMessageEvent] : []);
+  const expected = reasoning.join("");
+  assert.equal(thinkingEvents.length, reasoning.length, "each streamed reasoning fragment is emitted once");
+  assert.deepEqual(thinkingEvents.map(event => event.delta), reasoning);
+  assert.equal(thinkingEvents.reduce((total, event) => total + event.delta.length, 0), expected.length,
+    "total thinking length matches the provider reasoning instead of doubling");
+  assert.equal(thinkingEvents.map(event => event.delta).join(""), expected,
+    "the completed aggregate is not appended as another thinking delta");
+  assert.equal(new Set(thinkingEvents.map(event => event.responseId)).size, 1);
+});
+
+test("Hyperbot emits reasoning returned only at completion exactly once", async (context) => {
+  const dataDir = await mkdtemp(join(tmpdir(), "sd-hyperbot-thinking-complete-"));
+  const workspaceRoot = join(dataDir, "workspace");
+  await mkdir(workspaceRoot);
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const gatewayToken = randomUUID();
+  const reasoning = "Completion-only reasoning paragraph.";
+  let base: URL;
+  let externalId = "";
+  let state = "queued";
+  const execution = () => ({ externalId, run: { id: "host-run", state, output: state === "succeeded" ? "Done." : null } });
+  const requestModel = async () => {
+    const result = await fetch(new URL(`/internal/hyperbot-model/${externalId}/v1/chat/completions`, base), {
+      method: "POST", headers: { authorization: `Bearer ${gatewayToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ model: "fixture", messages: [{ role: "user", content: "你好" }], stream: true }),
+      signal: AbortSignal.timeout(6000),
+    });
+    assert.equal(result.status, 200);
+    assert.match(await result.text(), /data: \[DONE\]/);
+  };
+  const server = createServer((request, response) => {
+    void (async () => {
+      const url = new URL(request.url ?? "/", base);
+      if (await handleHyperbotModelGateway(request, response, url)) return;
+      if (url.pathname === "/provider/responses") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        for (const payload of [
+          { type: "response.output_item.done", output_index: 0, item: {
+            id: "rs-1", type: "reasoning", summary: [{ type: "summary_text", text: reasoning }],
+          } },
+          { type: "response.output_text.delta", delta: "Done." },
+          { type: "response.completed", response: { usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 } } },
+        ]) response.write(`data: ${JSON.stringify(payload)}\n\n`);
+        response.end("data: [DONE]\n\n");
+      } else if (url.pathname === "/v1/host-executions") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of request) chunks.push(chunk);
+        ({ externalId } = JSON.parse(Buffer.concat(chunks).toString()) as { externalId: string });
+        await requestModel();
+        state = "succeeded";
+        response.writeHead(202).end(JSON.stringify(execution()));
+      } else if (url.pathname.endsWith("/events")) {
+        const event = (id: number, entry: Record<string, unknown>) =>
+          `id: ${id}\ndata: ${JSON.stringify({ id, runId: "host-run", attempt: 0, ...entry })}\n\n`;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(event(1, { type: "run.state_changed", state }));
+      } else response.end(JSON.stringify(execution()));
+    })().catch((error: unknown) => {
+      if (!response.headersSent) response.writeHead(500);
+      response.end(String(error));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  base = new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+  context.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  const unused = async () => { throw new Error("local tools were invoked"); };
+  const handle = createHyperbotAgentFactory({ url: base, token, modelRoute: "science-gateway", mode: "gateway", gatewayToken })({
+    config: { baseUrl: new URL("provider", base).href, model: "fixture", apiProtocol: "openai-responses", dataDir },
+    enabledConnectorIds: [], sessionId: "thinking-complete", workspaceRoot, runTimeoutMs: 8000,
+    versioning: { agentId: "main", trajectoryId: "thinking-complete", requestExecutionId: "thinking-complete-request" },
+    executePython: unused, executeShell: unused,
+  });
+  const observed: AgentEvent[] = [];
+  handle.subscribe(event => observed.push(event));
+  await handle.execute("你好");
+
+  const thinkingEvents = observed.flatMap(event => event.type === "message_update"
+    && event.assistantMessageEvent.type === "thinking_delta" ? [event.assistantMessageEvent] : []);
+  assert.equal(thinkingEvents.length, 1, "completion-only reasoning is emitted once");
+  assert.equal(thinkingEvents[0]!.delta, reasoning);
+  assert.equal(thinkingEvents[0]!.delta.length, reasoning.length);
 });
 
 // [SD-PERF] 7th metric wiring: the shared gateway only emits prompt-size when

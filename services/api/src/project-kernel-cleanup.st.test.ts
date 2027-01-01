@@ -7,25 +7,34 @@ import { request as httpRequest } from "node:http";
 import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import type { Environment, PermissionEpoch } from "@sciencediscovery/schema";
+import type { Environment, PermissionEpoch, ScientificEnvironmentSetup } from "@sciencediscovery/schema";
 import { RunnerClient } from "@sciencediscovery/executor";
 import { createRunnerServer, EnvironmentStore, KernelManager } from "@sciencediscovery/runner/server";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { apiFixture, ownedHttp } from "./http.fixture.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock", "status:external"] });
-async function until<T>(read: () => Promise<T>, accepts: (value: T) => boolean, description: string, milliseconds = 30_000) {
-  const deadline = Date.now() + milliseconds;
-  do { const value = await read(); if (accepts(value)) { return value; } await new Promise(done => setTimeout(done, 25)); } while (Date.now() < deadline);
-  throw new Error(description);
-}
-test("R2-HTTP-RUN-002 Project DELETE attempts every real persistent kernel cleanup despite health503 and logs a failed teardown", { timeout: 300_000 }, async context => {
+// Tagged collection requires a static timeout. Allow 600s for a cold starter
+// outside CI and keep the original 300s for real kernel execution and cleanup.
+test("R2-HTTP-RUN-002 Project DELETE attempts every real persistent kernel cleanup despite health503 and logs a failed teardown", { timeout: 900_000 }, async context => {
   const provisioner = process.env.SCIENCE_AGENT_TEST_MICROMAMBA; assert.ok(provisioner, "provide actual pinned micromamba");
+  const packageCacheDir = process.env.SCIENCE_AGENT_TEST_KERNEL_CACHE || undefined;
   const root = await mkdtemp(resolve(tmpdir(), "sd-project-kernel-st-")), token = "owned-project-kernel-runner";
   const config = { authToken: token, dataDir: root, host: "127.0.0.1", port: 0, sandboxProvider: "bubblewrap" as const, bwrapPath: "/usr/bin/bwrap",
-    scientificEnvsEnabled: true, scientificAllowedChannels: ["conda-forge"], provisionerPath: provisioner, scientificKernelIdleMs: 0, execTimeoutMs: 0, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 100_000_000, npuBrokerEnabled: false };
-  const environmentsStore = new EnvironmentStore({ root: resolve(root, "scientific-envs"), enabled: true, allowedChannels: ["conda-forge"], provisionerPath: provisioner, runnerVersion: "owned-kernel-cleanup-st" });
-  await environmentsStore.initialize(); await environmentsStore.setupManagedEnvironments();
+    scientificEnvsEnabled: true, scientificAllowedChannels: ["conda-forge"], provisionerPath: provisioner, scientificKernelIdleMs: 0, execTimeoutMs: 30_000, maxOutputBytes: 1_000_000, maxWorkspaceBytes: 100_000_000, npuBrokerEnabled: false };
+  const environmentsStore = new EnvironmentStore({
+    root: resolve(root, "scientific-envs"), enabled: true, allowedChannels: config.scientificAllowedChannels,
+    provisionerPath: provisioner, packageCacheDir, runnerVersion: "owned-kernel-cleanup-st",
+  });
+  try {
+    await environmentsStore.initialize();
+    await environmentsStore.setupManagedEnvironments();
+    // A timed-out test must not start a server after its cleanup hooks have run.
+    context.signal.throwIfAborted();
+  } catch (error) {
+    await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    throw error;
+  }
   const kernels = new KernelManager({ ...config, idleTimeoutMs: 0 }, environmentsStore);
   // Public execution is now ephemeral-only. Seed genuine retained legacy
   // workers through the production manager, then exercise its real HTTP cleanup.
@@ -33,11 +42,21 @@ test("R2-HTTP-RUN-002 Project DELETE attempts every real persistent kernel clean
   await new Promise<void>(done => runner.listen(0, "127.0.0.1", done));
   const runnerOrigin = `http://127.0.0.1:${boundPort(runner)}`, client = new RunnerClient(runnerOrigin, token), sessions: string[] = [];
   context.after(async () => {
-    for (const sessionId of sessions) await client.teardownKernels(sessionId, "Owned ST cleanup").catch(() => undefined);
-    await kernels.close(); runner.closeAllConnections(); await new Promise<void>(done => runner.close(() => done())); await rm(root, { recursive: true, force: true });
+    try {
+      for (const sessionId of sessions) await client.teardownKernels(sessionId, "Owned ST cleanup", AbortSignal.timeout(10_000)).catch(() => undefined);
+      await kernels.close();
+    } finally {
+      runner.closeAllConnections();
+      await new Promise<void>(done => runner.close(() => done()));
+      await rm(root, { recursive: true, force: true, maxRetries: 3 });
+    }
   });
-  const setup = await until(async () => (await fetch(runnerOrigin + "/environment-setup", { headers: { authorization: `Bearer ${token}` } })).json() as Promise<{ state: string }>, value => ["ready", "failed"].includes(value.state), "actual managed Python setup", 240_000);
+  // setupManagedEnvironments already awaited completion. Verify the HTTP view.
+  const setup = await (await fetch(runnerOrigin + "/environment-setup", {
+    headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000),
+  })).json() as ScientificEnvironmentSetup;
   assert.equal(setup.state, "ready", JSON.stringify(setup));
+  if (packageCacheDir) assert.equal(setup.networkPolicy, "offline-cache");
   const environments = await (await fetch(runnerOrigin + "/environments", { headers: { authorization: `Bearer ${token}` } })).json() as Environment[];
   const revision = environments.find(value => value.id === "starter-python")!.currentRevisionId;
   let failSession = "", stalledSession = "", healthCalls = 0; const teardowns: string[] = [];
@@ -66,8 +85,8 @@ test("R2-HTTP-RUN-002 Project DELETE attempts every real persistent kernel clean
     const epoch = await (await api.request(`/api/sessions/${sessionId}/permission-epoch`)).json() as PermissionEpoch;
     const request = { sessionId, agentId: "main", executionId: `kernel-${sessionId}`, language: "python" as const, kernelMode: "persistent" as const,
       workspaceRoot: workspace, environmentRevisionId: revision, permissionEpoch: epoch, kernelIdleTimeoutMs: 0, code: "owned_kernel_value = 73; print(owned_kernel_value)" };
-    const started = await kernels.execute(request); assert.equal(started.exitCode, 0); assert.equal(started.stdout, "73\n");
-    const retained = await kernels.execute({ ...request, executionId: `retained-${sessionId}`, code: "print(owned_kernel_value + 1)" });
+    const started = await kernels.execute(request, context.signal); assert.equal(started.exitCode, 0); assert.equal(started.stdout, "73\n");
+    const retained = await kernels.execute({ ...request, executionId: `retained-${sessionId}`, code: "print(owned_kernel_value + 1)" }, context.signal);
     assert.equal(retained.kernelId, started.kernelId); assert.equal(retained.stdout, "74\n");
   };
   const first = await project("Owned health outage project");

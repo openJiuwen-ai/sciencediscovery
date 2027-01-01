@@ -119,9 +119,10 @@ jobs:
   # Routing must survive a failing L1 check so L4/L5 can still collect real evidence.
   policy:
     name: Select CI policy
-    # Always run the router on a GitHub-hosted runner so deleting or taking
-    # self-hosted runners offline never strands the pipeline in Queued.
-    runs-on: ubuntu-latest
+    # The router runs on this fork's self-hosted light pool; the platform scales
+    # the pool on demand, so a queued policy job brings a runner up. A pool that
+    # is unavailable therefore holds the pipeline in Queued instead of falling back.
+    runs-on: [Linux, X64, sciencediscovery-light]
     timeout-minutes: 10
     outputs:
       profile: ${{ steps.policy.outputs.profile }}
@@ -165,8 +166,7 @@ jobs:
           CI_REQUESTED_BACKEND: ${{ inputs.backend || vars.CI_E2E_BACKEND || 'hyperbot' }}
           CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
           CI_SELF_HOSTED_MANUAL: ${{ vars.CI_SELF_HOSTED_MANUAL }}
-          CI_PROBE_SELF_HOSTED: 'true'
-          RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN || github.token }}
+          CI_PROBE_SELF_HOSTED: 'false'
           CI_RUNNER_ARCH: ${{ runner.arch }}
           # Dispatch/call always have a profile input, even if explicitly empty.
           # A called workflow retains its caller's event_name (for example push).
@@ -473,7 +473,8 @@ jobs:
     needs: [policy, ut, st]
     if: ${{ !cancelled() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && !inputs['skip-coverage'] }}
     runs-on: ${{ fromJSON(needs.policy.outputs.light_runner || '"ubuntu-latest"') }}
-    timeout-minutes: 10
+    # Both layer downloads share this deadline with the merge and report uploads.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -607,6 +608,30 @@ jobs:
           restore-keys: |
             binary-cache-${{ runner.os }}-${{ steps.runtime.outputs.pin }}-
             binary-cache-${{ runner.os }}-
+
+      # pnpm can install implicitly before ci:st starts. A timed-out optional
+      # native package then stays missing even after a second frozen install.
+      - name: Install ST dependencies and verify the pinned Linux Codex CLI
+        env:
+          PNPM_CONFIG_FETCH_TIMEOUT: "300000"
+        run: |
+          pnpm install --frozen-lockfile
+          cd services/api
+          node --input-type=module <<'NODE'
+          import { accessSync, constants, existsSync } from 'node:fs';
+          import { createRequire } from 'node:module';
+          import { dirname, join } from 'node:path';
+          // Follow the SDK's dependency chain just like sandboxedCodex.
+          const sdk = createRequire(import.meta.resolve('@openai/codex-sdk'));
+          const cli = createRequire(sdk.resolve('@openai/codex/package.json'));
+          const platform = `@openai/codex-linux-${process.arch}`;
+          const root = dirname(cli.resolve(`${platform}/package.json`));
+          const target = process.arch === 'x64' ? 'x86_64' : 'aarch64';
+          const vendor = join(root, 'vendor', `${target}-unknown-linux-musl`);
+          const binary = join(vendor, 'bin', 'codex');
+          accessSync(existsSync(binary) ? binary : join(vendor, 'codex', 'codex'), constants.X_OK);
+          console.log(`Verified ${platform} for the specialist ST`);
+          NODE
 
       # The hermetic agent loop drives a scripted local endpoint and performs a
       # real workspace tool round trip; no sandbox and no model credential. It
@@ -879,8 +904,19 @@ jobs:
           fi
           .e2e/node_modules/.bin/playwright install ${{ needs.policy.outputs.self_hosted != 'true' && '--with-deps' || '' }} chromium
           node scripts/fetch-managed-micromamba.mjs --arch ${{ needs.policy.outputs.target_arch == 'arm64' && 'arm64' || 'x64' }} --output "$RUNNER_TEMP/st-micromamba"
+      - name: Cache Desktop's Conda packages for R2-APPC-050
+        if: matrix.slice == 'main' && (matrix.specs == 'all' || contains(matrix.specs, 'system-runner-environments.spec.ts'))
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/desktop-conda/pkgs
+          key: desktop-conda-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.ci/prepare-starter-conda.py', 'services/runner/src/platform/types.ts', 'services/runner/src/platform/posix.ts', 'services/runner/src/micromamba-releases.json') }}
+      - name: Prepare and verify the offline Desktop Conda cache
+        id: desktop-conda
+        if: matrix.slice == 'main' && (matrix.specs == 'all' || contains(matrix.specs, 'system-runner-environments.spec.ts'))
+        run: python3 .ci/prepare-starter-conda.py desktop
       - name: Run Desktop System Chromium ST
         env:
+          ROUND2_CONDA_CACHE: ${{ steps.desktop-conda.outputs.cache }}
           ROUND2_MICROMAMBA: ${{ runner.temp }}/st-micromamba
           CI_DESKTOP_SYSTEM_SLICE: ${{ matrix.slice }}
           CI_DESKTOP_SYSTEM_CONCURRENCY: ${{ matrix.slice == 'main' && needs.policy.outputs.self_hosted == 'true' && '4' || '1' }}
