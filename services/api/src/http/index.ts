@@ -1192,9 +1192,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // model and credentials when no separate review model is set.
         const selectedModel = store.getModel(resolveReviewModelId(runtimeSettings));
         const apiToken = selectedModel ? store.getModelApiToken(selectedModel.id) : undefined;
-        if (!selectedModel || (!apiToken && !store.modelAllowsMissingToken(selectedModel))) {
-          throw new Error("The Session review model is unavailable");
-        }
+        if (!selectedModel || !apiToken) throw new Error("The Session review model is unavailable");
         const permission = {
           getEpoch: () => store.getSessionPermissionEpoch(task.sessionId)!,
           requirePrivilege: async (privilege: {

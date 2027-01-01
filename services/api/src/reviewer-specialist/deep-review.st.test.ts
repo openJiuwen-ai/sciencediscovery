@@ -672,7 +672,7 @@ test("R-ST-07 main-run Deep review runs on a provider-backed tokenless review mo
   assert.equal(stored?.smartStatus, "completed");
 });
 
-test("R-ST-08 manual Deep review runs on a provider-backed tokenless review model", async (context) => {
+test("R-ST-08 manual Deep review still requires credentials for a provider-backed tokenless review model", async (context) => {
   const f = await fixture(context, { report: NUMERIC_EVIDENCE_REPORT });
   const provider = await f.ok<{ id: string }>("/api/providers", {
     name: "Tokenless manual review provider",
@@ -688,18 +688,10 @@ test("R-ST-08 manual Deep review runs on a provider-backed tokenless review mode
     `${f.path}/reviewer-specialist/review`, { messageId: randomUUID() }, "POST", 202,
   );
   const task = await f.waitTask(queued.task.id);
-  assert.equal(task.status, "completed", JSON.stringify(task));
-
+  assert.equal(task.status, "failed", JSON.stringify(task));
+  assert.equal(task.errorSummary, "The Session review model is unavailable");
   assert.equal(f.modelRequests.A.length, 0, "manual Deep review must not call the main Agent model");
-  assert.ok(f.modelRequests.B.length > 0, "manual Deep review must call the provider-backed review model");
-  assert.ok(f.modelRequests.B.every((request) => request.model === "reviewer-deep-fixture-b"));
-  assert.ok(f.modelRequests.B.some((request) => transcriptOf(request).includes('<reviewer-skill id="citation-reviewer"')));
-  assert.deepEqual(new Set(f.modelAuthorizations.B), new Set(["Bearer dummy"]),
-    "a tokenless provider model uses the client's placeholder, not a stored review-model credential");
-  const stored = (await f.ok<ArtifactReviewRun[]>(`${f.path}/artifact-reviews`))
-    .find((item) => item.artifactVersionId === f.version.id);
-  assert.equal(stored?.reviewLevel, "deep");
-  assert.equal(stored?.smartStatus, "completed");
+  assert.equal(f.modelRequests.B.length, 0, "the coordinator must not call a tokenless provider review model");
 });
 
 test("R-ST-09 manual Deep review still refuses a credential-required model without a token", async (context) => {
