@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { mock } from "node:test";
 import { register } from "node:module";
 import React from "react";
 import { DEFAULT_REVIEWER_SPECIALIST_LEVEL } from "@sciencediscovery/schema";
@@ -29,6 +30,10 @@ assert.ok(language === "zh-CN" || language === "en");
 assert.ok(scenario);
 const initialToken = scenario === "auth-callback-failed" ? "" : randomUUID();
 const storage = new Map<string, string>([[GUIDE_STORAGE_KEY, "1"], [LOCALE_STORAGE_KEY, language]]);
+if (scenario.startsWith("guide-")) {
+  storage.delete(GUIDE_STORAGE_KEY);
+  mock.timers.enable({ apis: ["setTimeout"] });
+}
 if (scenario === "sidebar-collapsed") storage.set(SIDEBAR_STORAGE_KEY, "0");
 if (scenario === "sidebar-and-panel") storage.set(RIGHT_PANEL_STORAGE_KEY, "1");
 const localStorage = {
@@ -44,6 +49,8 @@ const fakeWindow = Object.assign(new EventTarget(), {
   history: { replaceState: () => {} },
   setInterval: () => 1,
   clearInterval: () => {},
+  requestAnimationFrame: () => 1,
+  cancelAnimationFrame: () => {},
   setTimeout,
   clearTimeout,
 });
@@ -730,6 +737,35 @@ try {
     await click(root().findByProps({ className: "side-new" }));
     assert.ok(calls.includes("POST /api/projects/inbox/sessions"));
     assertModel();
+  } else if (scenario.startsWith("guide-")) {
+    const { DIALOG_SURFACE } = await import("../../src/views/dialog-escape.js");
+    Object.assign(fakeDocument, {
+      querySelector: (selector: string) => selector === DIALOG_SURFACE
+        ? root().findAllByProps({ className: "config-backdrop" })[0] ?? null
+        : null,
+    });
+    const tick = () => act(async () => { mock.timers.tick(400); });
+    const tours = () => root().findAllByProps({ className: "tour-backdrop" }).length;
+    await click(root().findByProps({ "data-guide": "settings" }));
+    await tick();
+    assert.equal(tours(), 0, "Settings still owns the screen");
+    assert.equal(storage.has(GUIDE_STORAGE_KEY), false);
+    const settings = root().findByType(SystemSettingsDialog);
+    if (scenario === "guide-stored") storage.set(GUIDE_STORAGE_KEY, "1");
+    const leave = scenario === "guide-replay" ? settings.props.onShowGuide : settings.props.onClose;
+    assert.ok(typeof leave === "function");
+    await act(async () => { leave(); });
+    assert.equal(root().findAllByProps({ className: "config-backdrop" }).length, 0);
+    assert.equal(tours(), scenario === "guide-replay" ? 1 : 0);
+    if (scenario === "guide-replay") {
+      const { Guide } = await import("../../src/views/Guide.js");
+      const dismiss = root().findByType(Guide).props.onClose;
+      assert.ok(typeof dismiss === "function");
+      await act(async () => { dismiss(); });
+      storage.delete(GUIDE_STORAGE_KEY); // Simulate storage that did not retain dismissal.
+    }
+    await tick();
+    assert.equal(tours(), scenario === "guide-deferred" ? 1 : 0);
   } else if (scenario === "specialists-refresh") {
     assertModel();
     const composer = root().findByType(Composer);
