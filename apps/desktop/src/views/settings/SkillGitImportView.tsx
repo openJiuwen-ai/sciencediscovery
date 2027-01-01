@@ -62,12 +62,36 @@ function messageOf(reason: unknown): string {
   return message || TEXT.settings.skills.importFailed;
 }
 
-/** An http(s) repository address: a host and at least an owner/repository
- *  path. The handoff draws a GitHub URL, and that is the common case, but the
- *  route itself clones any https remote, so the check only refuses what cannot
- *  be a repository before a clone is attempted. */
-function looksLikeRepositoryUrl(value: string): boolean {
-  return /^https?:\/\/[^/\s]+\/[^/\s]+\/[^/\s]+/iu.test(value.trim());
+type RepositoryUrlProblem = "invalid" | "unsupportedProtocol" | "missingHost" | "credentials";
+
+/** The URL rules of the backend's validateGitSkillImportRequest, checked
+ *  here so the dialog can refuse a bad address locally with an actionable
+ *  message instead of sending an inspect request that the server rejects.
+ *  Scp-style SSH remotes have their own syntax; every other remote must be a
+ *  well-formed https:// or ssh:// URL with a host and no embedded credentials. */
+function repositoryUrlProblem(value: string): RepositoryUrlProblem | undefined {
+  const repositoryUrl = value.trim();
+  if (!repositoryUrl || repositoryUrl.length > 2_000) return "invalid";
+  if (/^[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:[^\s\0]+$/.test(repositoryUrl)) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(repositoryUrl);
+  } catch {
+    return "invalid";
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "ssh:") return "unsupportedProtocol";
+  if (!parsed.hostname) return "missingHost";
+  if (parsed.username || parsed.password) return "credentials";
+  return undefined;
+}
+
+function repositoryUrlMessage(problem: RepositoryUrlProblem): string {
+  switch (problem) {
+    case "unsupportedProtocol": return TEXT.settings.skills.gitDialog.unsupportedProtocol;
+    case "missingHost": return TEXT.settings.skills.gitDialog.missingHost;
+    case "credentials": return TEXT.settings.skills.gitDialog.credentialsInUrl;
+    default: return TEXT.settings.skills.gitDialog.invalidUrl;
+  }
 }
 
 function GitHubMark() {
@@ -118,9 +142,10 @@ export function SkillGitImportView({ client, job, onCancel, onStart }: Props) {
   };
 
   const inspect = async () => {
-    if (!looksLikeRepositoryUrl(url)) {
+    const problem = repositoryUrlProblem(url);
+    if (problem !== undefined) {
       reset();
-      setFailure(TEXT.settings.skills.gitDialog.invalidUrl);
+      setFailure(repositoryUrlMessage(problem));
       return;
     }
     const controller = new AbortController();
