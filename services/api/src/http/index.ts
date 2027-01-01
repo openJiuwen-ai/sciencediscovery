@@ -1191,8 +1191,14 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
         // (`reviewModelId`) when configured, falling back to the main-Agent
         // model and credentials when no separate review model is set.
         const selectedModel = store.getModel(resolveReviewModelId(runtimeSettings));
-        const apiToken = selectedModel ? store.getModelApiToken(selectedModel.id) : undefined;
-        if (!selectedModel || !apiToken) throw new Error("The Session review model is unavailable");
+        if (!selectedModel) throw new Error("The Session review model is unavailable");
+        const apiToken = store.getModelApiToken(selectedModel.id);
+        // Both Deep review paths share this credential rule: use a stored model
+        // token when present, otherwise only a model allowed to run tokenless
+        // (an explicitly tokenless provider-backed model) may proceed.
+        if (!apiToken && !store.modelAllowsMissingToken(selectedModel)) {
+          throw new Error("The Session review model is unavailable");
+        }
         const permission = {
           getEpoch: () => store.getSessionPermissionEpoch(task.sessionId)!,
           requirePrivilege: async (privilege: {

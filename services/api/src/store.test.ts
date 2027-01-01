@@ -6128,6 +6128,61 @@ test("a pre-marker migrated provider catalog backfills the marker on load and st
   assert.equal(afterUserProvider.modelAllowsMissingToken(afterUserProvider.getModel(userModel.id)!), true);
 });
 
+test("a pre-marker migrated provider with a shared credential keeps the backfill when that credential is removed", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `standalone-migrated-shared-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const legacy = await store.createModel({
+    apiToken: "legacy-token",
+    apiVariant: "deepseek",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    model: "legacy-local",
+    name: "Legacy local",
+  });
+  const migrated = new SessionStore(tempRoot);
+  await migrated.load();
+  const moved = migrated.getModel(legacy.id)!;
+  const providerId = moved.providerId!;
+  await migrated.updateProvider(providerId, { apiToken: "shared-provider-token" });
+  await migrated.updateModel(legacy.id, {
+    apiToken: null,
+    baseUrl: legacy.baseUrl,
+    model: legacy.model,
+    name: legacy.name,
+    vision: false,
+  });
+
+  // Simulate a pre-marker migrated catalog that has since acquired a shared
+  // provider credential, while its model-level token is gone.
+  const database = new DatabaseSync(resolve(tempRoot, "catalog.sqlite"));
+  const row = database.prepare("SELECT json FROM catalog_state WHERE id = 1").get() as { json: string };
+  const catalog = JSON.parse(row.json) as PersistedCatalog;
+  const persistedProvider = catalog.providers?.find((provider) => provider.id === providerId);
+  assert.ok(persistedProvider, "the migrated provider is persisted");
+  delete persistedProvider.migratedFromStandalone;
+  database.prepare("UPDATE catalog_state SET json = ? WHERE id = 1").run(JSON.stringify(catalog));
+  database.close();
+
+  const reloaded = new SessionStore(tempRoot);
+  await reloaded.load();
+  assert.equal(reloaded.getProvider(providerId)?.hasApiToken, true, "the shared provider credential is present");
+  assert.equal(reloaded.getProvider(providerId)?.migratedFromStandalone, true,
+    "loading restores the migrated marker even while a shared provider credential exists");
+  assert.equal((await readPersistedCatalog(tempRoot)).providers?.find((provider) => provider.id === providerId)?.migratedFromStandalone, true,
+    "the backfilled marker is persisted");
+
+  const removed = await reloaded.updateProvider(providerId, { apiToken: null });
+  assert.equal(removed.hasApiToken, false);
+  assert.equal(removed.migratedFromStandalone, true);
+  assert.equal(removed.tokenOptional, false);
+  assert.equal(reloaded.getModelApiToken(legacy.id), undefined);
+  assert.equal(reloaded.modelAllowsMissingToken(reloaded.getModel(legacy.id)!), false,
+    "removing the shared credential without restarting must stay fail-closed");
+});
+
 test("a legacy catalog with standalone profiles migrates on load without any user step", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `standalone-legacy-catalog-${Date.now()}-${process.pid}`);
   await mkdir(resolve(tempRoot, "messages"), { recursive: true });

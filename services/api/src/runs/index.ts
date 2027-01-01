@@ -2795,6 +2795,9 @@ async function executeAgentRun(
               throw new ApiStatusError(400, "The per-run inference credential is not available for this run", "inference-credential-missing");
             }
             const reviewToken = inferenceOverride?.hasApiToken ? runOverrideToken : storedReviewToken;
+            // Both Deep review paths share this credential rule: use a stored
+            // model token when present, otherwise only a model allowed to run
+            // tokenless (an explicitly tokenless provider-backed model) may proceed.
             if (!reviewToken && !store.modelAllowsMissingToken(reviewModel)) {
               throw new Error("The Session review model is unavailable");
             }
