@@ -238,13 +238,16 @@ def test_a_trace_rejects_an_absent_artifact_version_distinctly(local_client: Tes
         assert detail["code"] == "artifact_version_not_found"
         assert detail["code"] != "not_found"
 
-    # An unknown bare node keeps the generic start_node_not_found mapping.
-    unknown = local_client.post(
-        "/trace/provenance",
-        json={"node_id": "no-such-node", "session_id": session_id},
-        headers=HEADERS,
-    )
-    assert unknown.json()["detail"]["code"] == "not_found"
+    # An unknown bare node keeps the generic start_node_not_found mapping,
+    # including when an explicit version was supplied for a non-Artifact id.
+    for payload in (
+        {"node_id": "no-such-node", "session_id": session_id},
+        {"node_id": "no-such-task", "session_id": session_id, "version": 1},
+        {"node_id": "no-such-task", "session_id": session_id, "version": 2},
+    ):
+        unknown = local_client.post("/trace/provenance", json=payload, headers=HEADERS)
+        assert unknown.status_code == 404
+        assert unknown.json()["detail"]["code"] == "not_found"
 
 
 def test_single_version_artifact_trace_is_unchanged(local_client: TestClient) -> None:
@@ -273,3 +276,59 @@ def test_single_version_artifact_trace_is_unchanged(local_client: TestClient) ->
     )
     assert missing.status_code == 404
     assert missing.json()["detail"]["code"] == "artifact_version_not_found"
+
+
+def test_legacy_unversioned_artifact_resolves_for_v1_requests(local_client: TestClient) -> None:
+    from sciencediscovery_memory_graph.backend import handle
+
+    session_id = "sess-trace-legacy"
+    artifact_id = "art-legacy-unversioned"
+    with handle().session() as session:
+        session.run(
+            "CREATE (:Artifact {artifact_id: $id, session_id: $sid, path: 'legacy.md', "
+            "content_hash: 'hash-legacy'})",
+            id=artifact_id,
+            sid=session_id,
+        )
+
+    # Bare id, explicit v1, and #v1 all resolve the legacy unversioned node.
+    for payload in (
+        {"node_id": artifact_id, "session_id": session_id},
+        {"node_id": artifact_id, "session_id": session_id, "version": 1},
+        {"node_id": f"{artifact_id}#v1", "session_id": session_id},
+    ):
+        response = local_client.post("/trace/provenance", json=payload, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["start_node"]["label"] == "Artifact"
+        assert body["start_node"]["id"] == artifact_id
+        assert body["start_node"]["content_hash"] == "hash-legacy"
+
+    # The v1-only legacy fallback still refuses other versions.
+    for payload in (
+        {"node_id": artifact_id, "session_id": session_id, "version": 2},
+        {"node_id": f"{artifact_id}#v2", "session_id": session_id},
+    ):
+        missing = local_client.post("/trace/provenance", json=payload, headers=HEADERS)
+        assert missing.status_code == 404
+        assert missing.json()["detail"]["code"] == "artifact_version_not_found"
+
+
+def test_a_trace_rejects_conflicting_suffix_and_explicit_version(local_client: TestClient) -> None:
+    session_id = "sess-trace-conflict"
+    artifact_id = "art-conflict-version"
+    _multi_version_artifact(local_client, session_id, artifact_id)
+
+    for node_id, version in (
+        (f"{artifact_id}#v1", 2),
+        (f"{artifact_id}#v2", 1),
+    ):
+        response = local_client.post(
+            "/trace/provenance",
+            json={"node_id": node_id, "session_id": session_id, "version": version},
+            headers=HEADERS,
+        )
+        assert response.status_code == 400, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "bad_request"
+        assert "conflict" in detail["message"]

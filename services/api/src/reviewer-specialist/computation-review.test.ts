@@ -305,6 +305,36 @@ test("Quick computation review rejects a trace for a different Artifact", async 
   assert.equal(result.findings[0]?.code, "COMPUTATION_PROVENANCE_MARKER_INVALID");
 });
 
+test("Quick computation review rejects a different Artifact even when its reported version matches", async () => {
+  const formatted = await quickComputationReview(
+    version(),
+    async () => completeTrace({
+      startNode: {
+        contentHash: "content-hash-1",
+        excerpt: "other-report.md",
+        id: "artifact-2#v3",
+        label: "Artifact",
+        version: 3,
+      },
+    }),
+  );
+  assert.equal(formatted.findings[0]?.code, "COMPUTATION_PROVENANCE_MARKER_INVALID");
+
+  const bare = await quickComputationReview(
+    version(),
+    async () => completeTrace({
+      startNode: {
+        contentHash: "content-hash-1",
+        excerpt: "other-report.md",
+        id: "artifact-2",
+        label: "Artifact",
+        version: 3,
+      },
+    }),
+  );
+  assert.equal(bare.findings[0]?.code, "COMPUTATION_PROVENANCE_MARKER_INVALID");
+});
+
 test("Quick computation review still validates the exact Artifact version hash", async () => {
   const wrongContent = await quickComputationReview(
     version(),

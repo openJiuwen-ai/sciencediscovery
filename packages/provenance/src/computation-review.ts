@@ -298,8 +298,12 @@ export async function quickComputationReview(
     && result.startNode.version > 0
     ? result.startNode.version
     : undefined;
-  const resolvedVersion = artifactNodeVersion(startId, version.artifactId) ?? reportedVersion;
-  const sameArtifactLineage = startId === version.artifactId || resolvedVersion !== undefined;
+  const idVersion = artifactNodeVersion(startId, version.artifactId);
+  const sameArtifactLineage = startId === version.artifactId || idVersion !== undefined;
+  // Only bind the reported version to the locked Artifact id: a startNode
+  // from another Artifact must stay a marker/lineage failure even if its
+  // version number happens to match the locked version.
+  const resolvedVersion = sameArtifactLineage ? (idVersion ?? reportedVersion) : undefined;
   if (result.startNode.label !== "Artifact"
     || !sameArtifactLineage) {
     return {

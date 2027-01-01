@@ -841,6 +841,12 @@ def trace_provenance(req: TraceProvenanceRequest) -> dict[str, Any]:
         version=req.version,
     )
     reason = result.get("reason")
+    if reason == "conflicting_artifact_versions":
+        _error(
+            "bad_request",
+            400,
+            f"conflicting artifact versions: node_id={req.node_id}, version={req.version}",
+        )
     if reason == "start_node_not_found":
         _error("not_found", 404, f"node not found: {req.node_id}")
     if reason == "artifact_version_not_found":
