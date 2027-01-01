@@ -268,8 +268,10 @@ test("USG-013 session and global usage APIs expose breakdown fields", async (con
   const exported = await jsonResponse.json() as ModelUsageAnalyticsSummary;
   const { generatedAt: analyticsGeneratedAt, ...analyticsWithoutTimestamp } = analytics;
   const { generatedAt: exportedGeneratedAt, ...exportedWithoutTimestamp } = exported;
-  assert.match(analyticsGeneratedAt, /^2026-/);
-  assert.match(exportedGeneratedAt, /^2026-/);
+  // generatedAt is the server's clock at generation time; check its shape, never a pinned year.
+  const isoInstant = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+  assert.match(analyticsGeneratedAt, isoInstant);
+  assert.match(exportedGeneratedAt, isoInstant);
   assert.deepEqual(exportedWithoutTimestamp, analyticsWithoutTimestamp,
     "JSON export must use the same filtered summary as the analytics endpoint");
 
