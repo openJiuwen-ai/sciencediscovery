@@ -3666,6 +3666,30 @@ test("query_graph tool is absent when no queryGraph callback is wired", () => {
   assert.equal(tool, undefined);
 });
 
+test("trace_provenance tool forwards the exact artifact version", async () => {
+  const calls: Array<{ nodeId: string; version?: number }> = [];
+  const tools = createWorkspaceTools(process.cwd(), {
+    enabledConnectorIds: [],
+    executePython: async () => { throw new Error("not used"); },
+    traceProvenance: async (input) => {
+      calls.push({ nodeId: input.nodeId, ...(input.version !== undefined ? { version: input.version } : {}) });
+      return { startNode: null, chain: [], broken: true, truncated: false, reason: "start_node_not_found" };
+    },
+  });
+  const tool = tools.find((candidate) => candidate.name === "trace_provenance");
+  assert.ok(tool, "trace_provenance tool should be registered when traceProvenance is provided");
+  const properties = (tool.parameters as unknown as { properties: Record<string, unknown> }).properties;
+  assert.deepEqual(Object.keys(properties).sort(), ["max_hops", "node_id", "target_label", "version"]);
+  const versionSchema = properties.version as { minimum?: number };
+  assert.equal(versionSchema.minimum, 1);
+  await tool.execute("trace-v2", { node_id: "artifact-1", version: 2 });
+  await tool.execute("trace-composite", { node_id: "artifact-1#v3" });
+  assert.deepEqual(calls, [
+    { nodeId: "artifact-1", version: 2 },
+    { nodeId: "artifact-1#v3" },
+  ]);
+});
+
 test("review_checkpoint exposes only versions and reason to its callback", async () => {
   const tools = createWorkspaceTools(process.cwd(), {
     enabledConnectorIds: [],

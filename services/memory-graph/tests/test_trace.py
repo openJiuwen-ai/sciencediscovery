@@ -132,3 +132,144 @@ def test_invalid_bounds_are_rejected_before_any_query(local_client: TestClient) 
         response = local_client.post("/trace/provenance", json=payload, headers=HEADERS)
         assert response.status_code == 400
         assert response.json()["detail"]["code"] == code
+
+def _multi_version_artifact(client: TestClient, session_id: str, artifact_id: str) -> None:
+    """Same artifact: v1 exists without provenance edges (broken), v2 is
+    produced by an execution linked to the session's ResearchGoal (intact)."""
+    _first_message(client, session_id)
+    v1 = client.post(
+        "/observe/artifact-version",
+        json={
+            "artifact_id": artifact_id,
+            "version": 1,
+            "session_id": session_id,
+            "path": "report.md",
+            "logical_name": "report.md",
+            "media_type": "text/markdown",
+            "content_hash": "hash-v1",
+        },
+        headers=HEADERS,
+    )
+    assert v1.status_code == 200
+    v2 = client.post(
+        "/observe/execution",
+        json={
+            "execution_id": f"exec-{artifact_id}-v2",
+            "session_id": session_id,
+            "turn_id": f"turn-{artifact_id}-v2",
+            "tool": "run_python",
+            "language": "python",
+            "code_hash": f"code-{artifact_id}-v2",
+            "exit_code": 0,
+            "status": "succeeded",
+            "started_at": "2026-07-30T00:00:02Z",
+            "finished_at": "2026-07-30T00:00:03Z",
+            "produced_artifacts": [{
+                "artifact_id": artifact_id,
+                "path": "report.md",
+                "logical_name": "report.md",
+                "version": 2,
+                "media_type": "text/markdown",
+                "content_hash": "hash-v2",
+            }],
+        },
+        headers=HEADERS,
+    )
+    assert v2.status_code == 200
+
+
+def test_a_trace_resolves_the_requested_artifact_version(local_client: TestClient) -> None:
+    session_id = "sess-trace-versions"
+    artifact_id = "art-multi-trace"
+    _multi_version_artifact(local_client, session_id, artifact_id)
+
+    # No version: latest version (v2) is resolved, not an arbitrary version.
+    latest = local_client.post(
+        "/trace/provenance",
+        json={"node_id": artifact_id, "session_id": session_id},
+        headers=HEADERS,
+    )
+    assert latest.status_code == 200, latest.text
+    latest_body = latest.json()
+    assert latest_body["start_node"]["id"] == f"{artifact_id}#v2"
+    assert latest_body["start_node"]["version"] == 2
+    assert latest_body["start_node"]["content_hash"] == "hash-v2"
+    assert latest_body["broken"] is False
+    assert latest_body["chain"][-1]["is_terminal"] is True
+
+    # Explicit version and the composite #v2 id resolve the same v2 node.
+    for payload in (
+        {"node_id": artifact_id, "session_id": session_id, "version": 2},
+        {"node_id": f"{artifact_id}#v2", "session_id": session_id},
+    ):
+        response = local_client.post("/trace/provenance", json=payload, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["start_node"]["id"] == f"{artifact_id}#v2"
+        assert body["start_node"]["version"] == 2
+        assert body["broken"] is False
+
+    # Pinning v1 must read the broken v1 node, never silently v2.
+    for payload in (
+        {"node_id": artifact_id, "session_id": session_id, "version": 1},
+        {"node_id": f"{artifact_id}#v1", "session_id": session_id},
+    ):
+        response = local_client.post("/trace/provenance", json=payload, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["start_node"]["id"] == f"{artifact_id}#v1"
+        assert body["start_node"]["version"] == 1
+        assert body["broken"] is True
+        assert "no upstream of" in body["reason"]
+
+
+def test_a_trace_rejects_an_absent_artifact_version_distinctly(local_client: TestClient) -> None:
+    session_id = "sess-trace-missing-version"
+    artifact_id = "art-missing-version"
+    _multi_version_artifact(local_client, session_id, artifact_id)
+
+    for payload in (
+        {"node_id": artifact_id, "session_id": session_id, "version": 99},
+        {"node_id": f"{artifact_id}#v99", "session_id": session_id},
+    ):
+        response = local_client.post("/trace/provenance", json=payload, headers=HEADERS)
+        assert response.status_code == 404, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "artifact_version_not_found"
+        assert detail["code"] != "not_found"
+
+    # An unknown bare node keeps the generic start_node_not_found mapping.
+    unknown = local_client.post(
+        "/trace/provenance",
+        json={"node_id": "no-such-node", "session_id": session_id},
+        headers=HEADERS,
+    )
+    assert unknown.json()["detail"]["code"] == "not_found"
+
+
+def test_single_version_artifact_trace_is_unchanged(local_client: TestClient) -> None:
+    session_id = "sess-trace-single"
+    artifact_id = "art-single-trace"
+    _first_message(local_client, session_id)
+    _execution(local_client, session_id, artifact_id)
+
+    for payload in (
+        {"node_id": artifact_id, "session_id": session_id},
+        {"node_id": artifact_id, "session_id": session_id, "version": 1},
+        {"node_id": f"{artifact_id}#v1", "session_id": session_id},
+    ):
+        response = local_client.post("/trace/provenance", json=payload, headers=HEADERS)
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["start_node"]["id"] == f"{artifact_id}#v1"
+        assert body["start_node"]["version"] == 1
+        assert body["broken"] is False
+        assert body["truncated"] is False
+
+    missing = local_client.post(
+        "/trace/provenance",
+        json={"node_id": artifact_id, "session_id": session_id, "version": 2},
+        headers=HEADERS,
+    )
+    assert missing.status_code == 404
+    assert missing.json()["detail"]["code"] == "artifact_version_not_found"

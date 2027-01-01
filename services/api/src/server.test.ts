@@ -12369,7 +12369,7 @@ test("memory query and provenance routes forward complete success contracts", { 
       { ...id, session_id: "session-1" }, body,
     ]);
   }
-  const trace = await requestJson("/api/memory/trace/provenance", { node_id: "node-1", target_label: "Artifact", max_hops: 4, session_id: "session-1" });
+  const trace = await requestJson("/api/memory/trace/provenance", { node_id: "node-1", target_label: "Artifact", max_hops: 4, session_id: "session-1", version: 2 });
   assert.equal(trace.body.broken, false);
   assert.equal((trace.body.chain as Array<Record<string, unknown>>)[0]?.viaEdge, "produces");
   const broken = await requestJson("/api/memory/trace/provenance", { node_id: "broken", session_id: "session-1" });
@@ -12389,8 +12389,11 @@ test("memory query and provenance routes forward complete success contracts", { 
     node_id: "node-1", session_id: "session-1", version: 2, kind: "viewOutput",
   });
   assert.deepEqual(calls.find((call) => call.path === "/trace/provenance")?.body, {
-    node_id: "node-1", target_label: "Artifact", max_hops: 4, session_id: "session-1",
+    node_id: "node-1", target_label: "Artifact", max_hops: 4, session_id: "session-1", version: 2,
   });
+  const badTraceVersion = await requestJson("/api/memory/trace/provenance", { node_id: "node-1", session_id: "session-1", version: 0 });
+  assert.equal(badTraceVersion.response.status, 400);
+  assert.match((badTraceVersion.body as { error?: string }).error ?? "", /version must be a positive integer/);
   assert.equal(calls.some((call) => call.path === "/query/artifact-provenance"), true);
 });
 

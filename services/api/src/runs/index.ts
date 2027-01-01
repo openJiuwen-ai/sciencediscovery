@@ -2741,7 +2741,10 @@ async function executeAgentRun(
               traceEvidenceReference: createEvidenceReferenceTracer(memoryGraphClient, sessionId, () => memoryGraphSink.enabled),
               traceArtifactProvenance: async (reference, traceSignal) => {
                 if (traceSignal?.aborted) throw new DOMException("Review cancelled", "AbortError");
-                return memoryGraphClient.traceProvenance({ nodeId: reference.artifactId }, sessionId);
+                return memoryGraphClient.traceProvenance({
+                  nodeId: reference.artifactId,
+                  version: reference.artifactVersion,
+                }, sessionId);
               },
             } : {}),
             onProgress: async (progress) => {

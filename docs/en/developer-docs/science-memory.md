@@ -160,6 +160,7 @@ Key differences from `get_chain`:
 - A hop finds no upstream edge (chain broken) → `broken:true`, `reason` points to the chain-tail node (breakpoint location)
 - Reaches `max_hops` (default 8) without reaching the target → `truncated:true` + `broken:false` (chain not broken, just not fully walked; distinct from a broken chain)
 - Start node does not exist → HTTP 404 (artifact has no memory at all, worse than broken)
+- Artifact start nodes resolve by `(artifact_id, version)`: an explicit `version` or an `artifact_id#vN` node id pins that exact version, while an unpinned bare id falls back to the latest version (`max(version)`). `start_node` exposes the resolved composite id and `version`; a pinned version that is absent returns HTTP 404 `artifact_version_not_found`, distinct from a broken chain or a missing bare node.
 - Graph unreachable → `broken:true` + `reason:"memory_graph_unreachable"`, HTTP 200 (degrades without crashing, consistent with all read endpoints)
 - Sidecar refuses the query (non-2xx, e.g. HTTP 503 `memory_graph_query_limit` when the local work budget is exhausted) → `broken:true`, HTTP 200 to the browser, and `reason` carries the sidecar's `detail.code`; `memory_graph_unreachable` is reserved for a network failure, so a healthy-but-busy graph is not misreported as down. Consumers treat `memory_graph_query_limit` as a temporary unavailability, not as a missing node: the computation review reports the artifact inconclusive instead of raising "provenance marker missing", and Desktop shows the retryable memory error instead of "missing" or an empty trace.
 
@@ -201,7 +202,7 @@ ScienceMemory adds three kinds of HTTP interfaces: **sidecar native routes** (Py
 | `POST /query/chain-exists` | Batch existence check for a node's button `kind`s → `{<kind>: bool}`; the frontend uses it to hide buttons whose chain is empty before the user clicks |
 | `POST /query/scope-expansion` | Expand a subagent scope `Task` into its child ToolCalls + real produces/contains/next edges (the "click to expand a scope" payload); non-scope id → 404 |
 | `POST /query/group-expansion` | Expand a folded aggregate node (multiple Artifacts/Papers of one kind collapsed into one) into its member products |
-| `POST /trace/provenance` | Artifact provenance tracing (`node_id` + optional `target_label`/`max_hops`/`session_id`); fixed upstream, returns ordered chain + `broken`/`truncated`/`reason`; start missing → 404 |
+| `POST /trace/provenance` | Artifact provenance tracing (`node_id` + optional `version`/`target_label`/`max_hops`/`session_id`); fixed upstream, returns ordered chain + `broken`/`truncated`/`reason`; Artifact start pinned by `version` or `#vN`; start missing → 404, absent pinned version → 404 `artifact_version_not_found` |
 | `GET /query/artifact-provenance` | Aggregate one Artifact version's derived-from dependencies via the graph (the four provenance fields stay on the legacy SessionStore endpoint) |
 
 **Cleanup**
@@ -242,7 +243,7 @@ Browser is read-only, all reverse-proxied to the sidecar; feature off (client=nu
 | `declare_evidence` | `{content, source_paper_link, locator, evidence_type, confidence, strength}` | Creates Evidence + `extracts` (Paper→Evidence), returns `evidence_id` |
 | `declare_claim` | `{content, claim_type, confidence, locator, cites_node_ids[], cites_evidence_aliases{}, cites_artifact_aliases{}, cites_artifact_versions{}, artifact_id?, artifact_version?, task_id?}` | Creates Claim + `supports` (Evidence/Artifact→Claim) + optional produces/stated_in, returns `chip_map` (alias→{kind,id,label}) |
 | `declare_claims_batch` | `{claims: [declare_claim input, 1-50 items]}` | Records 1-50 claims in one call with per-claim results and one aggregated alias reminder; a failed claim does not stop the rest |
-| `trace_provenance` | `{node_id, target_label?, max_hops?}` | Traces artifact provenance: returns an ordered upstream chain + `broken`/`truncated`/`reason`. The reviewer specialist derives `decision` from it, no need to assemble the chain itself |
+| `trace_provenance` | `{node_id, target_label?, max_hops?, version?}` | Traces artifact provenance: returns an ordered upstream chain + `broken`/`truncated`/`reason`; for an Artifact, `version` (or `node_id` as `artifact_id#vN`) pins the resolved node and `startNode.version` reports it. The reviewer specialist derives `decision` from it, no need to assemble the chain itself |
 
 The system prompt tells the agent to use `query_graph` and the declaration tools without narrating those steps to the user.
 
