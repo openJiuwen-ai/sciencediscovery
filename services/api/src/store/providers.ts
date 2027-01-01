@@ -223,7 +223,9 @@ export function planStandaloneProfileMigration(
       name: cleanLabel(`${host} · ${apiVariant}`, "Migrated provider"),
       proxyPolicy,
       // Standalone profiles always required their own token, and that is what
-      // `modelAllowsMissingToken` reported before the migration.
+      // `modelAllowsMissingToken` reported before the migration. Keep that
+      // explicit: an empty migrated provider is not an implicitly tokenless one.
+      migratedFromStandalone: true,
       tokenOptional: false,
       updatedAt: options.now,
     });

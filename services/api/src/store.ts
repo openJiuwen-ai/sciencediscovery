@@ -1639,6 +1639,7 @@ export class SessionStore {
       hasApiToken: modelIdsWithSecrets.has(providerSecretKey(provider.id)),
       id: provider.id,
       proxyPolicy: normalizeSavedProxyPolicy(provider.proxyPolicy),
+      ...(provider.migratedFromStandalone === true ? { migratedFromStandalone: true } : {}),
       tokenOptional: provider.tokenOptional === true,
       updatedAt: provider.updatedAt,
     }));
@@ -5711,11 +5712,15 @@ export class SessionStore {
    * provider with an empty token is that statement, which is what local
    * endpoints (Ollama), gateways that authenticate by network position, and
    * test stubs rely on. A standalone profile with no provider still needs its
-   * own token, because nothing else vouches for the endpoint.
+   * own token, because nothing else vouches for the endpoint. A provider
+   * created by standalone-profile migration starts empty only because the
+   * migration did not copy profile credentials up; it remains credential-
+   * required unless explicitly marked tokenOptional.
    */
   modelAllowsMissingToken(profile: ModelProfile): boolean {
     const provider = this.getProvider(profile.providerId);
     if (!provider) return false;
+    if (provider.migratedFromStandalone) return provider.tokenOptional;
     return provider.tokenOptional || !provider.hasApiToken;
   }
 

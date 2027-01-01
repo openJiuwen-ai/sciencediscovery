@@ -6015,6 +6015,52 @@ test("migrating never merges credentials across profiles in the same group", asy
   assert.equal(migrated.getModelApiToken(second.id), "second-token");
 });
 
+test("a migrated provider remains credential-required after clearing its model token", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `standalone-migrated-token-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const legacy = await store.createModel({
+    apiToken: "legacy-token",
+    apiVariant: "deepseek",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    model: "legacy-local",
+    name: "Legacy local",
+  });
+
+  const migrated = new SessionStore(tempRoot);
+  await migrated.load();
+  await migrated.ensureSecretKey();
+  const moved = migrated.getModel(legacy.id)!;
+  const provider = migrated.getProvider(moved.providerId)!;
+  assert.equal(provider.migratedFromStandalone, true, "migration marks the provider it creates");
+  assert.equal(provider.tokenOptional, false);
+  assert.equal(provider.hasApiToken, false);
+  await migrated.updateModel(legacy.id, {
+    apiToken: null,
+    baseUrl: legacy.baseUrl,
+    model: legacy.model,
+    name: legacy.name,
+    vision: false,
+  });
+  assert.equal(migrated.getModelApiToken(legacy.id), undefined);
+  assert.equal(migrated.modelAllowsMissingToken(migrated.getModel(legacy.id)!), false,
+    "clearing a migrated model's token must fail closed");
+
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.equal(reopened.getProvider(provider.id)?.migratedFromStandalone, true,
+    "the migrated marker survives catalog save and reload");
+  assert.equal(reopened.modelAllowsMissingToken(reopened.getModel(legacy.id)!), false);
+  await reopened.updateProvider(provider.id, { tokenOptional: true });
+  assert.equal(reopened.getProvider(provider.id)?.migratedFromStandalone, true,
+    "updating the provider preserves the migrated marker");
+  assert.equal(reopened.modelAllowsMissingToken(reopened.getModel(legacy.id)!), true,
+    "an explicit tokenOptional opt-in still allows tokenless use");
+});
+
 test("a legacy catalog with standalone profiles migrates on load without any user step", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `standalone-legacy-catalog-${Date.now()}-${process.pid}`);
   await mkdir(resolve(tempRoot, "messages"), { recursive: true });

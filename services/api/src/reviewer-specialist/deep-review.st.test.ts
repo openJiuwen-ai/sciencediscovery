@@ -739,6 +739,77 @@ test("R-ST-10 main-run Deep review still refuses a credential-required model wit
   assert.equal(f.modelRequests.B.length, 0, "a credential-required model must not be called without a token");
 });
 
+test("R-ST-11 main-run Deep review fails closed for a migrated provider after its model token is cleared", async (context) => {
+  const f = await deepReviewFixture(context);
+  const models = await (await f.api.request("/api/models")).json() as ModelProfile[];
+  const migratedModel = models.find((model) => model.id === f.profile.id);
+  assert.ok(migratedModel?.providerId, "the fixture's standalone profile must migrate to a provider on API start");
+  const providerList = await (await f.api.request("/api/providers")).json() as {
+    providers: Array<{ id: string; migratedFromStandalone?: boolean; tokenOptional: boolean }>;
+  };
+  const migratedProvider = providerList.providers.find((provider) => provider.id === migratedModel.providerId);
+  assert.equal(migratedProvider?.migratedFromStandalone, true);
+  assert.equal(migratedProvider?.tokenOptional, false);
+
+  const mainCreated = await f.api.json("/api/models", {
+    apiProtocol: "openai-chat-completions",
+    apiToken: "owned-main-token",
+    apiVariant: "openai",
+    baseUrl: `${f.modelUrl}/v1`,
+    model: "owned-review-model",
+    name: "Owned main model",
+  }, "POST");
+  assert.equal(mainCreated.status, 201, await mainCreated.clone().text());
+  const mainModel = await mainCreated.json() as ModelProfile;
+  const settings = await f.api.json(`/api/sessions/${f.session.id}/settings`, {
+    modelId: mainModel.id,
+    reviewModelId: migratedModel.id,
+  }, "PUT");
+  assert.equal(settings.status, 200, await settings.clone().text());
+
+  const cleared = await f.api.json(`/api/models/${f.profile.id}`, {
+    apiProtocol: f.profile.apiProtocol,
+    apiToken: null,
+    apiVariant: f.profile.apiVariant,
+    baseUrl: f.profile.baseUrl,
+    model: f.profile.model,
+    name: f.profile.name,
+  }, "PUT");
+  assert.equal(cleared.status, 200, await cleared.clone().text());
+
+  const reportVersion = f.versions.at(-1)!;
+  f.modelControl.leadTools.push({
+    prompt: "Use the Reviewer Specialist",
+    name: "review_checkpoint",
+    arguments: {
+      artifactVersionIds: [reportVersion.version.id],
+      reason: "Review the report after its migrated provider lost its token.",
+    },
+  });
+  const started = await f.api.json(`/api/sessions/${f.session.id}/runs`, {
+    content: "Use the Reviewer Specialist to review the report.",
+  }, "POST");
+  assert.equal(started.status, 201, await started.clone().text());
+  const run = await started.json() as SessionRun;
+  const deadline = Date.now() + 30_000;
+  let terminal: SessionRun | undefined;
+  while (Date.now() < deadline) {
+    terminal = await (await f.api.request(`/api/sessions/${f.session.id}/runs/${run.id}`)).json() as SessionRun;
+    if (!["queued", "running"].includes(terminal.status)) break;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  assert.equal(terminal?.status, "completed", JSON.stringify(terminal));
+
+  const detail = await (await f.api.request(`/api/sessions/${f.session.id}`)).json() as SessionDetail;
+  const card = detail.messages.find((message) => message.kind === "reviewer_checkpoint");
+  assert.equal(card?.reviewerCheckpoint?.status, "failed");
+  assert.equal(card?.reviewerCheckpoint?.error, "The Session review model is unavailable");
+  assert.equal((await f.reviews()).length, 0);
+  assert.ok(f.modelCalls.length > 0, "the main Agent must still run with its own model's token");
+  assert.ok(f.modelCalls.every((call) => call.authorization === "Bearer owned-main-token"),
+    "no review call may run on the migrated provider without its cleared token");
+});
+
 test("manual Deep reviewer workspace carries disabled selected custom MCP sources", async (context) => {
   const f = await fixture(context, { executor: "jiuwenswarm" });
   const disabled = await f.ok<{ id: string; name: string }>("/api/mcp/servers", {
