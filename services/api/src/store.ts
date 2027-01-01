@@ -1688,6 +1688,24 @@ export class SessionStore {
       const providerId = standaloneMigration.assignments.get(model.id);
       if (providerId) model.providerId = providerId;
     }
+    // Catalogs written before the migratedFromStandalone marker existed still
+    // hold providers created by the standalone migration: they have no
+    // provider credential, require credentials, and own child profiles that
+    // predate the provider minted at load time. Backfill the marker so a later
+    // cleared model token stays fail-closed, while ordinary user-created
+    // empty-token providers keep their tokenless behavior.
+    for (const provider of providers) {
+      if (provider.migratedFromStandalone) continue;
+      if (provider.tokenOptional !== false || provider.hasApiToken || provider.presetId !== undefined) continue;
+      const providerCreatedAt = Date.parse(provider.createdAt);
+      if (!Number.isFinite(providerCreatedAt)) continue;
+      const hasOlderChild = models.some((model) => {
+        if (model.providerId !== provider.id) return false;
+        const modelCreatedAt = Date.parse(model.createdAt);
+        return Number.isFinite(modelCreatedAt) && modelCreatedAt < providerCreatedAt;
+      });
+      if (hasOlderChild) provider.migratedFromStandalone = true;
+    }
 
     const migratedProviders = JSON.stringify(providers) !== JSON.stringify(savedProviders);
     const migratedModels = JSON.stringify(models) !== JSON.stringify(savedModels);

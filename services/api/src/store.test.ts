@@ -6061,6 +6061,73 @@ test("a migrated provider remains credential-required after clearing its model t
     "an explicit tokenOptional opt-in still allows tokenless use");
 });
 
+test("a pre-marker migrated provider catalog backfills the marker on load and stays fail-closed", async (context) => {
+  const tempRoot = resolve(process.cwd(), ".tmp", `standalone-migrated-backfill-${Date.now()}-${process.pid}`);
+  await mkdir(tempRoot, { recursive: true });
+  context.after(() => rm(tempRoot, { force: true, recursive: true }));
+
+  const store = new SessionStore(tempRoot);
+  await store.load();
+  const legacy = await store.createModel({
+    apiToken: "legacy-token",
+    apiVariant: "deepseek",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    model: "legacy-local",
+    name: "Legacy local",
+  });
+  const migrated = new SessionStore(tempRoot);
+  await migrated.load();
+  const moved = migrated.getModel(legacy.id)!;
+  const providerId = moved.providerId!;
+  assert.equal(migrated.getProvider(providerId)?.migratedFromStandalone, true);
+
+  // Simulate a catalog persisted by an earlier build that predates the marker.
+  const database = new DatabaseSync(resolve(tempRoot, "catalog.sqlite"));
+  const row = database.prepare("SELECT json FROM catalog_state WHERE id = 1").get() as { json: string };
+  const catalog = JSON.parse(row.json) as PersistedCatalog;
+  const persistedProvider = catalog.providers?.find((provider) => provider.id === providerId);
+  assert.ok(persistedProvider, "the migrated provider is persisted");
+  delete persistedProvider.migratedFromStandalone;
+  database.prepare("UPDATE catalog_state SET json = ? WHERE id = 1").run(JSON.stringify(catalog));
+  database.close();
+
+  const reloaded = new SessionStore(tempRoot);
+  await reloaded.load();
+  assert.equal(reloaded.getProvider(providerId)?.migratedFromStandalone, true,
+    "loading a pre-marker catalog restores the migrated marker");
+  assert.equal((await readPersistedCatalog(tempRoot)).providers?.find((provider) => provider.id === providerId)?.migratedFromStandalone, true,
+    "the backfilled marker is persisted");
+  await reloaded.updateModel(legacy.id, {
+    apiToken: null,
+    baseUrl: legacy.baseUrl,
+    model: legacy.model,
+    name: legacy.name,
+    vision: false,
+  });
+  assert.equal(reloaded.getModelApiToken(legacy.id), undefined);
+  assert.equal(reloaded.modelAllowsMissingToken(reloaded.getModel(legacy.id)!), false,
+    "clearing the model token after backfill still fails closed");
+
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.equal(reopened.getProvider(providerId)?.migratedFromStandalone, true);
+  assert.equal(reopened.modelAllowsMissingToken(reopened.getModel(legacy.id)!), false);
+
+  installApiTestModelCatalog();
+  const userProvider = await reopened.createProvider({
+    apiProtocol: "openai-chat-completions",
+    baseUrl: "http://127.0.0.1:11435/v1",
+    name: "User empty gateway",
+  });
+  const userModel = await reopened.materializeProviderModel(userProvider.id, "user-local-model");
+  assert.equal(userProvider.migratedFromStandalone, undefined);
+  const afterUserProvider = new SessionStore(tempRoot);
+  await afterUserProvider.load();
+  assert.equal(afterUserProvider.getProvider(userProvider.id)?.migratedFromStandalone, undefined,
+    "an ordinary user-created empty-token provider is not backfilled as migrated");
+  assert.equal(afterUserProvider.modelAllowsMissingToken(afterUserProvider.getModel(userModel.id)!), true);
+});
+
 test("a legacy catalog with standalone profiles migrates on load without any user step", async (context) => {
   const tempRoot = resolve(process.cwd(), ".tmp", `standalone-legacy-catalog-${Date.now()}-${process.pid}`);
   await mkdir(resolve(tempRoot, "messages"), { recursive: true });
@@ -6436,6 +6503,14 @@ test("a provider saved without a token lets its models run tokenless", async (co
   const cleared = await store.updateProvider(provider.id, { apiToken: null });
   assert.equal(cleared.hasApiToken, false);
   assert.equal(store.modelAllowsMissingToken(store.getModel(model.id)!), true);
+  assert.equal(store.getProvider(provider.id)?.migratedFromStandalone, undefined,
+    "an ordinary empty-token provider is not marked as migrated");
+
+  const reopened = new SessionStore(tempRoot);
+  await reopened.load();
+  assert.equal(reopened.getProvider(provider.id)?.migratedFromStandalone, undefined,
+    "reloading keeps an ordinary empty-token provider unmarked");
+  assert.equal(reopened.modelAllowsMissingToken(reopened.getModel(model.id)!), true);
 });
 
 test("a standalone profile still needs its own token", async (context) => {
