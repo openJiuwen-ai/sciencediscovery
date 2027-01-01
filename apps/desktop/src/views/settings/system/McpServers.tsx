@@ -868,6 +868,9 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
                           onChange={(event) => change({
                             oauth: { ...current.oauth, clientSecret: event.target.value },
                           })}
+                          placeholder={current.savedOauthSecret
+                            ? TEXT.settings.system.mcp.secretSaved
+                            : undefined}
                           type="password"
                           value={current.oauth.clientSecret}
                         />

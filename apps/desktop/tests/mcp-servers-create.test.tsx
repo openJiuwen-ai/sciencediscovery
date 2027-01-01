@@ -300,6 +300,50 @@ test("a stored env secret is never rendered back", async () => {
   renderer.unmount();
 });
 
+test("editing a stored OAuth client secret shows a visible placeholder and keeps it when saved blank", async () => {
+  const oauth = { clientId: "existing-client", clientMetadataUrl: "", clientSecret: null, scope: "tools:read" };
+  const api = fakeClient({ servers: [server({ transport: "http", url: "https://provider.test/mcp", authMode: "oauth", oauth })] });
+  const renderer = await mount(api);
+  try {
+    await openEdit(renderer);
+    const clientSecret = () => renderer.root.findAll((node) => node.type === "input" && node.props.type === "password")[0]!;
+    assert.equal(clientSecret().props.value, "", "the stored secret is never rendered back");
+    assert.equal(clientSecret().props.placeholder, t.secretSaved);
+
+    await submitForm(renderer);
+    let writes = api.calls.filter((call) => call.method === "PUT" && call.path === `/api/mcp/servers/${SERVER_ID}`);
+    assert.equal((writes.at(-1)!.body as { oauth: { clientSecret: unknown } }).oauth.clientSecret, null,
+      "leaving the field blank keeps the stored secret");
+
+    await openEdit(renderer);
+    assert.equal(clientSecret().props.placeholder, t.secretSaved);
+    await act(async () => { clientSecret().props.onChange({ target: { value: "typed-new-secret" } }); });
+    await submitForm(renderer);
+    writes = api.calls.filter((call) => call.method === "PUT" && call.path === `/api/mcp/servers/${SERVER_ID}`);
+    assert.equal((writes.at(-1)!.body as { oauth: { clientSecret: unknown } }).oauth.clientSecret, "typed-new-secret",
+      "typing a new value replaces the stored secret");
+
+    await openEdit(renderer);
+    assert.equal(clientSecret().props.placeholder, undefined, "a server without a stored secret has no saved hint");
+  } finally { await act(async () => renderer.unmount()); }
+});
+
+test("an OAuth server without a stored client secret has no saved placeholder", async () => {
+  const oauth = { clientId: "existing-client", clientMetadataUrl: "", clientSecret: "", scope: "tools:read" };
+  const api = fakeClient({ servers: [server({ transport: "http", url: "https://provider.test/mcp", authMode: "oauth", oauth })] });
+  const renderer = await mount(api);
+  try {
+    await openEdit(renderer);
+    const clientSecret = renderer.root.findAll((node) => node.type === "input" && node.props.type === "password")[0]!;
+    assert.equal(clientSecret.props.placeholder, undefined);
+    await act(async () => { clientSecret.props.onChange({ target: { value: "first-secret" } }); });
+    await submitForm(renderer);
+    const write = api.calls.filter((call) => call.method === "PUT" && call.path === `/api/mcp/servers/${SERVER_ID}`).at(-1)!;
+    assert.equal((write.body as { oauth: { clientSecret: unknown } }).oauth.clientSecret, "first-secret",
+      "a typed secret is saved as before");
+  } finally { await act(async () => renderer.unmount()); }
+});
+
 test("Edit after creation opens the selected saved record", async () => {
   const api = fakeClient({ servers: [server()] });
   const renderer = await mount(api);
