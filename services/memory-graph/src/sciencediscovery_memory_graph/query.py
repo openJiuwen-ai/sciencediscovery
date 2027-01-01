@@ -1653,6 +1653,7 @@ def get_trace(
     target_label: str | None = None,
     max_hops: int = 8,
     session_id: str | None = None,
+    version: int | None = None,
 ) -> dict[str, Any]:
     """Trace the upstream provenance chain from a node and return whether it
     is intact.
@@ -1676,6 +1677,13 @@ def get_trace(
     artifact's authenticity only needs "can this be traced back to its
     ResearchGoal?" — a one-way origin walk. ``get_chain`` remains the tool for
     the full upstream↔downstream subgraph view.
+
+    Artifact start nodes are keyed on the composite ``(artifact_id, version)``.
+    An explicit ``version`` (or an ``<artifact_id>#v<version>`` node_id suffix)
+    pins that exact version; without one the latest version (max(version)) is
+    used. A pinned version that is absent returns
+    ``reason:"artifact_version_not_found"`` rather than silently reading
+    another version or reporting a broken chain.
 
     Degrades identically to ``get_chain``: an unreachable graph returns an
     empty trace with ``broken:true`` + ``reason:"memory_graph_unreachable"``
@@ -1706,10 +1714,68 @@ def get_trace(
         # WHERE predicates falls back to every node in the database, which is
         # what pushed a 7k-node trace past the 250k work budget before these
         # queries were split.
+        # An Artifact node id is composite (``<artifact_id>#v<version>``), so
+        # peel the suffix into the explicit version when the caller did not
+        # pass one separately. Only the Artifact branch uses the peeled base;
+        # other labels keep the original node_id.
+        artifact_id = node_id
+        effective_version = version
+        has_version_suffix = False
+        if "#v" in node_id:
+            base, _, version_suffix = node_id.partition("#v")
+            try:
+                parsed_version = int(version_suffix)
+                artifact_id = base
+                has_version_suffix = True
+                if effective_version is None:
+                    effective_version = parsed_version
+            except ValueError:
+                pass
         try:
             src_rec = None
             for identifier in ("task_id", "code_id", "artifact_id", "link",
                                "goal_id", "evidence_id", "claim_id"):
+                if identifier == "artifact_id":
+                    # Keep the indexed inline property match: exact version when
+                    # pinned, latest version only when the caller gave none.
+                    if effective_version is None:
+                        # No pinned version → latest (max version), still via
+                        # the indexed inline artifact_id match.
+                        latest = session.run(
+                            "MATCH (n:Artifact {artifact_id: $id}) "
+                            "WHERE ($sid IS NULL OR n.session_id = $sid OR n:Paper) "
+                            "RETURN max(n.version) AS v",
+                            id=artifact_id, sid=session_id,
+                        ).single()
+                        if latest is not None and latest["v"] is not None:
+                            effective_version = latest["v"]
+                    if effective_version is not None:
+                        artifact_query = """
+                            MATCH (n:Artifact {artifact_id: $id, version: $v})
+                            WHERE ($sid IS NULL OR n.session_id = $sid OR n:Paper)
+                            RETURN elementId(n) AS src_eid, labels(n)[0] AS src_label,
+                                   n AS node LIMIT 1
+                        """
+                        artifact_params = {
+                            "id": artifact_id, "v": effective_version, "sid": session_id,
+                        }
+                    else:
+                        # Legacy/unversioned Artifact node (no version field).
+                        artifact_query = """
+                            MATCH (n:Artifact {artifact_id: $id})
+                            WHERE ($sid IS NULL OR n.session_id = $sid OR n:Paper)
+                            RETURN elementId(n) AS src_eid, labels(n)[0] AS src_label,
+                                   n AS node LIMIT 1
+                        """
+                        artifact_params = {"id": artifact_id, "sid": session_id}
+                    src_rec = session.run(artifact_query, **artifact_params).single()
+                    if src_rec is not None:
+                        break
+                    if has_version_suffix:
+                        # A composite ``#vN`` id can only name an Artifact
+                        # version; never fall through to another node type.
+                        break
+                    continue
                 src_result = session.run(
                     f"""
                     MATCH (n {{{identifier}: $id}})
@@ -1737,6 +1803,14 @@ def get_trace(
                 "reason": "truncated at query budget",
             }
         if src_rec is None:
+            if effective_version is not None:
+                return {
+                    "start_node": None,
+                    "chain": [],
+                    "broken": True,
+                    "truncated": False,
+                    "reason": "artifact_version_not_found",
+                }
             return {
                 "start_node": None,
                 "chain": [],
@@ -2327,6 +2401,10 @@ def _to_trace_node(node: Any, label: str | None = None) -> dict[str, Any] | None
         content_hash = node_dict.get(hash_field)
         if content_hash:
             out["content_hash"] = content_hash
+    if label == "Artifact":
+        resolved_version = node_dict.get("version")
+        if resolved_version is not None:
+            out["version"] = resolved_version
     return out
 
 

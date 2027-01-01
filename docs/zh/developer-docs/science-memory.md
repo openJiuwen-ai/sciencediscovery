@@ -160,6 +160,7 @@ declare_claim(content, cites_artifact_aliases={"artifact1": artifact_id}, …)
 - 某跳找不到上游边（链断）→ `broken:true`，`reason` 指向链尾节点（断点定位）
 - 走到 `max_hops`（默认 8）仍未到终点 → `truncated:true` + `broken:false`（链没断只是没走完，区别于断链）
 - 起点不存在 → HTTP 404（产物完全无记忆，比 broken 更严重）
+- Artifact 起点按 `(artifact_id, version)` 精确解析：显式 `version` 或 `artifact_id#vN` 指定确切的版本；未指定版本的裸 id 回退到最新版本（`max(version)`）。`start_node` 返回解析到的复合 id 与 `version`；指定的版本不存在时返回 HTTP 404 `artifact_version_not_found`，与真实断链或裸节点缺失可区分。
 - 图不可达 → `broken:true` + `reason:"memory_graph_unreachable"`，HTTP 200（降级不崩，与所有 read 端点一致）
 - sidecar 拒绝查询（非 2xx，例如本地 work 预算耗尽时的 HTTP 503 `memory_graph_query_limit`）→ `broken:true`，浏览器侧仍是 HTTP 200，`reason` 透传 sidecar 的 `detail.code`；`memory_graph_unreachable` 只表示网络不可达，避免把"服务健康但查询过重"误报成服务挂了。消费方把 `memory_graph_query_limit` 当作暂时不可用、而不是"节点不存在"：计算复核会给出 inconclusive 而不再报 "provenance marker missing"，桌面端显示可重试的记忆服务错误，而不是"未找到"或空溯源。
 
@@ -201,7 +202,7 @@ reviewer 据返回的 `broken` 派生 `decision`：`broken:false` → `ACCEPT_AN
 | `POST /query/chain-exists` | 批量检查某节点的按钮 `kind` 是否有链 → `{<kind>: bool}`；前端据此在用户点击前置灰空链按钮 |
 | `POST /query/scope-expansion` | 把一个 subagent scope `Task` 展开成其子 ToolCall + 真实 produces/contains/next 边（"点开 scope"的载荷）；非 scope id → 404 |
 | `POST /query/group-expansion` | 把折叠的聚合节点（多个同 kind 的 Artifact/Paper 合并成一个）展开成其成员产物 |
-| `POST /trace/provenance` | 产物真实性溯源（`node_id` + 可选 `target_label`/`max_hops`/`session_id`）；固定 upstream，返回有序链 + `broken`/`truncated`/`reason`；起点不存在 → 404 |
+| `POST /trace/provenance` | 产物真实性溯源（`node_id` + 可选 `version`/`target_label`/`max_hops`/`session_id`）；固定 upstream，返回有序链 + `broken`/`truncated`/`reason`；Artifact 起点可由 `version` 或 `#vN` 指定；起点不存在 → 404，指定版本不存在 → 404 `artifact_version_not_found` |
 | `GET /query/artifact-provenance` | 经图聚合某个 Artifact 版本的 derived-from 依赖（四个 provenance 字段留在旧 SessionStore 端点） |
 
 **清理**
@@ -242,7 +243,7 @@ reviewer 据返回的 `broken` 派生 `decision`：`broken:false` → `ACCEPT_AN
 | `declare_evidence` | `{content, source_paper_link, locator, evidence_type, confidence, strength}` | 建 Evidence + `extracts`（Paper→Evidence），返回 `evidence_id` |
 | `declare_claim` | `{content, claim_type, confidence, locator, cites_node_ids[], cites_evidence_aliases{}, cites_artifact_aliases{}, cites_artifact_versions{}, artifact_id?, artifact_version?, task_id?}` | 建 Claim + `supports`（Evidence/Artifact→Claim）+ 可选 produces/stated_in，返回 `chip_map`（alias→{kind,id,label}） |
 | `declare_claims_batch` | `{claims: [declare_claim 输入项，1-50 条]}` | 一次调用记录 1-50 条 claim，逐条返回结果并聚合一条 alias 提示；单条失败不中断其余条目 |
-| `trace_provenance` | `{node_id, target_label?, max_hops?}` | 溯源产物真实性：返回有序上游链 + `broken`/`truncated`/`reason`。reviewer specialist 据此派生 `decision`，无需自己拼链 |
+| `trace_provenance` | `{node_id, target_label?, max_hops?, version?}` | 溯源产物真实性：返回有序上游链 + `broken`/`truncated`/`reason`；Artifact 可用 `version`（或 `node_id` 传 `artifact_id#vN`）指定解析节点，`startNode.version` 返回实际版本。reviewer specialist 据此派生 `decision`，无需自己拼链 |
 
 系统提示要求 Agent 调用 `query_graph` 和声明类工具时保持静默，无需向用户叙述这些步骤。
 

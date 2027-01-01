@@ -269,6 +269,18 @@ export async function quickComputationReview(
     };
   }
   if (!result.startNode) {
+    if (result.reason === "artifact_version_not_found") {
+      return {
+        findings: [finding(
+          version,
+          reference.provenanceRef,
+          "COMPUTATION_RESULT_VERSION_MISMATCH",
+          "The requested Artifact version is not present in the provenance graph.",
+          "critical",
+        )],
+        provenanceRef: reference.provenanceRef,
+      };
+    }
     return {
       findings: [finding(
         version,
@@ -281,7 +293,12 @@ export async function quickComputationReview(
     };
   }
   const startId = result.startNode.id;
-  const resolvedVersion = artifactNodeVersion(startId, version.artifactId);
+  const reportedVersion = typeof result.startNode.version === "number"
+    && Number.isInteger(result.startNode.version)
+    && result.startNode.version > 0
+    ? result.startNode.version
+    : undefined;
+  const resolvedVersion = artifactNodeVersion(startId, version.artifactId) ?? reportedVersion;
   const sameArtifactLineage = startId === version.artifactId || resolvedVersion !== undefined;
   if (result.startNode.label !== "Artifact"
     || !sameArtifactLineage) {
@@ -296,14 +313,24 @@ export async function quickComputationReview(
       provenanceRef: reference.provenanceRef,
     };
   }
-  // trace_provenance currently resolves a bare artifact id and can return an
-  // older node from the same supersedes lineage. Only compare the locked
-  // content hash when the graph actually resolved this exact version; an
-  // older same-Artifact node is valid lineage evidence, not a version mismatch.
-  const resolvedExactVersion = startId === reference.provenanceRef
-    || (startId === version.artifactId && version.version === 1);
-  if (resolvedExactVersion
-    && result.startNode.contentHash
+  // The graph must resolve the exact Artifact version the review locked
+  // (legacy bare-id v1 nodes remain the single-version compatibility case).
+  // A wrong/older version is a version mismatch, never a broken-chain verdict.
+  const resolvedExactVersion = resolvedVersion === version.version
+    || (resolvedVersion === undefined && startId === version.artifactId && version.version === 1);
+  if (!resolvedExactVersion) {
+    return {
+      findings: [finding(
+        version,
+        reference.provenanceRef,
+        "COMPUTATION_RESULT_VERSION_MISMATCH",
+        `The provenance graph resolved a different Artifact version${resolvedVersion !== undefined ? ` (v${resolvedVersion})` : ""}.`,
+        "critical",
+      )],
+      provenanceRef: reference.provenanceRef,
+    };
+  }
+  if (result.startNode.contentHash
     && result.startNode.contentHash !== version.content.hash) {
     return {
       findings: [finding(

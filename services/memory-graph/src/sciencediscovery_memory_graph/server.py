@@ -642,6 +642,9 @@ class TraceProvenanceRequest(BaseModel):
     target_label: str | None = None
     max_hops: int = 8
     session_id: str | None = None
+    # Pins an Artifact start to this exact version. Absent → latest version
+    # of the artifact (or the version encoded in an ``<id>#vN`` node_id).
+    version: int | None = None
 
 
 @app.post("/query/by-node-type", dependencies=[Depends(require_internal_token)])
@@ -825,16 +828,28 @@ def trace_provenance(req: TraceProvenanceRequest) -> dict[str, Any]:
         _error("bad_request", 400, f"unknown target label: {target}")
     if not (1 <= req.max_hops <= 32):
         _error("bad_request", 400, "max_hops must be in [1, 32]")
-    log.info("trace in: node_id=%s target=%s max_hops=%d session=%s",
-             req.node_id, target, req.max_hops, req.session_id or "-")
+    if req.version is not None and req.version < 1:
+        _error("bad_request", 400, "version must be >= 1")
+    log.info("trace in: node_id=%s target=%s max_hops=%d session=%s version=%s",
+             req.node_id, target, req.max_hops, req.session_id or "-",
+             req.version if req.version is not None else "-")
     result = get_trace(
         node_id=req.node_id,
         target_label=target,
         max_hops=req.max_hops,
         session_id=req.session_id,
+        version=req.version,
     )
-    if result.get("reason") == "start_node_not_found":
+    reason = result.get("reason")
+    if reason == "start_node_not_found":
         _error("not_found", 404, f"node not found: {req.node_id}")
+    if reason == "artifact_version_not_found":
+        _error(
+            "artifact_version_not_found",
+            404,
+            f"artifact version not found: {req.node_id}"
+            + (f" (version {req.version})" if req.version is not None else ""),
+        )
     log.info("trace out: hops=%d broken=%s truncated=%s%s",
              len(result["chain"]), result["broken"], result["truncated"],
              f" (reason={result.get('reason')})" if result.get("reason") else "")

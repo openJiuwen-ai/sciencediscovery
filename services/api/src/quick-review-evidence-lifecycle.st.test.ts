@@ -40,7 +40,13 @@ async function setup(t: Parameters<typeof apiFixture>[0], options: Options) {
     const path = request.url!;
     requests.push({ path, body, auth: request.headers.authorization });
     const result = path === "/trace/provenance"
-      ? graph.trace?.(body) ?? { start_node: { label: "Artifact", id: body.node_id }, chain: [], broken: false, truncated: false }
+      ? graph.trace?.(body) ?? {
+          start_node: {
+            label: "Artifact",
+            id: typeof body.version === "number" ? `${body.node_id}#v${body.version}` : body.node_id,
+          },
+          chain: [], broken: false, truncated: false,
+        }
       : path === "/query/by-edge-type" ? graph.extracts : { status: "healthy", backend: "local" };
     response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(result));
   });
@@ -140,6 +146,7 @@ test("turning on the actual graph setting reruns an unchanged report under the a
   assert.equal(after.reusedFromReviewId, undefined);
   assert.ok(finding(after, "COMPUTATION_NUMERIC_CLAIM_UNSUPPORTED"));
   assert.deepEqual(f.probes("/trace/provenance").map(probe => probe.body.session_id), [f.project.firstSession.id]);
+  assert.deepEqual(f.probes("/trace/provenance").map(probe => probe.body.version), [1]);
 });
 
 test("two evidence aliases sharing one verified source use one graph query and persist one provenance link", async t => {
@@ -187,7 +194,7 @@ test("a truncated evidence query keeps provenance uncertain even when its partia
 
 test("locked report bytes with an exact graph version mismatch record a critical computation finding", async t => {
   const f = await setup(t, { reports: [{ text: "A preliminary instrument observation." }] });
-  f.graph.trace = ({ node_id }) => ({ start_node: { label: "Artifact", id: node_id, content_hash: "different-content" },
+  f.graph.trace = ({ node_id, version }) => ({ start_node: { label: "Artifact", id: `${node_id}#v${version}`, content_hash: "different-content" },
     chain: [], broken: false, truncated: false });
   const { review } = await f.ask();
   assert.equal(review.artifactContentHash, f.published[0]!.version.content.hash);
@@ -195,28 +202,31 @@ test("locked report bytes with an exact graph version mismatch record a critical
   assert.equal(mismatch?.severity, "critical");
   assert.ok(mismatch?.evidenceRefs.includes("artifact:" + review.artifactVersionId));
   assert.equal(f.probes("/trace/provenance")[0]?.body.node_id, f.published[0]!.artifact.id);
+  assert.equal(f.probes("/trace/provenance")[0]?.body.version, f.published[0]!.version.version);
 });
 
-test("a graph node for an older version of the same report preserves valid lineage for the latest audit", async t => {
+test("a graph node for an older version of the same report is a version mismatch for the latest audit", async t => {
   const name = "analytical-report.md";
   const f = await setup(t, { reports: [{ text: "Original preliminary observation.", name }, { text: "Revised observation.", name }] });
   const [first, latest] = f.published;
   assert.equal(latest?.version.version, 2);
   f.graph.trace = ({ node_id }) => ({ start_node: { label: "Artifact", id: `${node_id}#v1`, content_hash: requireValue(first, "first").version.content.hash },
-    chain: [], broken: false, truncated: false });
+    chain: [], broken: true, truncated: false, reason: "no upstream of Artifact" });
   const { all, review } = await f.ask();
   assert.equal(all.length, 1);
   assert.equal(review.artifactVersionId, latest?.version.id);
-  assert.equal(review.decision, "ACCEPT_AND_PROCEED");
-  assert.ok(!finding(review, "COMPUTATION_RESULT_VERSION_MISMATCH"));
+  assert.equal(f.probes("/trace/provenance")[0]?.body.version, 2);
+  const mismatch = finding(review, "COMPUTATION_RESULT_VERSION_MISMATCH");
+  assert.equal(mismatch?.severity, "critical");
+  assert.equal(finding(review, "COMPUTATION_PROVENANCE_CHAIN_INCOMPLETE"), undefined);
 });
 
 test("truncated and explicitly broken graph chains produce different severity for their own report versions", async t => {
   const f = await setup(t, { reports: [{ text: "First study observation." }, { text: "Second study observation." }] });
   const first = f.published[0]!;
-  f.graph.trace = ({ node_id }) => {
+  f.graph.trace = ({ node_id, version }) => {
     const truncated = node_id === first.artifact.id;
-    return { start_node: { label: "Artifact", id: node_id }, chain: [], broken: !truncated, truncated };
+    return { start_node: { label: "Artifact", id: `${node_id}#v${version}` }, chain: [], broken: !truncated, truncated };
   };
   const { all } = await f.ask();
   assert.equal(all.length, 2);

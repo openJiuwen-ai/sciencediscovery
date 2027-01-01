@@ -1124,6 +1124,7 @@ export class MemoryGraphClient {
       nodeId: string;
       targetLabel?: string;
       maxHops?: number;
+      version?: number;
     },
     sessionId?: string,
   ): Promise<MemoryGraphTraceResult> {
@@ -1132,6 +1133,7 @@ export class MemoryGraphClient {
       target_label: input.targetLabel ?? null,
       max_hops: input.maxHops ?? 8,
       ...(sessionId ? { session_id: sessionId } : {}),
+      ...(input.version != null ? { version: input.version } : {}),
     });
     return this.toTraceResult(body);
   }
@@ -1174,6 +1176,7 @@ export class MemoryGraphClient {
       ...(typeof raw.content_hash === "string" && raw.content_hash
         ? { contentHash: raw.content_hash }
         : {}),
+      ...(typeof raw.version === "number" ? { version: raw.version } : {}),
     };
   }
 

@@ -1308,7 +1308,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
             traceEvidenceReference: createEvidenceReferenceTracer(memoryGraphClient, task.sessionId, memoryGraphEnabled),
             traceArtifactProvenance: async (reference, traceSignal) => {
               if (traceSignal?.aborted) throw new DOMException("Review cancelled", "AbortError");
-              return memoryGraphClient.traceProvenance({ nodeId: reference.artifactId }, task.sessionId);
+              return memoryGraphClient.traceProvenance({
+                nodeId: reference.artifactId,
+                version: reference.artifactVersion,
+              }, task.sessionId);
             },
           } : {}),
           onProgress: async (progress) => {
@@ -6209,11 +6212,20 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           target_label?: string;
           max_hops?: number;
           session_id?: string;
+          version?: number;
         }>(request);
         if (!body.node_id?.trim()) return sendError(response, 400, "node_id must be non-empty");
+        if (body.version !== undefined && (!Number.isInteger(body.version) || body.version < 1)) {
+          return sendError(response, 400, "version must be a positive integer");
+        }
         const result = memoryGraphEnabled()
           ? await memoryGraphClient.traceProvenance(
-              { nodeId: body.node_id, targetLabel: body.target_label, maxHops: body.max_hops },
+              {
+                nodeId: body.node_id,
+                targetLabel: body.target_label,
+                maxHops: body.max_hops,
+                version: body.version,
+              },
               body.session_id,
             ).catch(() => emptyTrace("memory_graph_unreachable"))
           : emptyTrace("memory_graph_disabled");

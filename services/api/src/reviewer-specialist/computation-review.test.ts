@@ -258,19 +258,36 @@ test("Quick computation review treats a rejected memory credential as inconclusi
   assert.equal(rejected.inconclusive, true);
 });
 
-test("Quick computation review accepts an older node from the same Artifact version lineage", async () => {
+test("Quick computation review reports an older resolved Artifact version as a version mismatch, not a broken chain", async () => {
   const result = await quickComputationReview(
     version(),
     async () => completeTrace({
+      broken: true,
+      reason: "no upstream of Artifact #artifact-1",
       startNode: {
-        contentHash: "older-content-hash",
+        contentHash: "content-hash-1",
         excerpt: "report.md",
         id: "artifact-1#v2",
         label: "Artifact",
       },
     }),
   );
-  assert.deepEqual(result.findings, []);
+  assert.equal(result.findings[0]?.code, "COMPUTATION_RESULT_VERSION_MISMATCH");
+  assert.equal(result.findings[0]?.severity, "critical");
+});
+
+test("Quick computation review reports a missing requested Artifact version as a version mismatch", async () => {
+  const result = await quickComputationReview(
+    version(),
+    async () => completeTrace({
+      broken: true,
+      chain: [],
+      reason: "artifact_version_not_found",
+      startNode: null,
+    }),
+  );
+  assert.equal(result.findings[0]?.code, "COMPUTATION_RESULT_VERSION_MISMATCH");
+  assert.equal(result.findings[0]?.severity, "critical");
 });
 
 test("Quick computation review rejects a trace for a different Artifact", async () => {

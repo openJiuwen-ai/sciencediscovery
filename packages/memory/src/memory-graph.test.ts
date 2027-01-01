@@ -1029,7 +1029,7 @@ test("traceProvenance posts the right shape and maps snake→camel fields", asyn
     return {
       status: 200,
       json: {
-        start_node: { label: "Artifact", id: "art-1", excerpt: "summary.csv" },
+        start_node: { label: "Artifact", id: "art-1#v2", version: 2, excerpt: "summary.csv" },
         chain: [
           { hop: 1, node: { label: "Code", id: "code-1", excerpt: "run_python" }, via_edge: "produces" },
           { hop: 2, node: { label: "SubTask", id: "task-1", excerpt: "analysis" }, via_edge: "produces" },
@@ -1043,21 +1043,44 @@ test("traceProvenance posts the right shape and maps snake→camel fields", asyn
   });
   try {
     const client = new MemoryGraphClient({ url: `http://127.0.0.1:${portOf(server)}`, token: "t" });
-    const result = await client.traceProvenance({ nodeId: "art-1" });
+    const result = await client.traceProvenance({ nodeId: "art-1", version: 2 });
     // The POST hit /trace/provenance with snake_case + defaults (direction is
     // fixed upstream server-side, so the client doesn't send it).
     assert.equal(captured!.path, "/trace/provenance");
     const body = captured!.body as Record<string, unknown>;
     assert.equal(body.node_id, "art-1");
+    assert.equal(body.version, 2);
     assert.equal(body.target_label, null); // default
     assert.equal(body.max_hops, 8); // default
     // snake_case → camelCase mapping.
     assert.equal(result.startNode!.label, "Artifact");
-    assert.equal(result.startNode!.id, "art-1");
+    assert.equal(result.startNode!.id, "art-1#v2");
+    assert.equal(result.startNode!.version, 2);
     assert.equal(result.chain[0]!.viaEdge, "produces");
     assert.equal(result.chain[2]!.isTerminal, true);
     assert.equal(result.broken, false);
     assert.equal(result.reason, "reached terminal node ResearchGoal");
+  } finally {
+    await close(server);
+  }
+});
+
+test("traceProvenance omits version when absent and preserves artifact_version_not_found", async () => {
+  const calls: Array<{ body: Record<string, unknown> }> = [];
+  const server = await startFakeMemoryGraph((_path, body) => {
+    calls.push({ body: body as Record<string, unknown> });
+    return {
+      status: 404,
+      json: { detail: { code: "artifact_version_not_found", message: "artifact version not found: art-1#v9" } },
+    };
+  });
+  try {
+    const client = new MemoryGraphClient({ url: `http://127.0.0.1:${portOf(server)}`, token: "t" });
+    const result = await client.traceProvenance({ nodeId: "art-1" });
+    assert.equal("version" in calls[0]!.body, false);
+    assert.equal(result.startNode, null);
+    assert.equal(result.broken, true);
+    assert.equal(result.reason, "artifact_version_not_found");
   } finally {
     await close(server);
   }

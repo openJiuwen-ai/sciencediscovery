@@ -863,6 +863,7 @@ export interface WorkspaceToolOptions {
       nodeId: string;
       targetLabel?: string;
       maxHops?: number;
+      version?: number;
     },
     signal?: AbortSignal,
     toolCallId?: string,
@@ -2279,14 +2280,16 @@ export function createWorkspaceTools(workspaceRoot: string, options: WorkspaceTo
       node_id: Type.String({ minLength: 1 }),
       target_label: Type.Optional(Type.String({ minLength: 1 })),
       max_hops: Type.Optional(Type.Integer({ minimum: 1, maximum: 32 })),
+      version: Type.Optional(Type.Integer({ minimum: 1 })),
     });
     const traceProvenance: AgentTool<typeof traceProvenanceParameters> = {
-      description: "Trace the provenance chain from a node (usually an artifact_id) up to its ResearchGoal (or a target label) and return whether the chain is intact. Returns {startNode, chain, broken, truncated, reason}. broken=false means the artifact is traceable to its origin; broken=true means the chain is severed or the graph is unavailable — flag for manual verification. RESTRICTED USE: call this ONLY when performing a reviewer-specialist authenticity check on a specific artifact, to decide whether it can be traced back to its ResearchGoal. Do NOT call it for general exploration, to answer questions, to browse the graph, or to look up node ids — use query_graph for id lookup and the subgraph view for browsing. It is exclusively an authenticity-verification tool, never a general-purpose graph traversal. Only invoke it with an artifact_id (or claim_id) you already have from a run's produced-artifacts line or a prior query_graph result.",
+      description: "Trace the provenance chain from a node (usually an artifact_id) up to its ResearchGoal (or a target label) and return whether the chain is intact. Returns {startNode, chain, broken, truncated, reason}. For an Artifact, pass the exact version (or node_id as artifact_id#vN) to pin the resolved node; startNode.id and startNode.version report the resolved Artifact version. broken=false means the artifact is traceable to its origin; broken=true means the chain is severed or the graph is unavailable — flag for manual verification. RESTRICTED USE: call this ONLY when performing a reviewer-specialist authenticity check on a specific artifact, to decide whether it can be traced back to its ResearchGoal. Do NOT call it for general exploration, to answer questions, to browse the graph, or to look up node ids — use query_graph for id lookup and the subgraph view for browsing. It is exclusively an authenticity-verification tool, never a general-purpose graph traversal. Only invoke it with an artifact_id (or claim_id) you already have from a run's produced-artifacts line or a prior query_graph result.",
       execute: async (toolCallId, params, signal) => {
         const result = await options.traceProvenance!({
           nodeId: params.node_id,
           ...(params.target_label ? { targetLabel: params.target_label } : {}),
           ...(params.max_hops ? { maxHops: params.max_hops } : {}),
+          ...(params.version ? { version: params.version } : {}),
         }, signal, toolCallId);
         return {
           content: [{ type: "text", text: JSON.stringify(result) }],
