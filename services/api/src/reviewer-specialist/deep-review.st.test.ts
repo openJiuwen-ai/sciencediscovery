@@ -643,6 +643,110 @@ test("R-ST-06 per-run inference override applies to both the main Agent run and 
   assert.equal(stored?.smartStatus, "completed");
 });
 
+test("R-ST-07 main-run Deep review runs on a provider-backed tokenless review model", async (context) => {
+  const f = await fixture(context, { report: NUMERIC_EVIDENCE_REPORT });
+  const provider = await f.ok<{ id: string }>("/api/providers", {
+    name: "Tokenless review provider",
+    baseUrl: f.reviewModel.baseUrl,
+    apiProtocol: "openai-chat-completions",
+    apiVariant: "deepseek",
+  });
+  const tokenless = await f.ok<ModelProfile>(`/api/providers/${provider.id}/models`, { model: "reviewer-deep-fixture-b" });
+  assert.equal(tokenless.hasApiToken, false);
+  await f.ok(`${f.path}/settings`, { modelId: f.model.id, reviewModelId: tokenless.id }, "PUT", 200);
+
+  const run = await f.ok<SessionRun>(`${f.path}/runs`, {
+    content: "Use the Reviewer Specialist to run a Deep review of the fixed report. Work in the main Agent.",
+  });
+  await f.waitRun(run.id);
+
+  assert.ok(f.modelRequests.B.length > 0, "Deep review must call the provider-backed review model");
+  assert.ok(f.modelRequests.B.every((request) => request.model === "reviewer-deep-fixture-b"));
+  assert.ok(f.modelRequests.B.some((request) => transcriptOf(request).includes('<reviewer-skill id="citation-reviewer"')),
+    "the Deep Reviewer must run on the tokenless provider model");
+  assert.deepEqual(new Set(f.modelAuthorizations.B), new Set(["Bearer dummy"]),
+    "a tokenless provider model uses the client's placeholder, not a stored review-model credential");
+  const stored = (await f.ok<ArtifactReviewRun[]>(`${f.path}/artifact-reviews`))
+    .find((item) => item.artifactVersionId === f.version.id);
+  assert.equal(stored?.reviewLevel, "deep");
+  assert.equal(stored?.smartStatus, "completed");
+});
+
+test("R-ST-08 manual Deep review runs on a provider-backed tokenless review model", async (context) => {
+  const f = await fixture(context, { report: NUMERIC_EVIDENCE_REPORT });
+  const provider = await f.ok<{ id: string }>("/api/providers", {
+    name: "Tokenless manual review provider",
+    baseUrl: f.reviewModel.baseUrl,
+    apiProtocol: "openai-chat-completions",
+    apiVariant: "deepseek",
+  });
+  const tokenless = await f.ok<ModelProfile>(`/api/providers/${provider.id}/models`, { model: "reviewer-deep-fixture-b" });
+  assert.equal(tokenless.hasApiToken, false);
+  await f.ok(`${f.path}/settings`, { modelId: f.model.id, reviewModelId: tokenless.id }, "PUT", 200);
+
+  const queued = await f.ok<{ task: ReviewerAuditTask }>(
+    `${f.path}/reviewer-specialist/review`, { messageId: randomUUID() }, "POST", 202,
+  );
+  const task = await f.waitTask(queued.task.id);
+  assert.equal(task.status, "completed", JSON.stringify(task));
+
+  assert.equal(f.modelRequests.A.length, 0, "manual Deep review must not call the main Agent model");
+  assert.ok(f.modelRequests.B.length > 0, "manual Deep review must call the provider-backed review model");
+  assert.ok(f.modelRequests.B.every((request) => request.model === "reviewer-deep-fixture-b"));
+  assert.ok(f.modelRequests.B.some((request) => transcriptOf(request).includes('<reviewer-skill id="citation-reviewer"')));
+  assert.deepEqual(new Set(f.modelAuthorizations.B), new Set(["Bearer dummy"]),
+    "a tokenless provider model uses the client's placeholder, not a stored review-model credential");
+  const stored = (await f.ok<ArtifactReviewRun[]>(`${f.path}/artifact-reviews`))
+    .find((item) => item.artifactVersionId === f.version.id);
+  assert.equal(stored?.reviewLevel, "deep");
+  assert.equal(stored?.smartStatus, "completed");
+});
+
+test("R-ST-09 manual Deep review still refuses a credential-required model without a token", async (context) => {
+  const f = await fixture(context, { report: NUMERIC_EVIDENCE_REPORT });
+  const standalone = await f.ok<ModelProfile>("/api/models", {
+    name: "Tokenless standalone review model",
+    model: "reviewer-deep-fixture-b",
+    baseUrl: f.reviewModel.baseUrl,
+    apiProtocol: "openai-chat-completions",
+    apiVariant: "deepseek",
+  });
+  assert.equal(standalone.hasApiToken, false);
+  await f.ok(`${f.path}/settings`, { modelId: f.model.id, reviewModelId: standalone.id }, "PUT", 200);
+
+  const queued = await f.ok<{ task: ReviewerAuditTask }>(
+    `${f.path}/reviewer-specialist/review`, { messageId: randomUUID() }, "POST", 202,
+  );
+  const task = await f.waitTask(queued.task.id);
+  assert.equal(task.status, "failed", JSON.stringify(task));
+  assert.equal(task.errorSummary, "The Session review model is unavailable");
+  assert.equal(f.modelRequests.B.length, 0, "a credential-required model must not be called without a token");
+});
+
+test("R-ST-10 main-run Deep review still refuses a credential-required model without a token", async (context) => {
+  const f = await fixture(context, { report: NUMERIC_EVIDENCE_REPORT });
+  const standalone = await f.ok<ModelProfile>("/api/models", {
+    name: "Tokenless standalone main-run review model",
+    model: "reviewer-deep-fixture-b",
+    baseUrl: f.reviewModel.baseUrl,
+    apiProtocol: "openai-chat-completions",
+    apiVariant: "deepseek",
+  });
+  assert.equal(standalone.hasApiToken, false);
+  await f.ok(`${f.path}/settings`, { modelId: f.model.id, reviewModelId: standalone.id }, "PUT", 200);
+
+  const run = await f.ok<SessionRun>(`${f.path}/runs`, {
+    content: "Use the Reviewer Specialist to run a Deep review of the fixed report. Work in the main Agent.",
+  });
+  await f.waitRun(run.id);
+
+  const detail = await f.ok<SessionDetail>(f.path);
+  const card = detail.messages.find((message) => message.kind === "reviewer_checkpoint");
+  assert.equal(card?.reviewerCheckpoint?.status, "failed");
+  assert.equal(card?.reviewerCheckpoint?.error, "The Session review model is unavailable");
+  assert.equal(f.modelRequests.B.length, 0, "a credential-required model must not be called without a token");
+});
+
 test("manual Deep reviewer workspace carries disabled selected custom MCP sources", async (context) => {
   const f = await fixture(context, { executor: "jiuwenswarm" });
   const disabled = await f.ok<{ id: string; name: string }>("/api/mcp/servers", {

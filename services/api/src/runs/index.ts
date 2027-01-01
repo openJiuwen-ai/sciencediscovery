@@ -2788,14 +2788,14 @@ async function executeAgentRun(
             && checkpointVersions.some((version) => isNarrativeReviewMediaType(version.mediaType));
           if (needsDeepReview) {
             const reviewModel = store.getModel(resolveReviewModelId(settingsSnapshot));
-            const storedReviewToken = reviewModel ? store.getModelApiToken(reviewModel.id) : undefined;
-            const reviewToken = inferenceOverride?.hasApiToken
-              ? store.getRunInferenceToken(runId)
-              : storedReviewToken;
-            if (!reviewModel || !reviewToken) {
-              if (inferenceOverride?.hasApiToken) {
-                throw new ApiStatusError(400, "The per-run inference credential is not available for this run", "inference-credential-missing");
-              }
+            if (!reviewModel) throw new Error("The Session review model is unavailable");
+            const storedReviewToken = store.getModelApiToken(reviewModel.id);
+            const runOverrideToken = inferenceOverride?.hasApiToken ? store.getRunInferenceToken(runId) : undefined;
+            if (inferenceOverride?.hasApiToken && !runOverrideToken) {
+              throw new ApiStatusError(400, "The per-run inference credential is not available for this run", "inference-credential-missing");
+            }
+            const reviewToken = inferenceOverride?.hasApiToken ? runOverrideToken : storedReviewToken;
+            if (!reviewToken && !store.modelAllowsMissingToken(reviewModel)) {
               throw new Error("The Session review model is unavailable");
             }
             const reviewBaseUrl = inferenceOverride?.baseUrl ?? reviewModel.baseUrl;
