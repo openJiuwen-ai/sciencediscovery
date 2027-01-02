@@ -1083,14 +1083,24 @@ test("an unexpected generic Swarm question is shown in chat without leaving the 
 });
 
 test("a JiuwenSwarm approval question pauses the idle clock: a human answer slower than the idle timeout still completes the run", async () => {
+  let releaseDecision!: () => void;
+  const decisionReceived = new Promise<void>((resolve) => { releaseDecision = resolve; });
   const adapter = await fakeAdapter(async ({ body }, response) => {
-    if (body.decision) { response.writeHead(200, { "content-type": "application/json" }); response.end("{}"); return; }
+    if (body.decision) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("{}");
+      releaseDecision();
+      return;
+    }
+    response.once("close", releaseDecision);
     response.writeHead(200);
     response.write(line({ event: { type: "permission.required", request: { id: "q1", resource: "run_shell: rm -rf out", summary: "run_shell", toolCallId: "q1" } } }));
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await decisionReceived;
     response.end(line({ done: { finalText: "ok" } }));
   });
   try {
+    let resolveResumed!: () => void;
+    const resumed = new Promise<void>((resolve) => { resolveResumed = resolve; });
     const requestApproval = async () => {
       await new Promise((resolve) => setTimeout(resolve, 120)); // longer than runIdleTimeoutMs below
       return "allow_matching" as const;
@@ -1098,13 +1108,20 @@ test("a JiuwenSwarm approval question pauses the idle clock: a human answer slow
     const deadlinePauses: boolean[] = [];
     const agent = createJiuwenSwarmAgentFactory({ adapterUrl: adapter.url })(options({
       requestApproval, runIdleTimeoutMs: 50,
-      onIdleDeadlinePaused: (paused: boolean) => { deadlinePauses.push(paused); },
+      onIdleDeadlinePaused: (paused: boolean) => {
+        deadlinePauses.push(paused);
+        if (!paused) resolveResumed();
+      },
     } as never));
     const result = await agent.execute("go");
     assert.equal(result.finalMessages.at(-1)?.content, "ok");
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await Promise.race([
+      resumed,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("idle deadline was not resumed")), 1_000).unref()),
+    ]);
     assert.deepEqual(deadlinePauses, [true, false]);
   } finally {
+    releaseDecision();
     await adapter.close();
   }
 });
