@@ -1639,6 +1639,7 @@ export class SessionStore {
       hasApiToken: modelIdsWithSecrets.has(providerSecretKey(provider.id)),
       id: provider.id,
       proxyPolicy: normalizeSavedProxyPolicy(provider.proxyPolicy),
+      ...(provider.migratedFromStandalone === true ? { migratedFromStandalone: true } : {}),
       tokenOptional: provider.tokenOptional === true,
       updatedAt: provider.updatedAt,
     }));
@@ -1686,6 +1687,25 @@ export class SessionStore {
     for (const model of models) {
       const providerId = standaloneMigration.assignments.get(model.id);
       if (providerId) model.providerId = providerId;
+    }
+    // Catalogs written before the migratedFromStandalone marker existed still
+    // hold providers created by the standalone migration: they require
+    // credentials, have no migrated preset, and own child profiles that predate
+    // the provider minted at load time. Backfill the marker regardless of any
+    // shared provider credential added later so clearing a credential stays
+    // fail-closed, while ordinary user-created empty-token providers keep
+    // their tokenless behavior.
+    for (const provider of providers) {
+      if (provider.migratedFromStandalone) continue;
+      if (provider.tokenOptional !== false || provider.presetId !== undefined) continue;
+      const providerCreatedAt = Date.parse(provider.createdAt);
+      if (!Number.isFinite(providerCreatedAt)) continue;
+      const hasOlderChild = models.some((model) => {
+        if (model.providerId !== provider.id) return false;
+        const modelCreatedAt = Date.parse(model.createdAt);
+        return Number.isFinite(modelCreatedAt) && modelCreatedAt < providerCreatedAt;
+      });
+      if (hasOlderChild) provider.migratedFromStandalone = true;
     }
 
     const migratedProviders = JSON.stringify(providers) !== JSON.stringify(savedProviders);
@@ -5711,11 +5731,15 @@ export class SessionStore {
    * provider with an empty token is that statement, which is what local
    * endpoints (Ollama), gateways that authenticate by network position, and
    * test stubs rely on. A standalone profile with no provider still needs its
-   * own token, because nothing else vouches for the endpoint.
+   * own token, because nothing else vouches for the endpoint. A provider
+   * created by standalone-profile migration starts empty only because the
+   * migration did not copy profile credentials up; it remains credential-
+   * required unless explicitly marked tokenOptional.
    */
   modelAllowsMissingToken(profile: ModelProfile): boolean {
     const provider = this.getProvider(profile.providerId);
     if (!provider) return false;
+    if (provider.migratedFromStandalone) return provider.tokenOptional;
     return provider.tokenOptional || !provider.hasApiToken;
   }
 

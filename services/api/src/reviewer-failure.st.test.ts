@@ -15,7 +15,7 @@ test("R2-CAPI-017 Deep missing credentials and real HTTP refusal retain diagnost
   await updateModel(null);
   const missing = await f.review(); const failed = await f.settle(missing.task);
   assert.equal(failed.status, "failed", JSON.stringify(failed));
-  assert.equal(failed.errorSummary, "The Session main Agent model is unavailable");
+  assert.equal(failed.errorSummary, "The Session review model is unavailable");
   assert.equal(f.modelCalls.filter(row => row.locatorIds.length).length, 0);
   assert.equal((await f.reviews()).length, 0);
   await updateModel("owned-review-token");

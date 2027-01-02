@@ -401,6 +401,7 @@ import { ReviewerComputationEvidenceGateway } from "../reviewer-specialist/compu
 import { ReviewerAuditCoordinator } from "../reviewer-specialist/audit-coordinator.js";
 import { reviewCheckpointInput } from "../reviewer-specialist/required-deliverables.js";
 import { annotateReviewStaleness } from "../reviewer-specialist/review-staleness.js";
+import { resolveReviewModelId } from "../reviewer-specialist/review-model.js";
 import { MAX_PAPER_PDF_BYTES } from "../papers.js";
 import { classifySubagentFailure } from "@sciencediscovery/specialist";
 import { runMainRequestExecution, runSubagentTask } from "../agent-run/orchestrators.js";
@@ -1186,12 +1187,18 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       let semanticReview: ReturnType<typeof createReviewAgentOptions> | undefined;
       if (task.reviewLevel === "deep") {
         const runtimeSettings = sourceRun?.settingsSnapshot ?? store.resolveRuntimeSettings(task.sessionId).effective;
-        // Reviewer Specialist is an internal quality role of this Session,
-        // not a separately configured Agent. Deep review therefore reuses
-        // the Session's effective main-Agent model and credentials.
-        const selectedModel = store.getModel(runtimeSettings.modelId);
-        const apiToken = selectedModel ? store.getModelApiToken(selectedModel.id) : undefined;
-        if (!selectedModel || !apiToken) throw new Error("The Session main Agent model is unavailable");
+        // Deep review uses the Session's effective evidence-review model
+        // (`reviewModelId`) when configured, falling back to the main-Agent
+        // model and credentials when no separate review model is set.
+        const selectedModel = store.getModel(resolveReviewModelId(runtimeSettings));
+        if (!selectedModel) throw new Error("The Session review model is unavailable");
+        const apiToken = store.getModelApiToken(selectedModel.id);
+        // Both Deep review paths share this credential rule: use a stored model
+        // token when present, otherwise only a model allowed to run tokenless
+        // (an explicitly tokenless provider-backed model) may proceed.
+        if (!apiToken && !store.modelAllowsMissingToken(selectedModel)) {
+          throw new Error("The Session review model is unavailable");
+        }
         const permission = {
           getEpoch: () => store.getSessionPermissionEpoch(task.sessionId)!,
           requirePrivilege: async (privilege: {

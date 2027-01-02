@@ -168,6 +168,7 @@ import {
   lookupModelCatalog,
   MODEL_THINKING_EFFORTS,
   resolveModelFacts,
+  roleThinking,
   SKILL_PACKAGES_PORTABLE_ROOT,
   THINKING_CONTROL_VARIANTS,
   THINKING_EFFORT_VARIANTS,
@@ -273,11 +274,14 @@ import {
 } from "@sciencediscovery/provenance";
 import {
   cancelReviewerCheckpoints,
+  isNarrativeReviewMediaType,
   reviewerCheckpointPromptContent,
   runReviewerCheckpoint,
+  selectReviewCheckpointVersions,
 } from "@sciencediscovery/provenance";
 import { createReviewAgentOptions } from "../reviewer-specialist/review-agent-executor.js";
 import { reviewCheckpointInput } from "../reviewer-specialist/required-deliverables.js";
+import { resolveReviewModelId } from "../reviewer-specialist/review-model.js";
 
 import {
   aggregateToolText,
@@ -2765,21 +2769,79 @@ async function executeAgentRun(
           suppressMemoryGraphMirror: true,
           turnId: toolCallId ?? runId,
         });
-        const semanticReview = reviewerSpecialistSupportsLevel(sessionReviewerSpecialistSettings.level, "deep")
-          ? createReviewAgentOptions({
-              modelIdentity: `${effectiveModel.id}:${effectiveModel.model}`,
+        let semanticReview: ReturnType<typeof createReviewAgentOptions> | undefined;
+        try {
+          const checkpointInput = reviewCheckpointInput(store, {
+            artifactVersionIds: input.artifactVersionIds,
+            sessionId,
+            toolCallId: checkpointToolCallId,
+          });
+          const checkpointVersions = selectReviewCheckpointVersions({
+            artifactVersionIds: checkpointInput.artifactVersionIds,
+            parentRunId: runId,
+            sessionId,
+            store,
+          });
+          // Structured JSON checkpoints stay Quick even in a Deep Session, so
+          // only narrative artifacts require the Deep review model/token.
+          const needsDeepReview = reviewerSpecialistSupportsLevel(sessionReviewerSpecialistSettings.level, "deep")
+            && checkpointVersions.some((version) => isNarrativeReviewMediaType(version.mediaType));
+          if (needsDeepReview) {
+            const reviewModel = store.getModel(resolveReviewModelId(settingsSnapshot));
+            if (!reviewModel) throw new Error("The Session review model is unavailable");
+            const storedReviewToken = store.getModelApiToken(reviewModel.id);
+            const runOverrideToken = inferenceOverride?.hasApiToken ? store.getRunInferenceToken(runId) : undefined;
+            if (inferenceOverride?.hasApiToken && !runOverrideToken) {
+              throw new ApiStatusError(400, "The per-run inference credential is not available for this run", "inference-credential-missing");
+            }
+            const reviewToken = inferenceOverride?.hasApiToken ? runOverrideToken : storedReviewToken;
+            // Both Deep review paths share this credential rule: use a stored
+            // model token when present, otherwise only a model allowed to run
+            // tokenless (an explicitly tokenless provider-backed model) may proceed.
+            if (!reviewToken && !store.modelAllowsMissingToken(reviewModel)) {
+              throw new Error("The Session review model is unavailable");
+            }
+            const reviewBaseUrl = inferenceOverride?.baseUrl ?? reviewModel.baseUrl;
+            const reviewModelName = inferenceOverride?.model ?? reviewModel.model;
+            const reviewProvider = store.getProvider(reviewModel.providerId);
+            const reviewFacts = resolveRunModelFacts(reviewModel, reviewProvider?.presetId);
+            const reviewConfig: AgentConfig = {
+              apiToken: reviewToken,
+              apiProtocol: reviewModel.apiProtocol,
+              apiVariant: reviewModel.apiVariant,
+              baseUrl: reviewBaseUrl,
+              ...(reviewFacts.contextWindow ? { contextWindow: reviewFacts.contextWindow } : {}),
+              dataDir: store.dataDir,
+              model: reviewModelName,
+              ...(roleThinking(reviewModel, store.listProviders(), settingsSnapshot.reviewThinkingEffort)
+                ?? { thinkingEffort: reviewModel.thinkingEffort, thinkingMode: reviewModel.thinkingMode }),
+              proxy: resolveProxyForUrl(store.resolveProxy(reviewModel.proxyPolicy), reviewBaseUrl),
+            };
+            const reviewerWorkspace: CreditBackedWorkspaceOptions = {
+              ...agentOptions,
+              config: reviewConfig,
+              resolveModelToken: () => {
+                if (inferenceOverride?.hasApiToken) {
+                  const stored = store.getRunInferenceToken(runId);
+                  if (!stored) throw new ApiStatusError(400, "The per-run inference credential is not available for this run", "inference-credential-missing");
+                  return stored;
+                }
+                return store.getModelApiToken(reviewModel.id);
+              },
+              ...(!overrideToken && store.isManagedCreditsModel(reviewModel.id) ? {} : { modelTokenRenewalWaitMs: 0 }),
+              mcpTools: reviewerMcpTools.mcpTools,
+              mcpReadiness: reviewerMcpTools.mcpReadiness,
+            };
+            if (!overrideToken && store.isManagedCreditsModel(reviewModel.id)) delete reviewerWorkspace.modelTokenRenewalWaitMs;
+            semanticReview = createReviewAgentOptions({
+              modelIdentity: `${reviewModel.id}:${reviewModelName}`,
               runIdleTimeoutMs: timeoutSettings.gatewayIdleTimeoutMs,
               skills: pluginEnabled(settingsSnapshot.plugins, "skill") ? skillCatalog.resolve(["citation-reviewer", "computation-reviewer", "literature-searcher"]) : [],
-              workspace: { ...agentOptions, mcpTools: reviewerMcpTools.mcpTools, mcpReadiness: reviewerMcpTools.mcpReadiness },
-            })
-          : undefined;
-        try {
+              workspace: reviewerWorkspace,
+            });
+          }
           const result = await runReviewerCheckpoint({
-            ...reviewCheckpointInput(store, {
-              artifactVersionIds: input.artifactVersionIds,
-              sessionId,
-              toolCallId: checkpointToolCallId,
-            }),
+            ...checkpointInput,
             cas: provenanceRecorder.cas,
             // This checkpoint belongs to the main Agent's own run, so its id is used
             // as-is; the per-version resolver still judges a merged batch per run.

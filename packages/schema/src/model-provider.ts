@@ -55,6 +55,10 @@ export interface ModelProvider {
   /** Built-in preset this provider was created from, if any. */
   presetId?: ModelProviderPresetId;
   proxyPolicy: ProxyPolicy;
+  /** True when standalone-profile migration created this provider. Such a
+   *  provider did not state that its endpoint is tokenless; it only carries no
+   *  credential because each migrated profile kept its own. */
+  migratedFromStandalone?: boolean;
   /** Local endpoints (e.g. Ollama) accept requests without a real key, so
    *  runs and the UI must not demand a saved token. */
   tokenOptional: boolean;

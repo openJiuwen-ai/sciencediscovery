@@ -7,7 +7,7 @@ The root [README](../../../README.md) covers basic use. This page documents mode
 Each model configuration has a display name, base URL such as `https://api.openai.com/v1`, model ID, optional **Vision capable** flag, and external model API Key.
 
 - The **task model** runs chat and agent work.
-- The **evidence-review model** is an optional separate semantic reviewer.
+- The **evidence-review model** is an optional separate semantic reviewer; when unset or empty, Deep review falls back to the task model.
 - Provider API keys are encrypted at rest with AES-256-GCM and the owner-readable `model-secrets.key`. The API never returns the raw key.
 - Protect and back up the data directory and key together. This is not an OS keychain.
 
@@ -25,7 +25,7 @@ New Sessions inherit by default, but creation still requires a resolved task mod
 
 The conversation's thinking, set in the composer or with `run --thinking` / `--effort`, applies to the main agent. The Reviewer can think at its own effort instead. It defaults to inherit, which leaves it exactly as it was before the setting existed: on the model profile's own thinking setting.
 
-- **Reviewer**: the runtime setting `reviewThinkingEffort`, resolved Global, then Project, then Session like the task model (`PUT /api/settings`, `PUT /api/projects/:projectId/settings`, `PATCH /api/sessions/:sessionId`). It applies to Deep (semantic) review, which runs on the Session's task model.
+- **Reviewer**: the runtime setting `reviewThinkingEffort`, resolved Global, then Project, then Session like the task model (`PUT /api/settings`, `PUT /api/projects/:projectId/settings`, `PATCH /api/sessions/:sessionId`). It applies to Deep (semantic) review, which uses the Session's effective evidence-review model (`reviewModelId`) when configured, falling back to the task model when `reviewModelId` is unset or empty.
 
 Idea Tree stages have no effort setting of their own: `ideate`, `design`, every assessor, `aggregate` and `propagate` each follow the research model's own thinking level. A map stored by an older build is dropped when the settings load and is ignored if a client still sends it.
 

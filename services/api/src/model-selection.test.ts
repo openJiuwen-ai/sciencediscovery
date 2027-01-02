@@ -143,6 +143,35 @@ test("provider deletion replaces only its default and keeps explicit choices una
   assert.equal(requiredSession(state.store, session.id).modelId, undefined);
 });
 
+test("reviewModelId resolves independently through global, project and session layers", async context => {
+  const { state, a, b, c } = await fixture(context);
+  await state.store.replaceGlobalSettings({ modelId: a.id, reviewModelId: b.id });
+  const project = await state.store.createProject("Review model inheritance");
+  const session = await state.store.createSession(project.id, "Inherited review model");
+  let settings = state.store.resolveRuntimeSettings(session.id);
+  assert.equal(settings.effective.modelId, a.id);
+  assert.equal(settings.effective.reviewModelId, b.id);
+  assert.equal(settings.sources.modelId, "global");
+  assert.equal(settings.sources.reviewModelId, "global");
+  assert.equal(requiredSession(state.store, session.id).reviewModelId, b.id);
+  await state.store.replaceProjectSettings(project.id, { reviewModelId: c.id });
+  settings = state.store.resolveRuntimeSettings(session.id);
+  assert.equal(settings.effective.modelId, a.id);
+  assert.equal(settings.effective.reviewModelId, c.id);
+  assert.equal(settings.sources.reviewModelId, "project");
+  assert.equal(requiredSession(state.store, session.id).reviewModelId, c.id);
+  await state.store.replaceSessionSettings(session.id, { modelId: a.id, reviewModelId: b.id });
+  settings = state.store.resolveRuntimeSettings(session.id);
+  assert.equal(settings.effective.reviewModelId, b.id);
+  assert.equal(settings.sources.reviewModelId, "session");
+  assert.equal(requiredSession(state.store, session.id).reviewModelId, b.id);
+  await state.store.replaceSessionSettings(session.id, { modelId: a.id });
+  settings = state.store.resolveRuntimeSettings(session.id);
+  assert.equal(settings.effective.reviewModelId, c.id);
+  assert.equal(settings.sources.reviewModelId, "project");
+  assert.equal(requiredSession(state.store, session.id).reviewModelId, c.id);
+});
+
 test("leaving the primary unset survives restart and profile edits", async context => {
   const { state, a, b, project, reopen } = await fixture(context);
   const session = await state.store.createSession(project.id, "Inherited");

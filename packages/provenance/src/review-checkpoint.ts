@@ -196,6 +196,11 @@ function normalizedMediaType(mediaType: string): string {
   return mediaType.split(";", 1)[0]?.trim().toLocaleLowerCase() ?? "";
 }
 
+/** Narrative report media is the only material that takes the Deep semantic path. */
+export function isNarrativeReviewMediaType(mediaType: string): boolean {
+  return NARRATIVE_MEDIA_TYPES.has(normalizedMediaType(mediaType));
+}
+
 /** Structured JSON is a deterministic Quick structure check, never Deep narrative review. */
 export function isStructuredJsonMediaType(mediaType: string): boolean {
   return STRUCTURED_JSON_MEDIA_TYPES.has(normalizedMediaType(mediaType));
@@ -284,7 +289,10 @@ export interface RunReviewerCheckpointOptions {
   onArtifactCompleted?: (reviews: ArtifactReviewRun[]) => Promise<void> | void;
 }
 
-function selectVersions(options: RunReviewerCheckpointOptions): ScientificArtifactVersion[] {
+/** Resolve the same candidate version batch the checkpoint executor will review. */
+export function selectReviewCheckpointVersions(
+  options: Pick<RunReviewerCheckpointOptions, "artifactVersionIds" | "parentRunId" | "sessionId" | "store">,
+): ScientificArtifactVersion[] {
   const requested = [...new Set(options.artifactVersionIds?.map((id) => id.trim()).filter(Boolean) ?? [])];
   if (requested.length) {
     return requested.flatMap((id) => {
@@ -526,7 +534,7 @@ function reusableQuickReview(
   graphReviewEnabled: boolean,
 ): ArtifactReviewRun | undefined {
   const mediaType = normalizedMediaType(version.mediaType);
-  const requiresNarrativeReview = NARRATIVE_MEDIA_TYPES.has(mediaType);
+  const requiresNarrativeReview = isNarrativeReviewMediaType(mediaType);
   const requiresStructureReview = STRUCTURED_JSON_MEDIA_TYPES.has(mediaType);
   // Newest first: an older review of the same version must not resurrect a verdict
   // (or an older requirement set) that a later run already replaced. The delivery
@@ -681,7 +689,7 @@ async function reviewArtifactQuick(checkpoint: ReviewCheckpoint,
   reviewerLog.event(logContext, "quick.started", { mediaType: version.mediaType });
   try {
     const mediaType = normalizedMediaType(version.mediaType);
-    const narrativeReview = NARRATIVE_MEDIA_TYPES.has(mediaType);
+    const narrativeReview = isNarrativeReviewMediaType(mediaType);
     const structureReview = isStructuredJsonMediaType(mediaType);
     if (narrativeReview) reviewerLog.event(logContext, "quick.citation.started");
     else reviewerLog.event(logContext, "quick.citation.skipped", { reason: "non_narrative_artifact" });
@@ -1318,7 +1326,7 @@ async function runReviewerCheckpointUnlocked(
 ): Promise<ReviewCheckpointResult> {
   const reason = options.reason.trim();
   if (!reason) throw new Error("Review checkpoint reason is required");
-  const versions = selectVersions(options);
+  const versions = selectReviewCheckpointVersions(options);
   // Every reviewed report carries its own delivery verdict. A checkpoint can cover
   // versions produced by different runs, so each verdict is computed against the
   // requirements of the run that produced that version; reports without one would
@@ -1342,7 +1350,7 @@ async function runReviewerCheckpointUnlocked(
     return verdict;
   };
   const narrativeVersionIds = versions
-    .filter((candidate) => NARRATIVE_MEDIA_TYPES.has(normalizedMediaType(candidate.mediaType)))
+    .filter((candidate) => isNarrativeReviewMediaType(candidate.mediaType))
     .map((candidate) => candidate.id);
   const completenessTargetVersionIds = new Set(narrativeVersionIds.length ? narrativeVersionIds : versions.slice(0, 1).map((candidate) => candidate.id));
   const createdAt = new Date().toISOString();
@@ -1384,7 +1392,7 @@ async function runReviewerCheckpointUnlocked(
       total: 0,
     });
     const reusableQuick = reusableQuickReview(existing, version, graphReviewEnabled);
-    const deepMediaCandidate = NARRATIVE_MEDIA_TYPES.has(normalizedMediaType(version.mediaType));
+    const deepMediaCandidate = isNarrativeReviewMediaType(version.mediaType);
     const reusableExactSmart = wantsDeep && options.semanticReview && deepMediaCandidate
       ? reusableExactSemanticReview(existing, version, graphReviewEnabled)
       : undefined;

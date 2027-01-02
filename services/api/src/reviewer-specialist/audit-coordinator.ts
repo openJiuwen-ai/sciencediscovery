@@ -459,7 +459,7 @@ export class ReviewerAuditCoordinator {
           }
           // Quick is a bounded local CAS check over an immutable Artifact, so
           // it may run alongside the lead Agent after its quiet window. Deep
-          // remains low priority because it can consume the Session model.
+          // remains low priority because it can consume the Session's review model.
           const deep = task.reviewLevel === "deep";
           if (deep && this.automaticTaskId) {
             delayedUntil = Date.now() + (this.scheduling.mainAgentBusyRetryMs ?? AUTOMATIC_RETRY_WHILE_MAIN_BUSY_MS);
@@ -502,7 +502,8 @@ export class ReviewerAuditCoordinator {
           this.active.set(task.id, controller);
           this.activeSessions.set(task.id, task.sessionId);
           // [F5] The deep-audit execution reads getModelApiToken synchronously
-          // (reviewer credentials reuse the session's main-Agent model), and
+          // (reviewer credentials come from the effective review model, falling
+          // back to the session's main-Agent model), and
           // this drain can be reached with the key unresolved: the resume
           // entry point is a ready step that deliberately resolves nothing
           // (boot-window cost, see resume), and no HTTP request has run ahead
