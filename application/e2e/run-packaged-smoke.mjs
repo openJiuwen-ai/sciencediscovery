@@ -29,6 +29,10 @@
  * --m08-path-local runs only PKG-POS-02 and --m08-race-local runs only PKG-RACE-01,
  * both with the local deterministic model through the real HyperBot tool loop
  * and needing no live-model credentials.
+ *   node application/e2e/run-packaged-smoke.mjs --m08-state --exe <binary>
+ *
+ * --m08-state runs the Windows packaged M08 STATE lifecycle suite against a
+ * local deterministic model (real HyperBot tool loop, no live LLM credentials).
  *
  * --m11-state runs the M11 STATE packaged suite (IDEA-LIFE-01 and IDEA-LIFE-03)
  * with the local deterministic model through the real HyperBot tool loop and
@@ -127,7 +131,7 @@ function summarizeReportTests(report) {
 function parseArgs(argv) {
   const opts = {
     installer: "", exe: "", tier: "l4", biomni: false, drb59: false, gaia: false,
-    m14: false, m08Path: false, m08PathLocal: false, m08Auth: false, m11State: false, m08RaceLocal: false,
+    m14: false, m08Path: false, m08PathLocal: false, m08Auth: false, m11State: false, m08RaceLocal: false, m08State: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--installer" && argv[i + 1]) opts.installer = resolve(argv[++i]);
@@ -142,6 +146,7 @@ function parseArgs(argv) {
     else if (argv[i] === "--m11-state") { opts.m11State = true; opts.tier = "l5"; }
     else if (argv[i] === "--m08-auth") opts.m08Auth = true;
     else if (argv[i] === "--m08-race-local") { opts.m08RaceLocal = true; opts.tier = "l5"; }
+    else if (argv[i] === "--m08-state") { opts.m08State = true; }
   }
   return opts;
 }
@@ -210,8 +215,8 @@ function writeSummary(resultDir, payload) {
 async function run() {
   const opts = parseArgs(process.argv.slice(2));
   if (opts.tier === "l5") loadRealLlmEnvFromDotEnv();
-  if ([opts.biomni, opts.drb59, opts.gaia, opts.m08Path, opts.m08PathLocal, opts.m08Auth, opts.m11State, opts.m08RaceLocal].filter(Boolean).length > 1) {
-    console.error("Choose at most one of --biomni, --drb59, --gaia, --m08-path, --m08-path-local, --m08-auth, --m11-state and --m08-race-local.");
+  if ([opts.biomni, opts.drb59, opts.gaia, opts.m08Path, opts.m08PathLocal, opts.m08Auth, opts.m11State, opts.m08RaceLocal, opts.m08State].filter(Boolean).length > 1) {
+    console.error("Choose at most one of --biomni, --drb59, --gaia, --m08-path, --m08-path-local, --m08-auth, --m11-state, --m08-race-local and --m08-state.");
     return 2;
   }
   const resultsRoot = resolve(process.env.CI_RESULTS_DIR || ".ci-results");
@@ -246,7 +251,7 @@ async function run() {
     return 2;
   }
 
-  if (opts.tier === "l5" && !opts.m08PathLocal && !opts.m11State && !opts.m08RaceLocal) {
+  if (opts.tier === "l5" && !opts.m08PathLocal && !opts.m11State && !opts.m08RaceLocal && !opts.m08State) {
     const missing = ["E2E_LLM_BASE_URL", "E2E_LLM_MODEL", "E2E_LLM_TOKEN"].filter((k) => !process.env[k]?.trim());
     if (opts.drb59 || opts.gaia) {
       if (process.platform !== "win32") missing.push("Windows host");
@@ -356,13 +361,13 @@ async function run() {
 
     const reportPath = resolve(runDir, "playwright-results.json");
     const osTag = process.platform === "win32" ? "@os:windows" : "@os:macos";
-    const tierTag = opts.m08Auth ? "" : opts.m14 ? "@suite:m14" : opts.tier === "l5" ? "@tier:l5" : "@tier:l4";
+    const tierTag = opts.m08Auth || opts.m08State ? "" : opts.m14 ? "@suite:m14" : opts.tier === "l5" ? "@tier:l5" : "@tier:l4";
     const drbTag = "@benchmark:drb59";
-    const selection = opts.m08Auth ? "(?=.*@suite:m08-auth)" : opts.drb59 ? `(?=.*${drbTag})`
+    const selection = opts.m08Auth ? "(?=.*@suite:m08-auth)" : opts.m08State ? "(?=.*@suite:m08-state)" : opts.drb59 ? `(?=.*${drbTag})`
       : opts.biomni ? "(?=.*Windows BiomniBench-)" : opts.gaia ? "(?=.*@benchmark:gaia)"
         : opts.m14 ? "(?=.*@suite:m14)" : "";
     const runGaia = opts.tier === "l5" && process.platform === "win32" && !opts.drb59 && !opts.biomni
-      && !opts.m08Auth && Boolean(process.env.GAIA_INPUT_DIR?.trim());
+      && !opts.m08Auth && !opts.m08State && Boolean(process.env.GAIA_INPUT_DIR?.trim());
     const gaiaFilter = runGaia ? "" : "(?!.*@benchmark:gaia)";
     const tierLookahead = tierTag ? `(?=.*${tierTag})` : "";
     const grepPattern = `^${gaiaFilter}(?=.*${osTag})${tierLookahead}${selection}`;
@@ -388,7 +393,7 @@ async function run() {
         ? "M08 PATH local"
         : opts.m11State
           ? "M11 STATE local"
-          : opts.m08RaceLocal ? "M08 RACE local" : `${osTag} ${tierTag}`;
+          : opts.m08RaceLocal ? "M08 RACE local" : `${osTag}${tierTag ? ` ${tierTag}` : ""}`;
 
     console.log(`[packaged-smoke] Running Playwright Electron suite (${suiteLabel}) against ${exePath}`);
     const pw = spawnSync(
@@ -396,7 +401,7 @@ async function run() {
       [
         cli, "test", "--config", config, ...grepArgs,
         "--output", resolve(runDir, "test-results"),
-        ...(opts.tier === "l5" && !suiteConfig ? ["--workers=2"] : []),
+        ...(opts.tier === "l5" && !suiteConfig && !opts.m08State ? ["--workers=2"] : []),
       ],
       {
         stdio: "inherit",
@@ -436,7 +441,7 @@ async function run() {
     const m08AuthExpected = 1;
     const m08AuthSummary = opts.m08Auth && report ? summarizeReportTests(report) : undefined;
     const expected = opts.m14 ? m14Expected
-      : opts.m08Path ? 2 : opts.m08PathLocal ? 1 : opts.m08Auth ? m08AuthExpected : opts.m11State ? 2 : opts.m08RaceLocal ? 1
+      : opts.m08Path ? 2 : opts.m08PathLocal ? 1 : opts.m08Auth ? m08AuthExpected : opts.m11State ? 2 : opts.m08RaceLocal ? 1 : opts.m08State ? 2
         : opts.drb59 || opts.gaia ? 1 : opts.biomni ? 0
           : opts.tier === "l5" ? (process.platform === "win32" ? 4 : 6)
             : process.platform === "win32" ? 24 : 2;
