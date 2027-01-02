@@ -150,19 +150,28 @@ export class AgentNotifications {
     return this.readUnread(owner, limit);
   }
 
-  private readUnread(owner: ExecutionOwner, limit: number, executionIds?: readonly string[]): AgentNotification[] {
+  private readUnread(owner: ExecutionOwner, limit: number, executionIds?: readonly string[],
+    excludeKinds?: readonly AgentNotification["kind"][]): AgentNotification[] {
+    const excluded = excludeKinds?.length
+      ? `AND kind NOT IN (${excludeKinds.map(() => "?").join(", ")})`
+      : "";
     return this.db.prepare(`SELECT * FROM agent_notifications WHERE session = ? AND agent = ? AND read_at IS NULL
       ${executionIds ? "AND kind = 'execution' AND source IN (SELECT value FROM json_each(?))" : ""}
+      ${excluded}
       ORDER BY created, id LIMIT ?`).all(owner.sessionId, owner.agentId,
-        ...(executionIds ? [JSON.stringify(executionIds)] : []), limit).map((row) => ({
+        ...(executionIds ? [JSON.stringify(executionIds)] : []),
+        ...(excludeKinds ?? []), limit).map((row) => ({
         id: String(row.id), sessionId: String(row.session), agentId: String(row.agent),
         kind: row.kind as AgentNotification["kind"], sourceId: String(row.source), message: String(row.message), createdAt: Number(row.created),
       }));
   }
 
-  prepareDelivery(owner: ExecutionOwner, executionIds?: readonly string[]): NotificationBatch | undefined {
+  prepareDelivery(owner: ExecutionOwner, executionIds?: readonly string[],
+    options?: { excludeKinds?: readonly AgentNotification["kind"][] }): NotificationBatch | undefined {
     if (!this.canWakeAgent(owner)) return undefined;
-    const notifications = executionIds ? this.readUnread(owner, -1, executionIds) : this.unread(owner);
+    const notifications = executionIds || options?.excludeKinds?.length
+      ? this.readUnread(owner, -1, executionIds, options?.excludeKinds)
+      : this.unread(owner);
     return notifications.length ? { ...owner, epoch: this.gate(owner.sessionId).epoch, agentEpoch: this.agentGate(owner).epoch, notifications } : undefined;
   }
 

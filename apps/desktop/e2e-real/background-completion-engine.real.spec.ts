@@ -90,6 +90,7 @@ interface InboxRun {
   prompt?: string;
   automaticWake?: boolean;
   assistantMessageId?: string;
+  createdAt?: string;
   notificationDelivery?: {
     sessionId: string;
     agentId: string;
@@ -97,6 +98,12 @@ interface InboxRun {
   };
   error?: string;
   reason?: string;
+}
+
+interface ActivityDiagnostics {
+  notifications?: NotificationRecord[];
+  wakeGate?: { canWake?: boolean; generation?: number; sessionId?: string; stopped?: boolean };
+  agents?: Array<{ agentId: string; sessionId?: string; stopped: boolean }>;
 }
 
 interface SessionMessage {
@@ -142,17 +149,48 @@ async function readMessages(page: Page, sessionId: string): Promise<SessionMessa
 /** Poll until an automatic wake Run carries the background notice for `sourceId`. */
 async function waitForBackgroundWakeRun(page: Page, sessionId: string, sourceId: string, timeoutMs: number): Promise<InboxRun> {
   const deadline = Date.now() + timeoutMs;
+  let lastRuns: InboxRun[] = [];
   let last = "no run list read";
   while (Date.now() < deadline) {
     const runs = await readRuns(page, sessionId);
+    lastRuns = runs;
     const wake = runs.find((run) => run.automaticWake === true && backgroundNotices(run, sourceId).length > 0);
     if (wake) return wake;
-    const automatic = runs.filter((run) => run.automaticWake)
-      .map((run) => `${run.id}:${run.status}:${(run.notificationDelivery?.notifications ?? []).map((notice) => `${notice.kind}:${notice.sourceId}`).join("|")}`);
-    last = `runs=${runs.length}; automaticWake=[${automatic.join(", ")}]`;
+    last = `runs=${runs.length}; automaticWake=[${runs.filter((run) => run.automaticWake)
+      .map((run) => `${run.id}:${run.status}:${(run.notificationDelivery?.notifications ?? []).map((notice) => `${notice.kind}:${notice.sourceId}`).join("|")}`)
+      .join(", ")}]`;
     await sleep(2_000);
   }
-  throw new Error(`no automatic wake run delivered the background notice for ${sourceId} within ${Math.round(timeoutMs / 1000)}s (${last})`);
+  let diagnostics: ActivityDiagnostics = {};
+  let diagnosticError: string | undefined;
+  try {
+    diagnostics = await api<ActivityDiagnostics>(page, `/api/sessions/${encodeURIComponent(sessionId)}/agent-activity`, { timeout: 15_000 });
+  } catch (error) {
+    diagnosticError = error instanceof Error ? error.message : String(error);
+  }
+  const runsDetail = (lastRuns.length ? lastRuns : await readRuns(page, sessionId).catch(() => [])).map((run) => ({
+    id: run.id,
+    status: run.status,
+    automaticWake: run.automaticWake === true,
+    createdAt: run.createdAt ?? null,
+    notificationDelivery: (run.notificationDelivery?.notifications ?? []).map((notice) => ({
+      kind: notice.kind,
+      sourceId: notice.sourceId,
+      createdAt: notice.createdAt,
+      readAt: notice.readAt ?? null,
+    })),
+    ...(run.error ? { error: run.error } : {}),
+  }));
+  const inbox = (diagnostics.notifications ?? []).map((notice) => ({
+    kind: notice.kind,
+    sourceId: notice.sourceId,
+    createdAt: notice.createdAt,
+    readAt: notice.readAt ?? null,
+  }));
+  throw new Error(`no automatic wake run delivered the background notice for ${sourceId} within ${Math.round(timeoutMs / 1000)}s (`
+    + `${last}; allRuns=${JSON.stringify(runsDetail)}; inbox=${JSON.stringify(inbox)}; `
+    + `wakeGate=${JSON.stringify(diagnostics.wakeGate ?? null)}; agents=${JSON.stringify(diagnostics.agents ?? [])}`
+    + `${diagnosticError ? `; diagnosticError=${diagnosticError}` : ""})`);
 }
 
 /** Wait for that wake Run itself to finish, naming its failure instead of a generic timeout. */

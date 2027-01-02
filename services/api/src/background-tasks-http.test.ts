@@ -264,6 +264,18 @@ test("background task list aggregates evolve, idea and background execution and 
   const sessions = await listed.json() as Array<{ id: string; background?: { active: number; blocked: number; paused: number } }>;
   assert.deepEqual(sessions.find((session) => session.id === f.sessionId)?.background, { active: 2, blocked: 0, paused: 0 },
     "session counts cover local evolve runs and background executions; Idea Tree is not queried on this path");
+
+  const activityResponse = await fetch(`${f.origin}/api/sessions/${f.sessionId}/agent-activity`, { headers });
+  assert.equal(activityResponse.status, 200);
+  const activity = await activityResponse.json() as {
+    notifications?: unknown[];
+    wakeGate?: { canWake?: boolean; generation?: number; sessionId?: string; stopped?: boolean };
+  };
+  assert.deepEqual(activity.notifications, [], "agent activity exposes retained unread notifications without consuming them");
+  assert.equal(activity.wakeGate?.sessionId, f.sessionId);
+  assert.equal(typeof activity.wakeGate?.canWake, "boolean");
+  assert.equal(activity.wakeGate?.stopped, !activity.wakeGate?.canWake);
+  assert.equal(typeof activity.wakeGate?.generation, "number");
 });
 
 test("stop actions work for all three kinds, pause and resume are refused with 409", async (context) => {

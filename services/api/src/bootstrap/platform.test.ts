@@ -25,6 +25,9 @@ import { createHash } from "node:crypto";
 import { CasStore } from "@sciencediscovery/cas";
 import { appendEvolveDirection, type EvolveGoal, type EvolveRunProposal } from "@sciencediscovery/schema";
 import { offlineMcpTransport } from "../mcp/offline-transport.fixture.js";
+import { NotificationDispatcher } from "../notification-dispatch.js";
+import { createNotificationRun } from "../runs/index.js";
+import { SkillLibraryCatalog } from "../skill-library-catalog.js";
 import { loadServerConfig, repositoryRoot } from "./config.js";
 
 import { createPlatformServices, evolveArtifactName, notifyEvolveSettled } from "./platform.js";
@@ -494,7 +497,7 @@ test("an explicitly stopped evolve run does not wake the agent", async () => {
   const calls: unknown[] = [];
   const evolutionStore = { readRun: async (id: string) => ({ id, sessionId: "session-1" }) };
   const store = { notifications: { background: (...args: unknown[]) => calls.push(args) } };
-  notifyEvolveSettled(evolutionStore as never, store as never, "run-1", "stopped");
+  await notifyEvolveSettled(evolutionStore as never, store as never, "run-1", "stopped");
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls, []);
 });
@@ -503,11 +506,85 @@ test("a settled evolve run writes one background completion notice for its sessi
   const calls: Array<{ owner: unknown; id: string; message: string }> = [];
   const evolutionStore = { readRun: async (id: string) => id === "run-1" ? { id, sessionId: "session-1" } : undefined };
   const store = { notifications: { background: (owner: unknown, id: string, message: string) => calls.push({ owner, id, message }) } };
-  notifyEvolveSettled(evolutionStore as never, store as never, "run-1", "succeeded");
+  await notifyEvolveSettled(evolutionStore as never, store as never, "run-1", "succeeded");
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls, [{
     owner: { sessionId: "session-1", agentId: "main" },
     id: "run-1",
     message: "Background task evolve run run-1 finished with status succeeded. Read it with get_evolve_run and report to the user.",
   }]);
+});
+
+test("a terminal evolve read never consumes the background wake across notify ordering", async (context) => {
+  const dataDir = await mkdtemp(resolve(tmpdir(), "evolve-background-wake-order-"));
+  const config = loadServerConfig({ SCIENCE_AGENT_DATA_DIR: dataDir });
+  const platform = createPlatformServices(config, repositoryRoot, { mcpTransport: offlineMcpTransport });
+  const { store, evolutionStore, evolveAvailability } = platform;
+  context.after(async () => {
+    store.close();
+    await rm(dataDir, { force: true, recursive: true });
+  });
+  await store.load();
+  await evolutionStore.initialize();
+  const libraries = new SkillLibraryCatalog(dataDir);
+  await libraries.load();
+  const model = await store.createModel({
+    apiToken: "test-token", baseUrl: "http://127.0.0.1:1/v1", model: "fixture", name: "Fixture",
+  });
+  const project = await store.createProject("Background wake ordering");
+  const session = await store.createSession(project.id, "Background wake ordering", { modelId: model.id });
+  context.mock.getter(evolveAvailability, "ready", () => true);
+  context.mock.method(evolveAvailability, "connection", async () => config.evolve);
+  const runtime = platform.evolveRuntimeFactory({ sessionId: session.id, modelId: model.id, emit: async () => {} });
+  assert.ok(runtime);
+  const goal = {
+    algorithm: "puct",
+    baselineProgramCas: `sha256:${"0".repeat(64)}`,
+    budget: {
+      candidateTimeoutSeconds: 60, expansions: 2, maxCostCents: 100, maxSeconds: 600,
+      maxTokens: 10_000, maxTokensPerCall: 1_000, workers: 1,
+    },
+    engine: "stub", frozen: [], modelId: model.id,
+    statement: "Inspect a settled search",
+    target: { contentCas: `sha256:${"0".repeat(64)}`, kind: "text", label: "draft" },
+  } as unknown as EvolveGoal;
+  const owner = { sessionId: session.id, agentId: "main" };
+  const settle = async (runId: string) => {
+    await notifyEvolveSettled(evolutionStore, store, runId, "succeeded");
+    await new Promise((resolve) => setImmediate(resolve));
+  };
+  const unreadKeys = () => store.notifications.unread(owner).map((item) => `${item.kind}:${item.sourceId}`);
+  const dispatcher = new NotificationDispatcher(store,
+    (batch) => createNotificationRun(store, libraries, batch), () => {});
+
+  // Ordering A: the settle notice lands, then a wrapping turn reads the terminal result.
+  const first = await evolutionStore.createRun({ goal, sessionId: session.id });
+  await evolutionStore.finishRun(first.id, "succeeded");
+  await settle(first.id);
+  assert.deepEqual(unreadKeys(), [`background:${first.id}`], "a terminal settle retains one unread background notice");
+  await runtime.getEvolveRun(first.id);
+  assert.deepEqual(unreadKeys(), [`background:${first.id}`],
+    "reading the terminal result must not consume the notice before the automatic wake");
+  await dispatcher.tick();
+  const firstRuns = await store.listSessionRuns(session.id);
+  const firstWake = firstRuns.find((run) => run.automaticWake === true);
+  assert.ok(firstWake, "the idle Session receives an automaticWake run after settle and terminal read");
+  assert.deepEqual(firstWake.notificationDelivery?.notifications.map((item) => `${item.kind}:${item.sourceId}`),
+    [`background:${first.id}`]);
+  assert.equal(store.notifications.acknowledge(firstWake.notificationDelivery!), true);
+  await store.updateSessionRunStatus(session.id, firstWake.id, "completed", { finishedAt: new Date().toISOString() });
+
+  // Ordering B: the wrapping turn reads the terminal result before the settle insert resolves.
+  const second = await evolutionStore.createRun({ goal, sessionId: session.id });
+  await evolutionStore.finishRun(second.id, "succeeded");
+  await runtime.getEvolveRun(second.id);
+  await settle(second.id);
+  assert.deepEqual(unreadKeys(), [`background:${second.id}`],
+    "markRead-before-insert leaves the same unread notice rather than a stale read state");
+  await dispatcher.tick();
+  const secondRuns = await store.listSessionRuns(session.id);
+  const secondWake = secondRuns.filter((run) => run.automaticWake === true).at(-1);
+  assert.equal(secondRuns.filter((run) => run.automaticWake === true).length, 2);
+  assert.deepEqual(secondWake?.notificationDelivery?.notifications.map((item) => `${item.kind}:${item.sourceId}`),
+    [`background:${second.id}`]);
 });

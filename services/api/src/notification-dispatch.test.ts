@@ -182,3 +182,25 @@ test("a background completion rides the same inbox as executions and timers", (t
   assert.equal(notice.backgrounds, 1);
   assert.equal(notice.timers, 0);
 });
+
+test("a background completion waits behind an active design run, then wakes the idle session once", async (t) => {
+  const db = new DatabaseSync(":memory:"); t.after(() => db.close());
+  const notifications = new AgentNotifications(db, () => false);
+  const owner = { sessionId: "session", agentId: "main" };
+  let runs: SessionRun[] = [{ id: "design-run", status: "running" } as SessionRun];
+  const enqueued: SessionRun[] = [];
+  const store = { notifications, getSession: () => ({}), listSessionRuns: async () => runs } as unknown as SessionStore;
+  const dispatcher = new NotificationDispatcher(store, async (batch) => {
+    const run = { id: "wake-run", automaticWake: true, notificationDelivery: batch, status: "queued" } as SessionRun;
+    enqueued.push(run);
+    return run;
+  }, () => {});
+  notifications.background(owner, "evolve-run-1", "Background task evolve run evolve-run-1 finished with status succeeded.");
+  await dispatcher.tick();
+  assert.equal(enqueued.length, 0, "the active design turn holds the wake while it is still running");
+  runs = [{ id: "design-run", status: "completed" } as SessionRun];
+  await dispatcher.tick();
+  assert.equal(enqueued.length, 1);
+  assert.deepEqual(enqueued[0]!.notificationDelivery!.notifications.map((item) => [item.kind, item.sourceId]),
+    [["background", "evolve-run-1"]]);
+});

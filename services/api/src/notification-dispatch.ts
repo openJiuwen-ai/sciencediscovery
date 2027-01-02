@@ -3,6 +3,7 @@
 import { executionOutcome, type AgentShellExecution, type ExecutionOwner, type RuntimeNotice, type RuntimeNoticeRecord, type SessionRun } from "@sciencediscovery/schema";
 import type { SessionStore } from "./store.js";
 import type { NotificationBatch } from "./agent-notifications.js";
+import { apiLog } from "./logging.js";
 
 /** An automatic wake that follows a run the API interrupted. The interrupted
  * run is attempt 1, so the first wake after it is attempt 2. */
@@ -118,11 +119,25 @@ export function runtimeNotice(batch: NotificationBatch,
 export class NotificationDispatcher {
   private polling = false;
   private closed = false;
+  /** Last logged skip per owner, so the 500 ms poll does not flood the log. */
+  private readonly skipSignatures = new Map<string, string>();
   constructor(private readonly store: SessionStore,
     private readonly enqueue: (batch: NotificationBatch) => Promise<SessionRun | undefined>,
     private readonly schedule: (sessionId: string) => void) {}
 
   close(): void { this.closed = true; }
+
+  private ownerKey(owner: ExecutionOwner): string {
+    return `${owner.sessionId}\u0000${owner.agentId}`;
+  }
+
+  private noteSkip(owner: ExecutionOwner, reason: string, fields: Record<string, unknown> = {}): void {
+    const key = this.ownerKey(owner);
+    const signature = JSON.stringify([reason, fields]);
+    if (this.skipSignatures.get(key) === signature) return;
+    this.skipSignatures.set(key, signature);
+    apiLog.info("notification_dispatch_skipped", { agentId: owner.agentId, reason, sessionId: owner.sessionId, ...fields });
+  }
 
   async tick(): Promise<void> {
     if (this.closed || this.polling) return;
@@ -130,20 +145,69 @@ export class NotificationDispatcher {
     try {
       if (this.store.schedules) await this.store.schedules.tick();
       this.store.notifications.poll();
-      for (const owner of this.store.notifications.pendingOwners()) {
+      const pendingOwners = this.store.notifications.pendingOwners();
+      const pendingKeys = new Set(pendingOwners.map((owner) => this.ownerKey(owner)));
+      for (const key of [...this.skipSignatures.keys()]) {
+        if (!pendingKeys.has(key)) this.skipSignatures.delete(key);
+      }
+      for (const owner of pendingOwners) {
         if (this.closed) return;
-        if (!this.store.getSession(owner.sessionId)) continue;
+        if (!this.store.getSession(owner.sessionId)) {
+          this.noteSkip(owner, "missing_session");
+          continue;
+        }
         if (owner.agentId !== "main") {
           const child = this.store.listSubagents(owner.sessionId).find((item) => `subagent:${item.id}` === owner.agentId);
           // A child uses its own saved context and workspace; never redirect to Main.
-          if (!child?.contextRef || child.status === "running") continue;
+          if (!child?.contextRef) {
+            this.noteSkip(owner, "child_missing_context", { childFound: child !== undefined, childStatus: child?.status ?? null });
+            continue;
+          }
+          if (child.status === "running") {
+            this.noteSkip(owner, "child_running", { childStatus: child.status });
+            continue;
+          }
         }
         const runs = await this.store.listSessionRuns(owner.sessionId);
-        if (runs.some((run) => ["queued", "running", "blocked"].includes(run.status))) continue;
+        const active = runs.filter((run) => ["queued", "running", "blocked"].includes(run.status));
+        if (active.length > 0) {
+          this.noteSkip(owner, "active_runs", {
+            activeRuns: active.map((run) => ({
+              automaticWake: run.automaticWake === true,
+              id: run.id,
+              status: run.status,
+            })),
+          });
+          continue;
+        }
+        if (!this.store.notifications.canWakeAgent(owner)) {
+          this.noteSkip(owner, "gate_closed", {
+            sessionCanWake: this.store.notifications.canWake(owner.sessionId),
+            sessionGeneration: this.store.notifications.generation(owner.sessionId),
+          });
+          continue;
+        }
         const batch = this.store.notifications.prepareDelivery(owner);
-        if (!batch) continue;
+        if (!batch) {
+          this.noteSkip(owner, "no_delivery", { unreadCount: this.store.notifications.unread(owner).length });
+          continue;
+        }
         const run = await this.enqueue(batch);
-        if (!run) continue;
+        if (!run) {
+          this.noteSkip(owner, "enqueue_returned_undefined", {
+            notificationKinds: batch.notifications.map((notice) => notice.kind),
+            sourceIds: batch.notifications.map((notice) => notice.sourceId),
+          });
+          continue;
+        }
+        this.skipSignatures.delete(this.ownerKey(owner));
+        apiLog.info("notification_dispatch_enqueued", {
+          agentId: owner.agentId,
+          notificationKinds: batch.notifications.map((notice) => notice.kind),
+          runId: run.id,
+          sessionId: owner.sessionId,
+          sourceIds: batch.notifications.map((notice) => notice.sourceId),
+        });
         // Admission rechecks the gate. Stop during persistence leaves notices unread.
         if (!this.closed) this.schedule(owner.sessionId);
       }

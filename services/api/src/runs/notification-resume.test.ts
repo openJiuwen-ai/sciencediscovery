@@ -18,16 +18,19 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { TestContext } from "node:test";
 import type { ServerResponse } from "node:http";
+import { SkillCatalog } from "@sciencediscovery/specialist";
+import { createIdeaTreeAuthorityRegistry, type IdeaTreePersistence } from "@sciencediscovery/idea-tree";
 import type { RunnerClient } from "@sciencediscovery/executor";
 import type { ShellExecutionRequest } from "@sciencediscovery/schema";
 
 import { SessionStore } from "../store.js";
 import { SkillLibraryCatalog } from "../skill-library-catalog.js";
-import { cancelSessionRun, createNotificationRun, RECOVERY_INTERRUPTION_REASON, recoverSessionRuns } from "./index.js";
-import { notificationPrompt } from "../notification-dispatch.js";
+import { cancelSessionRun, createNotificationRun, createQueuedRun, RECOVERY_INTERRUPTION_REASON, recoverSessionRuns } from "./index.js";
+import { NotificationDispatcher, notificationPrompt } from "../notification-dispatch.js";
 import { configurationFramework } from "../configuration/framework.js";
 
 async function fixture(context: TestContext) {
@@ -42,7 +45,27 @@ async function fixture(context: TestContext) {
   const session = await store.createSession(project.id, "Interrupted task", { modelId: model.id });
   const libraries = new SkillLibraryCatalog(root);
   await libraries.load();
-  return { store, session, project, model, libraries };
+  return { store, session, project, model, libraries, root };
+}
+
+const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+
+async function queuedRunDeps(root: string) {
+  const skillCatalog = new SkillCatalog(root, repositoryRoot);
+  await skillCatalog.load();
+  const authorities = createIdeaTreeAuthorityRegistry();
+  const persistence: IdeaTreePersistence = {
+    key: "notification-resume-test",
+    async call<T>(operation: string): Promise<T> {
+      if (operation === "resumeExecutor" || operation === "resumeSettings") return null as T;
+      throw new Error(`queueing must not read Idea Tree state (${operation})`);
+    },
+    async deleteAll() {},
+    async listTreeIds() { return []; },
+    async readGraph() { return null; },
+    async readTree() { return null; },
+  };
+  return { skillCatalog, authorities, persistence };
 }
 
 async function interruptedRun(store: SessionStore, sessionId: string, prompt = "Analyse the uploaded CSV") {
@@ -243,6 +266,42 @@ test("a run interrupted by a storage failure is not a restart resume", async (co
   assert.doesNotMatch(wake.prompt, /Interruption notice|service restart|has no reported outcome/);
 });
 
+
+test("an automatic continuation leaves unread notices for the automatic wake while a user turn still carries non-background notices", async (context) => {
+  const { store, session, libraries, root } = await fixture(context);
+  const { skillCatalog, authorities, persistence } = await queuedRunDeps(root);
+  const owner = { sessionId: session.id, agentId: "main" };
+  notice(store, session.id, "exec-earlier");
+  store.notifications.background(owner, "evolve-run-1",
+    "Background task evolve run evolve-run-1 finished with status succeeded. Read it with get_evolve_run and report to the user.");
+  const unreadKeys = () => store.notifications.unread(owner).map((item) => `${item.kind}:${item.sourceId}`).sort();
+  assert.deepEqual(unreadKeys(), ["background:evolve-run-1", "execution:exec-earlier"]);
+
+  const continuation = await createQueuedRun(store, skillCatalog, libraries, authorities, session.id,
+    { clientOrigin: "auto_continue", content: "Continue the evolve design." }, persistence);
+  assert.equal(continuation.notificationDelivery, undefined,
+    "an automatic client continuation must not attach and later acknowledge retained notices");
+  assert.deepEqual(unreadKeys(), ["background:evolve-run-1", "execution:exec-earlier"],
+    "both notices stay unread after an automatic continuation is enqueued");
+  await store.updateSessionRunStatus(session.id, continuation.id, "completed", { finishedAt: new Date().toISOString() });
+
+  const userRun = await createQueuedRun(store, skillCatalog, libraries, authorities, session.id,
+    { content: "Tell me what finished." }, persistence);
+  assert.deepEqual(userRun.notificationDelivery?.notifications.map((item) => `${item.kind}:${item.sourceId}`),
+    ["execution:exec-earlier"], "a user turn carries the execution notice but never consumes the background wake");
+  assert.equal(store.notifications.acknowledge(userRun.notificationDelivery!), true);
+  assert.deepEqual(unreadKeys(), ["background:evolve-run-1"], "the background notice waits for the idle automatic wake");
+  await store.updateSessionRunStatus(session.id, userRun.id, "completed", { finishedAt: new Date().toISOString() });
+
+  const dispatcher = new NotificationDispatcher(store,
+    (batch) => createNotificationRun(store, libraries, batch), () => {});
+  await dispatcher.tick();
+  const runs = await store.listSessionRuns(session.id);
+  const wake = runs.find((run) => run.automaticWake === true);
+  assert.ok(wake, "the idle Session receives an automaticWake run for the retained background notice");
+  assert.deepEqual(wake.notificationDelivery?.notifications.map((item) => `${item.kind}:${item.sourceId}`),
+    ["background:evolve-run-1"]);
+});
 
 test("Stop cancels a subagent notification-continuation run's background execution", async (context) => {
   const { store, session, libraries } = await fixture(context);
