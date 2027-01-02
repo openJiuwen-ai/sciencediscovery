@@ -1011,6 +1011,65 @@ test.describe("a row's explanation opens where it can be read", () => {
   });
 });
 
+test("a half-filled tool catalog cannot silently clear the saved catalog", async ({ page }) => {
+  await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "en"]);
+  const writes: JsonRecord[] = [];
+  let status: JsonRecord = {
+    enabled: true,
+    configured: true,
+    missing: [],
+    source: "file",
+    hasToken: true,
+    hasGatewayToken: false,
+    url: "http://127.0.0.1:8787",
+    modelRoute: "science-text",
+    model: "deepseek-chat",
+    botId: "bot-1",
+    toolCatalog: { id: "science-tools", version: "1" },
+    unlimitedModelTurns: false,
+  };
+  await installMockApi(page, { healthExtra: { hyperbotConfigured: true }, models: MODELS });
+  await page.route("**/api/hyperbot/connection", async (route) => {
+    if (route.request().method() === "PUT") {
+      const patch = route.request().postDataJSON() as JsonRecord;
+      writes.push(patch);
+      status = { ...status, toolCatalog: patch.toolCatalog };
+      await route.fulfill({ contentType: "application/json", json: status, status: 200 });
+      return;
+    }
+    await route.fulfill({ contentType: "application/json", json: status, status: 200 });
+  });
+  const dialog = await openSettings(page, "Hyperbot connection", "Settings");
+  const idInput = dialog.getByLabel("Catalog ID");
+  const versionInput = dialog.getByLabel("Catalog version");
+  const save = dialog.getByRole("button", { name: "Save", exact: true });
+  await expect(idInput).toHaveValue("science-tools");
+  await expect(versionInput).toHaveValue("1");
+
+  // Clearing only the version must not turn into toolCatalog: null.
+  await versionInput.fill("");
+  await save.click();
+  await expect(dialog.getByRole("alert")).toContainText("Enter both a catalog ID and a catalog version");
+  expect(writes, "no PUT may erase the saved catalog").toHaveLength(0);
+  await expect(dialog.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(idInput).toHaveValue("science-tools");
+  await expect(versionInput).toHaveValue("");
+
+  // Restoring the version saves the complete catalog.
+  await versionInput.fill("2");
+  await save.click();
+  await expect.poll(() => writes.length).toBe(1);
+  expect(writes[0]).toMatchObject({ toolCatalog: { id: "science-tools", version: "2" } });
+  await expect(dialog.getByRole("alert")).toHaveCount(0);
+
+  // Clearing both fields is the explicit removal.
+  await idInput.fill("");
+  await versionInput.fill("");
+  await save.click();
+  await expect.poll(() => writes.length).toBe(2);
+  expect(writes[1]).toMatchObject({ toolCatalog: null });
+});
+
 test.describe("超时", () => {
   async function openTimeouts(page: Page, over: JsonRecord = {}) {
     const mock = await installMockApi(page, { models: MODELS, ...over });

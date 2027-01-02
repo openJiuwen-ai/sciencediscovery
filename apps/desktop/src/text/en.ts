@@ -2876,6 +2876,7 @@ export const EN: Text = {
         toolCatalogId: "Catalog ID",
         toolCatalogVersion: "Catalog version",
         toolCatalogHint: "Lets the Hyperbot service call ScienceDiscovery tools.",
+        toolCatalogIncomplete: "Enter both a catalog ID and a catalog version, or clear both to remove the tool catalog.",
         unlimitedModelTurns: "Unlimited model turns (optional)",
         advanced: "Advanced",
         save: "Save",

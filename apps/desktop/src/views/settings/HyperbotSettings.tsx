@@ -52,16 +52,19 @@ function draftFrom(status: HyperbotConnectionStatus): Draft {
   };
 }
 
-function patchFrom(draft: Draft, previous: HyperbotConnectionStatus): HyperbotConnectionPatch {
+function patchFrom(draft: Draft, previous: HyperbotConnectionStatus, incompleteCatalog: string): HyperbotConnectionPatch {
   const value = (text: string) => text.trim() || null;
+  const catalogId = draft.catalogId.trim();
+  const catalogVersion = draft.catalogVersion.trim();
+  // A partial pair cannot be sent as an object (the API rejects it) and must
+  // not become null either, because that silently deletes the saved catalog.
+  if (Boolean(catalogId) !== Boolean(catalogVersion)) throw new Error(incompleteCatalog);
   const patch: HyperbotConnectionPatch = {
     url: value(draft.url),
     modelRoute: value(draft.modelRoute),
     model: value(draft.model),
     botId: draft.botId.trim() || null,
-    toolCatalog: draft.catalogId.trim() && draft.catalogVersion.trim()
-      ? { id: draft.catalogId.trim(), version: draft.catalogVersion.trim() }
-      : null,
+    toolCatalog: catalogId && catalogVersion ? { id: catalogId, version: catalogVersion } : null,
     unlimitedModelTurns: draft.unlimitedModelTurns,
   };
   // Only an explicit removal may erase a stored secret.
@@ -111,7 +114,7 @@ export function HyperbotSettings({ client }: { client: ApiClient }) {
     const disabled = write.busy || loaded.loading;
     const update = (patch: Partial<Draft>) => setDraft(current => current ? { ...current, ...patch } : current);
     const save = () => write.run(async () => {
-      const saved = await updateHyperbotConnection(client, patchFrom(draft, status));
+      const saved = await updateHyperbotConnection(client, patchFrom(draft, status, text.toolCatalogIncomplete));
       setDraft(draftFrom(saved));
       loaded.reload();
     });
