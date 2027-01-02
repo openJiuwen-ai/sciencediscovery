@@ -118,7 +118,8 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
     const response = await api.json(`/api/sessions/${sessionId}/runs`, { content }, "POST");
     assert.equal(response.status, 201, await response.clone().text()); return await response.json() as SessionRun;
   };
-  const settle = (run: SessionRun, timeoutMs = 15_000) => waitFor(
+  // Allow cold JiuwenSwarm workers under parallel CI load more than 15s to finish the first turn.
+  const settle = (run: SessionRun, timeoutMs = 45_000) => waitFor(
     async () => await (await api.request(`/api/sessions/${sessionId}/runs/${run.id}`)).json() as SessionRun,
     value => !["queued", "running"].includes(value.status), timeoutMs,
   );
