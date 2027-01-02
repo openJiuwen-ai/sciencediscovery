@@ -124,6 +124,24 @@ function catalogTone(status: string): string {
   return "warn";
 }
 
+/** A custom server with OAuth shows its authorization state on the card.
+ *  Pending consent is a neutral waiting state, not a missing authorization,
+ *  matching the details dialog; authorized servers keep their connection
+ *  status. */
+function catalogServerStatus(server: CustomMcpServerDetails): { status: string; tone: string } {
+  const state = server.authorization?.state;
+  if (!state || state === "authorized") {
+    return { status: statusLabel(server.status), tone: STATUS_TONE[server.status] };
+  }
+  if (state === "authorizing") {
+    return { status: TEXT.settings.system.mcp.authorizing, tone: "off" };
+  }
+  return {
+    status: state === "expired" ? TEXT.settings.system.mcp.authorizationExpired : TEXT.settings.system.mcp.unauthorized,
+    tone: "warn",
+  };
+}
+
 function testProblem(server: CustomMcpServerDetails): string | undefined {
   if (server.error) return server.error;
   if (server.authorization && server.authorization.state !== "authorized") {
@@ -675,13 +693,14 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
             ) : (
               <div {...categoryTabs.panelProps(category)} className="mcp-servers-grid">
                 {!visibleServers.length && !visibleBuiltins.length ? <p className="settings-empty">{TEXT.settings.system.mcp.noMatches}</p> : null}
-                {visibleServers.map((server) => <McpServerCard key={server.id}
-                  name={server.name} description={server.description} builtin={false}
-                  status={server.authorization && server.authorization.state !== "authorized"
-                    ? server.authorization.state === "expired" ? TEXT.settings.system.mcp.authorizationExpired : TEXT.settings.system.mcp.unauthorized
-                    : statusLabel(server.status)} tone={server.authorization && server.authorization.state !== "authorized" ? "warn" : STATUS_TONE[server.status]} tools={server.tools.length}
-                  selected={enabledIntent[server.id] ?? server.enabled} saving={saving.has(server.id)} busy={rowPending.has(server.id) || saving.has(server.id) || batchPending} switchDisabled={rowPending.has(server.id) || batchPending} onSelect={() => void toggleEnabled(server)} onTry={() => void tryServer(server.id)} tryDisabled={!(enabledIntent[server.id] ?? server.enabled) || !onTry}
-                  onOpen={() => openDetails(server.id)} onEdit={() => openEdit(server)} onDelete={() => removeServer(server)} onTest={() => testServer(server)} />)}
+                {visibleServers.map((server) => {
+                  const display = catalogServerStatus(server);
+                  return <McpServerCard key={server.id}
+                    name={server.name} description={server.description} builtin={false}
+                    status={display.status} tone={display.tone} tools={server.tools.length}
+                    selected={enabledIntent[server.id] ?? server.enabled} saving={saving.has(server.id)} busy={rowPending.has(server.id) || saving.has(server.id) || batchPending} switchDisabled={rowPending.has(server.id) || batchPending} onSelect={() => void toggleEnabled(server)} onTry={() => void tryServer(server.id)} tryDisabled={!(enabledIntent[server.id] ?? server.enabled) || !onTry}
+                    onOpen={() => openDetails(server.id)} onEdit={() => openEdit(server)} onDelete={() => removeServer(server)} onTest={() => testServer(server)} />;
+                })}
                 {visibleBuiltins.map((source) => <McpServerCard key={source.manifest.id}
                   name={source.manifest.displayName || source.manifest.id} description={source.manifest.description || ""} builtin
                   status={statusLabel(source.status.status)} tone={catalogTone(source.status.status)} tools={Object.keys(source.manifest.tools ?? {}).length}

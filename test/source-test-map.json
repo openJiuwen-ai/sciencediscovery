@@ -2745,6 +2745,11 @@
           "source": "apps/desktop/tests/mcp-waiting-local-service.test.tsx",
           "layer": "ut",
           "complexity": "C2"
+        },
+        {
+          "source": "apps/desktop/tests/mcp-card-authorization.test.tsx",
+          "layer": "ut",
+          "complexity": "C2"
         }
       ]
     },
