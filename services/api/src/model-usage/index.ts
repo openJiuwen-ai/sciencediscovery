@@ -20,6 +20,7 @@ import type {
   ModelInvocationUsage,
   ModelUsageStatus,
   PromptManifest,
+  Subagent,
 } from "@sciencediscovery/schema";
 
 import { SessionStore } from "../store.js";
@@ -142,6 +143,60 @@ export async function appendModelUsageForManifest(
 }
 
 /**
+ * Map a child's terminal status onto the ledger's public outcome enum.
+ *
+ * `ModelInvocationOutcome` is the public schema contract
+ * (`cancelled | completed | failed`), so `timed_out` — which also carries a
+ * turn-cap stop (`stopReason: "turn_capped"`) — and any other abnormal
+ * terminal state map to `failed` rather than widening the contract. A
+ * cancelled child keeps its own `cancelled` outcome.
+ */
+export function modelInvocationOutcomeForSubagentStatus(
+  status: Subagent["status"],
+): ModelInvocationOutcome {
+  if (status === "completed") return "completed";
+  if (status === "cancelled") return "cancelled";
+  return "failed";
+}
+
+export interface DelegatedUsageLeg {
+  finishedAt: string;
+  startedAt: string;
+  suffix: string | undefined;
+  turnsRecorded: number;
+  usage: CapturedModelUsage;
+}
+
+/**
+ * Turn the current child leg's tracked usage into a ledger row candidate.
+ *
+ * A leg that never reached a model turn has no spend to record, and a leg
+ * whose terminal `usage` event already snapshotted its row is not duplicated.
+ * A leg whose provider reported no usage still gets an unreported row with
+ * null token fields so the session's unreported counter carries it. Call this
+ * before resetting a finished leg to start a foreground-confirmation or
+ * schema-repair leg, otherwise an unreported previous leg is lost.
+ */
+export function snapshotDelegatedUsageLeg(options: {
+  finishedAt: string;
+  reportedTurns: number;
+  sawModelTurn: boolean;
+  startedAt: string;
+  suffix: string | undefined;
+  summarized: boolean;
+  turnUsage: CapturedModelUsage;
+}): DelegatedUsageLeg | undefined {
+  if (options.summarized || !options.sawModelTurn) return undefined;
+  return {
+    finishedAt: options.finishedAt,
+    startedAt: options.startedAt,
+    suffix: options.suffix,
+    turnsRecorded: options.reportedTurns > 0 ? options.reportedTurns : 0,
+    usage: options.reportedTurns > 0 ? options.turnUsage : unreportedModelUsage(),
+  };
+}
+
+/**
  * One delegated child's spend, as its own row.
  *
  * The parent's `task` row covers the parent's turns; a child's model turns are
@@ -159,6 +214,7 @@ export async function appendDelegatedModelUsage(
     model: string;
     modelProfileId: string;
     modelProfileName: string;
+    outcome: ModelInvocationOutcome;
     parentRunId: string;
     sessionId: string;
     startedAt: string;
@@ -180,7 +236,7 @@ export async function appendDelegatedModelUsage(
     model: options.model,
     modelProfileId: options.modelProfileId,
     modelProfileName: options.modelProfileName,
-    outcome: "completed",
+    outcome: options.outcome,
     outputTokens: options.usage.outputTokens,
     ...(session?.projectId ? { projectId: session.projectId } : {}),
     reasoningTokens: options.usage.reasoningTokens,
