@@ -66,6 +66,15 @@
   padding: 0;
 }
 
+/* The composer seat inside the shared stage (#3156): on the welcome page the
+   seat is layout-transparent so the composer keeps the exact width, margins
+   and centring it had as a direct child of .landing-inner. */
+.landing-inner > .composer-seat {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+}
+
 .landing-inner {
   position: relative;
   z-index: 1;

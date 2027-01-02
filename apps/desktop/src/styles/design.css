@@ -2497,6 +2497,21 @@ button.upload-card:focus-visible {
 
 /* ── the queue's seat (the design's shape) ───────────────────────────────── */
 
+/* The shared session stage (#3156): the welcome page and the transcript are
+   the same wrapper elements (a full-height column and its inner column), so
+   the composer seat below is the same child in both states and the Composer
+   is never remounted when `landing` flips. The wrappers are layout-
+   transparent: they carry no margin, border or background of their own. */
+.session-stage,
+.session-stage-inner {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+
 /* The queue card and the composer are two boxes, not one. The card is white,
    23px narrower than the input on each side, and drawn with square bottom
    corners: the composer's top edge sits over the card's bottom border and its

@@ -1745,7 +1745,10 @@ export function Composer({
     // Growing or shrinking the field resets its scroll, and the token rides on
     // that scroll (see the layout effect below).
     row.current?.style.setProperty("--composer-command-shift", `${-node.scrollTop}px`);
-  }, [text]);
+    // The landing flip changes the field's width and font metrics (#3156). The
+    // Composer now stays mounted across it, so re-measure rather than keep the
+    // height measured under the other layout.
+  }, [landing, text]);
 
   // The command token is drawn out of flow at the start of the first line, and
   // the field's first line is indented past it. As a flex sibling the token
@@ -1783,7 +1786,9 @@ export function Composer({
       observer?.disconnect();
       window.removeEventListener("resize", measure);
     };
-  }, [command, tag]);
+    // Re-measure on the landing flip: the chip/token layout differs between
+    // the welcome page and the session view.
+  }, [command, landing, tag]);
 
   // A starter prompt from the welcome page replaces whatever the input holds:
   // it is a deliberate choice, not text inserted at the caret. The cursor goes
