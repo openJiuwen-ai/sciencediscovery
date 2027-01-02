@@ -30,6 +30,7 @@ import {
 } from "./bootstrap-tokens.js";
 import { startEvolveControl, type EvolveControl } from "./evolve-runtime.js";
 import { runBootstrap } from "./bootstrap.js";
+import { acquireDataDirLock } from "./data-dir-lock.js";
 import { planMemoryGraph, startMemoryGraph } from "./memory-graph.js";
 import { adapterServiceDefinition, ensureInstance, jiuwenswarmServiceDefinition, waitForGateway } from "./jiuwenswarm.js";
 import { bundledHyperbotAvailable, startBundledHyperbot, type BundledHyperbotHandle } from "./hyperbot.js";
@@ -288,6 +289,19 @@ export async function serve(context: ServeContext, log: (message: string) => voi
   const { manifest, settings } = context;
   const hostPlatform = process.platform === "darwin" ? "darwin" : "linux";
   log(`ScienceDiscovery ${manifest.version} (${hostPlatform}-${manifest.architecture})`);
+  // Acquire the dataDir lock before touching the data dir or spawning any
+  // child: a second stack sharing this dataDir must fail fast with an explicit
+  // lock/busy refusal instead of soft-failing into degraded/configured=false.
+  const dataDirLock = await acquireDataDirLock(settings.dataDir);
+  try {
+    return await runServe(context, log);
+  } finally {
+    await dataDirLock.release();
+  }
+}
+
+async function runServe(context: ServeContext, log: (message: string) => void): Promise<ServeResult> {
+  const { manifest, settings } = context;
 
   const preflight = await runPreflight({
     bwrapPath: settings.bwrapPath,

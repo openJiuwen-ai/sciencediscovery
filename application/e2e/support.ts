@@ -417,7 +417,11 @@ export async function launchPackagedClient(options: {
           return "Electron exited during startup; see the per-test process.log";
         }
       }
-      const marker = options.windowsL5 && combined.includes("backend stack exited early: ")
+      // A stack that exits before health (including an explicit dataDir
+      // lock/busy refusal) is a fatal startup diagnostic on every packaged
+      // launch path, not only the Windows L5 profile. Without this the harness
+      // waits out the full startup timeout and reports a generic health timeout.
+      const marker = combined.includes("backend stack exited early: ")
         ? "backend stack exited early: "
         : "startup flow failed: ";
       const at = combined.lastIndexOf(marker);

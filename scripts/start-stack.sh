@@ -163,6 +163,77 @@ runner_command=()
 api_command=()
 api_foreground=0
 
+# dataDir lock state. The lock is held by a small Node helper using the same
+# OS endpoint as start-stack.mjs and the packaged launcher; keeping the helper's
+# stdin on a FIFO held by this shell means a dead launcher makes the helper see
+# EOF and exit, so the kernel releases the lock even when cleanup traps cannot
+# run (SIGKILL).
+data_dir_lock_pid=""
+data_dir_lock_tmp=""
+data_dir_lock_fifo=""
+data_dir_lock_ready=""
+data_dir_lock_fd_open=0
+
+data_dir_lock_release() {
+  if [[ -n "$data_dir_lock_pid" ]]; then
+    kill "$data_dir_lock_pid" 2>/dev/null || true
+    wait "$data_dir_lock_pid" 2>/dev/null || true
+    data_dir_lock_pid=""
+  fi
+  if [[ "$data_dir_lock_fd_open" -eq 1 ]]; then
+    exec 9>&- 2>/dev/null || true
+    data_dir_lock_fd_open=0
+  fi
+  if [[ -n "$data_dir_lock_tmp" ]]; then
+    rm -rf "$data_dir_lock_tmp" 2>/dev/null || true
+    data_dir_lock_tmp=""
+  fi
+  data_dir_lock_fifo=""
+  data_dir_lock_ready=""
+}
+
+data_dir_lock_acquire() { # <data-dir>
+  local lock_dir="$1"
+  data_dir_lock_tmp="$(mktemp -d "${TMPDIR:-/tmp}/sd-data-dir-lock.XXXXXX")" || {
+    echo "ScienceDiscovery could not create a dataDir lock helper directory." >&2
+    return 1
+  }
+  data_dir_lock_fifo="$data_dir_lock_tmp/fifo"
+  data_dir_lock_ready="$data_dir_lock_tmp/ready"
+  mkfifo "$data_dir_lock_fifo" || { data_dir_lock_release; return 1; }
+  exec 9<>"$data_dir_lock_fifo"
+  data_dir_lock_fd_open=1
+  node "$script_dir/lib/data-dir-lock.mjs" "$lock_dir" < "$data_dir_lock_fifo" 9>&- > "$data_dir_lock_ready" 2>&1 &
+  data_dir_lock_pid="$!"
+  local attempt
+  for ((attempt = 0; attempt < 400; attempt++)); do
+    if grep -q '^LOCKED ' "$data_dir_lock_ready" 2>/dev/null; then
+      return 0
+    fi
+    if [[ -s "$data_dir_lock_ready" ]] && ! grep -q '^LOCKED ' "$data_dir_lock_ready" 2>/dev/null; then
+      sleep 0.05
+      if ! grep -q '^LOCKED ' "$data_dir_lock_ready" 2>/dev/null; then
+        cat "$data_dir_lock_ready" >&2 2>/dev/null || echo "ScienceDiscovery could not acquire the dataDir lock for $lock_dir." >&2
+        data_dir_lock_release
+        return 1
+      fi
+    fi
+    if ! kill -0 "$data_dir_lock_pid" 2>/dev/null; then
+      if [[ -s "$data_dir_lock_ready" ]]; then
+        cat "$data_dir_lock_ready" >&2
+      else
+        echo "ScienceDiscovery could not acquire the dataDir lock for $lock_dir." >&2
+      fi
+      data_dir_lock_release
+      return 1
+    fi
+    sleep 0.05
+  done
+  echo "Timed out acquiring the dataDir lock for $lock_dir." >&2
+  data_dir_lock_release
+  return 1
+}
+
 # The API's old-space budget. V8's default is what the run in #1011 died of
 # with nothing in the log beforehand, so every mode passes an explicit limit;
 # the API reports the flag it received and warns before it reaches it. Same
@@ -190,6 +261,7 @@ cleanup() {
   trap - EXIT INT TERM
   for pid in "${pids[@]:-}"; do kill "$pid" 2>/dev/null || true; done
   for pid in "${pids[@]:-}"; do wait "$pid" 2>/dev/null || true; done
+  data_dir_lock_release
 }
 
 wait_healthy() { # <name> <url>
@@ -548,6 +620,7 @@ prepare_local() {
   data_dir="$(absolute_from_repository "${SCIENCE_DISCOVERY_DATA_DIR:-.sciencediscovery-data}")"
   migrate_legacy_data_dir "$data_dir"
   export SCIENCE_AGENT_DATA_DIR="$data_dir"
+  data_dir_lock_acquire "$data_dir" || exit 1
   local envs_dir="$data_dir/envs"
 
   if [[ "$no_build" -eq 0 ]]; then
@@ -742,6 +815,7 @@ your own ids (id -u / id -g) and recreate the container.
 EOF
     exit 1
   fi
+  data_dir_lock_acquire "$data_dir" || exit 1
 
   # The image carries a build-time verified micromamba outside /app/data. Seed
   # a fresh bind mount unless an administrator path explicitly overrides it.
@@ -982,6 +1056,7 @@ start_stack() {
   return "$status"
 }
 
+trap cleanup EXIT INT TERM
 case "$mode" in
   local) prepare_local ;;
   docker) prepare_docker ;;

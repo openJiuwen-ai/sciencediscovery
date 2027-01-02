@@ -52,7 +52,7 @@ async function stage(t: TestContext) {
   await put(previous, marker);
   for (const relative of [
     "scripts/start-stack.mjs", "scripts/jiuwenswarm.mjs", "scripts/lib/stack-platform.mjs",
-    "scripts/lib/stack-lockfile-mutex.mjs",
+    "scripts/lib/data-dir-lock.mjs", "scripts/lib/stack-lockfile-mutex.mjs",
     "services/api/dist/server.js", "services/runner/dist/server.js", "services/paper/paper_worker.py", "extensions_config.json",
   ]) await put(join(repo, relative), "Input for the packaging preflight.");
   // [#2209] assemble-backend.mjs resolves the sidecar/package list from the
