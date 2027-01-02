@@ -1702,6 +1702,53 @@ jobs:
             ~\AppData\Local\electron-builder\Cache
           key: windows-desktop-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'uv.lock', '.ci/windows-packaging-python.json', 'scripts/jiuwenswarm.mjs', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**', 'services/runner/src/micromamba-releases.json', 'application/pnpm-lock.yaml') }}
 
+      # The Windows AppContainer launcher sdbox.exe is compiled from
+      # native/sdbox/sdbox.c during this job, so the compiler has to be on
+      # PATH before that step. Pinned (version + sha256) like every other
+      # build tool in this job: the launcher is a security boundary, so it is
+      # never built with whatever "latest" resolves to. Zig targets
+      # x86_64-windows-gnu without Visual Studio.
+      - name: Install the pinned zig C compiler
+        shell: pwsh
+        run: |
+          $version = '0.13.0'
+          $sha256 = 'd859994725ef9402381e557c60bb57497215682e355204d754ee3df75ee3c158'
+          $name = "zig-windows-x86_64-$version"
+          $zip = Join-Path $env:RUNNER_TEMP "$name.zip"
+          # Not $home: PowerShell's $HOME is a read-only automatic variable and
+          # assigning it aborts the step ("Cannot overwrite variable HOME").
+          $zigHome = Join-Path $env:RUNNER_TEMP "zig-$version"
+          Invoke-WebRequest -Uri "https://ziglang.org/download/$version/$name.zip" -OutFile $zip
+          $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+          if ($actual -ne $sha256) { throw "zig $version sha256 mismatch: expected $sha256, got $actual" }
+          Expand-Archive -LiteralPath $zip -DestinationPath $zigHome
+          $zig = Join-Path $zigHome $name
+          if (-not (Test-Path (Join-Path $zig 'zig.exe'))) { throw "zig.exe not found under $zig" }
+          "$zig" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $zig 'zig.exe') version
+
+      # Windows AppContainer launcher, executed for real (issue #1690). This
+      # layer is launcher+build-chain only (PR #2896): the launcher is inert —
+      # `auto` on Windows still resolves to direct execution and the runner
+      # accepts no `appcontainer` provider yet (that is layer 2, issue #2885).
+      # What this job proves is the artifact chain itself: build-sdbox.mjs
+      # compiles sdbox.exe from native/sdbox/sdbox.c, and escape-check.mjs
+      # runs the launcher's fail-closed self-test on a real Windows host
+      # (granted-root write, denied user-profile read, denied network,
+      # --probe verdict, timeout kill). Both run before the ~40 minute NSIS
+      # step so a broken boundary fails fast. The runner-side AppContainer
+      # isolation cases (services/runner/src/appcontainer-launch.test.ts) are
+      # deliberately NOT invoked here: that file arrives with layer 2.
+      - name: Test the Windows AppContainer launcher
+        shell: pwsh
+        run: |
+          node scripts/build-sdbox.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path 'native/sdbox/sdbox.exe')) { throw 'build-sdbox.mjs did not produce native/sdbox/sdbox.exe' }
+          node native/sdbox/escape-check.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Write-Host 'AppContainer launcher built and escape-checked'
+
       - name: Install the backend workspace
         run: pnpm install --frozen-lockfile
 
