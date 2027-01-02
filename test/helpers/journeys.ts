@@ -399,7 +399,7 @@ export async function handlePermissionsUntilTerminal(
 ): Promise<{ decisions: number; run: JourneyRun }> {
   const decision = options.decision ?? "allow-matching";
   const labels = {
-    "allow-matching": /^(Allow same type|Allow matching|允许同类操作|Allow these hosts for this run|本次运行允许这些主机)$/,
+    "allow-matching": /^(Allow same type|Allow matching|Allow this kind|允许同类操作|Allow these hosts for this run|本次运行允许这些主机)$/,
     "allow-once": /^(Allow once|Allow|仅允许一次)$/,
     deny: /^(Deny|拒绝)$/,
   } as const;
@@ -412,19 +412,36 @@ export async function handlePermissionsUntilTerminal(
     if (!run) throw new Error(`Run ${runId} disappeared while waiting for permission`);
     if (TERMINAL_RUN_STATUSES.has(run.status)) return { decisions, run };
 
-    const timelineCard = page.locator("article.permission-card.pending").first();
-    const outerCard = page.locator("section[aria-label='Permission cards'] article.permission-card").first();
-    const pendingCard = await timelineCard.isVisible().catch(() => false) ? timelineCard : outerCard;
-    const disclosure = pendingCard.locator("button.permission-card-heading");
-    if (await disclosure.isVisible().catch(() => false)
-      && await disclosure.getAttribute("aria-expanded") === "false") {
-      await disclosure.click();
+    // Web puts the card in a timeline (`article.permission-card.pending`) or a
+    // "Permission cards" section; Desktop renders a pending ask as a plain
+    // `article.permission-card` (only an expired one carries
+    // `permission-card-expired`) and portals it into `.permission-seat`.
+    let pendingCard: Locator | undefined;
+    for (const selector of [
+      "article.permission-card.pending",
+      "section[aria-label='Permission cards'] article.permission-card",
+      "article.permission-card:not(.permission-card-expired):not(.timeline-permission)",
+      "article.permission-card:not(.permission-card-expired)",
+    ]) {
+      const candidate = page.locator(selector).first();
+      if (await candidate.isVisible().catch(() => false)) {
+        pendingCard = candidate;
+        break;
+      }
     }
-    const button = pendingCard.getByRole("button", { name: labels[decision] }).first();
-    if (await button.isVisible().catch(() => false)) {
-      await button.click();
-      decisions += 1;
-      continue;
+    if (pendingCard) {
+      const disclosure = pendingCard.locator("button.permission-card-heading");
+      if (await disclosure.isVisible().catch(() => false)
+        && await disclosure.getAttribute("aria-expanded") === "false") {
+        await disclosure.click();
+      }
+      const button = pendingCard.getByRole("button", { name: labels[decision] }).first();
+      if (await button.isVisible().catch(() => false)
+        && await button.isEnabled().catch(() => false)) {
+        await button.click();
+        decisions += 1;
+        continue;
+      }
     }
     await page.waitForTimeout(250);
   }
