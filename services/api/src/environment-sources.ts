@@ -52,7 +52,15 @@ export function normalizeEnvironmentSourceSettings(
   }
   if (strict) {
     const unknown = Object.keys(value).find((key) => key !== "condaSource" && key !== "pipSource");
-    if (unknown) throw new Error(`Unknown environment source setting: ${unknown}`);
+    if (unknown) {
+      // A body this module refuses is the caller's own input, whatever wording
+      // the validator chose. The code is the stable signal the HTTP catch-all
+      // maps to 400, so a rejected key keeps the product sentence instead of
+      // becoming an unclassified 500 (#3067).
+      throw Object.assign(new Error(`Unknown environment source setting: ${unknown}`), {
+        code: "INVALID_ENVIRONMENT_SOURCE_SETTINGS",
+      });
+    }
   }
   return {
     condaSource: hasOwn(value, "condaSource")

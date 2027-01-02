@@ -6726,6 +6726,9 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       else if (code === "SKILL_VALIDATION") sendError(response, 400, message);
       else if (skillLibraryStatus !== undefined) sendError(response, skillLibraryStatus, message);
       else if (code === "INVALID_WEB_SETTINGS") sendError(response, 400, message);
+      // A rejected environment-source key is the caller's own input (#3067):
+      // the validation tags it, so the status follows the code, not the prose.
+      else if (code === "INVALID_ENVIRONMENT_SOURCE_SETTINGS") sendError(response, 400, message);
       // `normalizeSandboxNetworkSettings` tags every rejection with this code,
       // so the status follows the code rather than the prose of a message a
       // later edit could reword. Only the validation is tagged: a catalog write
