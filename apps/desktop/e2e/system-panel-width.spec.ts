@@ -43,12 +43,9 @@ async function showPanel(page: Page) {
   const panel = page.locator(".workspace-panel");
   await expect.poll(async () => await open.isVisible() || await panel.isVisible()).toBe(true);
   if (!await panel.isVisible()) await open.click();
-  // A list-only panel is compact and intentionally has no resize handle.
-  // Open a real document before testing the reading panel's width.
-  if (!await handle.isVisible()) {
-    await panel.getByRole("tab", { name: "Workspace", exact: true }).click();
-    await panel.locator(".panel-list-row").filter({ hasText: "owned-panel-sizing.txt" }).click();
-  }
+  // Open the real document explicitly: list-only panels now have a splitter too.
+  await panel.getByRole("tab", { name: "Workspace", exact: true }).click();
+  await panel.locator(".panel-list-row").filter({ hasText: "owned-panel-sizing.txt" }).click();
   await expect(handle).toBeVisible();
   return handle;
 }

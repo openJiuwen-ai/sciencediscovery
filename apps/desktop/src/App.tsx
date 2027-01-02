@@ -75,7 +75,7 @@ import { useFileDrop } from "./app/use-file-drop.js";
 import { startUpload, uploadBlocked } from "./app/upload.js";
 import { useLanguage } from "./app/use-language.js";
 import { panelIsCompact } from "./app/panel-compact.js";
-import { PANEL_COMPACT_WIDTH, panelCanShow, panelStandsOpen, sidebarCanShow } from "./app/panel-width.js";
+import { panelCanShow, panelStandsOpen, sidebarCanShow } from "./app/panel-width.js";
 import { usePanelWidth } from "./app/use-panel-width.js";
 import { useSidebarWidth } from "./app/use-sidebar-width.js";
 import { useWorkspace } from "./app/use-workspace.js";
@@ -442,6 +442,7 @@ export function App({ initialToken }: Props) {
   // renders: both are columns in the same row (#1634).
   const sidebar = useSidebarWidth(workspaceOpen);
   const resize = usePanelWidth(sidebarOpen, sidebar.width);
+  const compactResize = usePanelWidth(sidebarOpen, sidebar.width, true);
 
   // The task column is only a column while the window can lay it out: below
   // the 820px rule in design.css the stylesheet removes it, so the shell must
@@ -1700,15 +1701,14 @@ export function App({ initialToken }: Props) {
   // The shell publishes the width the panel is actually laid out at, not the
   // remembered reading width: the toast stack stops at the panel's edge and
   // reads the same property. Compact means no document is open in the group on
-  // screen; the remembered width is still what `resize` hands back when a
-  // document opens.
+  // screen; each mode remembers its own width.
   const panelCompact = !panelFullscreen && panelIsCompact(state.tabs, panelGroup, {
     subagent: openSubagent !== undefined,
     tool: openTool !== undefined,
   });
   const shellStyle = {
     "--d-sidebar": `${sidebar.width}px`,
-    "--panel-width": `${panelCompact ? PANEL_COMPACT_WIDTH : resize.width}px`,
+    "--panel-width": `${panelCompact ? compactResize.width : resize.width}px`,
   } as CSSProperties;
 
   // The archived row belongs to the Session page in both of its shapes. An
@@ -2580,7 +2580,7 @@ export function App({ initialToken }: Props) {
           // opens rather than leaving them hidden under the panel.
           open={panelOpen && !accountOpen && !searchPaletteOpen}
           outputs={state.outputs}
-          resize={resize}
+          resize={panelCompact ? compactResize : resize}
           sessionId={state.sessionId}
           sessions={state.recent}
           subagent={openSubagent}

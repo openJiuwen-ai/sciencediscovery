@@ -24,7 +24,7 @@ import { panelDocuments, panelIsCompact, type PanelGroup } from "../app/panel-co
 import { DOC_MIN_WIDTH, LIST_MIN_WIDTH, LIST_NUDGE_STEP, isListClosed, listWidth } from "../app/panel-split.js";
 import { usePanelSplit } from "../app/use-panel-split.js";
 import { fileFolder, fileName } from "../app/paths.js";
-import { PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, PANEL_NUDGE_STEP, PANEL_NUDGE_STRIDE } from "../app/panel-width.js";
+import { PANEL_COMPACT_MIN_WIDTH, PANEL_MAX_WIDTH, PANEL_MIN_WIDTH, PANEL_NUDGE_STEP, PANEL_NUDGE_STRIDE } from "../app/panel-width.js";
 import { captureReadingAnchor, restoreReadingAnchor, type ReadingAnchor } from "../app/reading-anchor.js";
 import { documentKind } from "../app/preview-kind.js";
 import { sizeInUnit } from "../app/size-units.js";
@@ -958,16 +958,12 @@ export function WorkspacePanel({
 
   return (
     <aside className={`workspace-panel${compact ? " is-compact" : ""}${fullscreen ? " is-fullscreen" : ""}`} data-guide="panel" ref={panelNode}>
-      {/* Compact means the panel's width is the list's own, not a reading width
-          the reader could drag: the edge has nothing to divide here, and a
-          drag would either fight the content-driven width or bring back the
-          wide empty column this state exists to remove. */}
-      {compact ? null : (
+      {(!fullscreen) && (
         <div
           aria-label={TEXT.workspace.resize}
           aria-orientation="vertical"
           aria-valuemax={PANEL_MAX_WIDTH}
-          aria-valuemin={PANEL_MIN_WIDTH}
+          aria-valuemin={compact ? PANEL_COMPACT_MIN_WIDTH : PANEL_MIN_WIDTH}
           aria-valuenow={resize.width}
           className="workspace-splitter"
           onKeyDown={(event) => {
