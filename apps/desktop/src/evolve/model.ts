@@ -26,12 +26,13 @@
  * stream.
  */
 
-import type {
-  EvolveEvent,
-  EvolveEventRecord,
-  EvolveRejectionCategory,
-  EvolveRun,
-  EvolveRunStatus,
+import {
+  isEvolveRunActive,
+  type EvolveEvent,
+  type EvolveEventRecord,
+  type EvolveRejectionCategory,
+  type EvolveRun,
+  type EvolveRunStatus,
 } from "@sciencediscovery/schema";
 
 import { TITLE_COLUMNS, truncateColumns } from "../text/columns.js";
@@ -132,7 +133,11 @@ export function reduceEvolveRecord(state: EvolveRunView, record: EvolveEventReco
 function applyEvent(state: EvolveRunView, event: EvolveEvent): EvolveRunView {
   switch (event.type) {
     case "search_started":
-      return { ...state, algorithm: event.algorithm, status: "running" };
+      return {
+        ...state,
+        algorithm: event.algorithm,
+        status: keepTerminalStatus(state.status, "running"),
+      };
 
     case "seeded":
       return withCandidate(state, event.nodeIndex, (candidate) => ({
@@ -229,7 +234,7 @@ function applyEvent(state: EvolveRunView, event: EvolveEvent): EvolveRunView {
         ...(event.bestTestScore === undefined ? {} : { bestTestScore: event.bestTestScore }),
         ...(event.stopReason === undefined ? {} : { stopReason: event.stopReason }),
         ...(event.expansionsPlanned === undefined ? {} : { expansionsPlanned: event.expansionsPlanned }),
-        status: event.status,
+        status: keepTerminalStatus(state.status, event.status),
       };
 
     case "log":
@@ -238,6 +243,18 @@ function applyEvent(state: EvolveRunView, event: EvolveEvent): EvolveRunView {
     default:
       return state;
   }
+}
+
+/** A terminal run stays terminal.
+ *
+ *  The run record can settle a run as failed, budget_exhausted or stopped
+ *  before the log has a `search_finished` (the sidecar died, or the control
+ *  plane settled it). Replaying the log still folds its algorithm and
+ *  candidates, but a replayed `search_started` or terminal event must not
+ *  reopen or rewrite a status that is already final.
+ */
+function keepTerminalStatus(current: EvolveRunStatus, proposed: EvolveRunStatus): EvolveRunStatus {
+  return isEvolveRunActive(current) ? proposed : current;
 }
 
 /**

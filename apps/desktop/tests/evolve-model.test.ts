@@ -419,6 +419,22 @@ test("a run whose stream ended without an event still learns it failed", () => {
   assert.equal(adoptRunStatus(failed, "failed"), failed);
 });
 
+test("a terminal record stays terminal when its earlier events are replayed", () => {
+  // A run settled as failed/budget_exhausted/stopped can have a log that still
+  // contains search_started and no search_finished. Replaying that prefix must
+  // not reopen the run, and a later search_finished event must not rewrite a
+  // persisted terminal status either.
+  for (const status of ["failed", "budget_exhausted", "stopped"] as const) {
+    const terminal = adoptRunStatus(emptyRunView(), status);
+    const replayed = [
+      record(1, { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" }),
+      record(2, { bestNodeIndex: 0, status: "succeeded", type: "search_finished" }),
+    ].reduce(reduceEvolveRecord, terminal);
+    assert.equal(replayed.status, status, `${status} must not be reopened by replay`);
+    assert.equal(replayed.algorithm, "puct", "the replay still folds non-status fields");
+  }
+});
+
 test("an empty before-side reads as all new", () => {
   const rows = diffLines("", "x\ny");
   assert.deepEqual(rows.map((row) => row.kind), ["added", "added"]);
