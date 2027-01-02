@@ -156,6 +156,116 @@ test("OAuth static client, rotating refresh single-flight, expiry and revoked re
   } finally { await f.close(); }
 });
 
+test("Failed OAuth discovery reports the start error without changing credential validity", async () => {
+  const f = await setup();
+  const { oauth } = f.manager;
+  const { id } = f.server;
+  const failStart = async () => {
+    const revision = oauth.discoveryRevision();
+    const scope = oauth.credentialScope(id);
+    f.fixture.setDiscoveryFailure(true);
+    await assert.rejects(oauth.begin(id, redirectUrl), /login could not start/);
+    f.fixture.setDiscoveryFailure(false);
+    assert.equal(oauth.discoveryRevision(), revision);
+    assert.equal(oauth.credentialScope(id), scope);
+  };
+  try {
+    await failStart();
+    assert.equal(oauth.status(id)?.state, "required");
+    assert.match(oauth.status(id)?.error ?? "", /discovery failed/);
+    await assert.rejects(oauth.prepare(id), /login required/);
+    await f.login();
+    assert.equal(oauth.status(id)?.error, undefined);
+    await failStart();
+    assert.equal(oauth.status(id)?.state, "authorized");
+    assert.match(oauth.status(id)?.error ?? "", /discovery failed/);
+    assert.equal((await f.manager.test(id)).status, "ready");
+    assert.equal((await f.client.catalog()).servers[0]?.tools[0]?.name, "echo");
+
+    f.fixture.expire();
+    f.fixture.revokeRefresh();
+    await assert.rejects(oauth.fetchFor(id)!(f.fixture.mcpUrl), /login required/);
+    await failStart();
+    assert.equal(oauth.status(id)?.state, "required");
+    assert.match(oauth.status(id)?.error ?? "", /login required/);
+    await assert.rejects(oauth.prepare(id), /login required/);
+  } finally { await f.close(); }
+});
+
+test("Failed reauthorization discovery leaves a rotating refresh in flight", { timeout: 10000 }, async () => {
+  const f = await setup();
+  const { oauth } = f.manager;
+  const { id } = f.server;
+  const gate = Promise.withResolvers<void>();
+  try {
+    f.fixture.setExpiresIn(1);
+    await f.login();
+    f.fixture.setExpiresIn(3600);
+    f.fixture.setTokenDelay(gate.promise);
+    const refresh = oauth.prepare(id);
+    await f.fixture.refreshStarted;
+    f.fixture.setDiscoveryFailure(true);
+    await assert.rejects(oauth.begin(id, redirectUrl), /login could not start/);
+    f.fixture.setDiscoveryFailure(false);
+    gate.resolve();
+    await refresh;
+    await oauth.prepare(id);
+    assert.equal(f.fixture.counts.refreshes, 1);
+    assert.equal(oauth.status(id)?.state, "authorized");
+  } finally { gate.resolve(); await f.close(); }
+});
+
+test("A late refresh started during consent cannot overwrite the new grant", { timeout: 10000 }, async () => {
+  const f = await setup();
+  const { oauth } = f.manager;
+  const { id } = f.server;
+  const gate = Promise.withResolvers<void>();
+  try {
+    f.fixture.setExpiresIn(1);
+    await f.login();
+    const callback = await f.approve();
+    f.fixture.setExpiresIn(3600);
+    f.fixture.setTokenDelay(gate.promise);
+    const stale = assert.rejects(oauth.prepare(id), /login required/);
+    await f.fixture.refreshStarted;
+    f.fixture.setTokenDelay(undefined);
+    await oauth.complete(callback.searchParams.get("state")!, callback.searchParams.get("code"), false);
+    const grant = oauth.credentialScope(id);
+    gate.resolve();
+    await stale;
+    assert.equal(oauth.credentialScope(id), grant);
+    assert.equal(oauth.status(id)?.state, "authorized");
+  } finally { gate.resolve(); await f.close(); }
+});
+
+test("Only the latest OAuth start can publish, and failed discovery preserves a pending callback", async () => {
+  const f = await setup();
+  const { oauth } = f.manager;
+  const { id } = f.server;
+  try {
+    const stale = assert.rejects(oauth.begin(id, redirectUrl), /login could not start/);
+    assert.equal(oauth.status(id)?.state, "required");
+    const callback = await f.approve();
+    await stale;
+    f.fixture.setDiscoveryFailure(true);
+    await assert.rejects(oauth.begin(id, redirectUrl), /login could not start/);
+    assert.equal(oauth.status(id)?.state, "authorizing");
+    f.fixture.setDiscoveryFailure(false);
+    await oauth.complete(callback.searchParams.get("state")!, callback.searchParams.get("code"), false);
+    assert.equal(oauth.status(id)?.state, "authorized");
+    assert.equal(oauth.status(id)?.error, undefined);
+
+    const cancelled = assert.rejects(oauth.begin(id, redirectUrl), /login could not start/);
+    oauth.cancel(id);
+    await cancelled;
+    assert.equal(oauth.status(id)?.error, undefined);
+    const cleared = assert.rejects(oauth.begin(id, redirectUrl), /login could not start/);
+    await oauth.clear(id);
+    await cleared;
+    assert.deepEqual(oauth.status(id), { state: "required" });
+  } finally { await f.close(); }
+});
+
 test("OAuth native Request POST is replayed intact after a 401 token refresh", async () => {
   const f = await setup();
   try {

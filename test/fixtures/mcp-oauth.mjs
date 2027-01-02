@@ -23,6 +23,8 @@ export async function startOAuthFixture({ transport = "http", expiresIn = 3600, 
   let origin;
   let mcpUrl;
   let stepUp = false;
+  let discoveryFailure = false;
+  const refreshStarted = Promise.withResolvers();
   let delayToken;
   const clients = new Map([["fixture-client", { client_id: "fixture-client", client_secret: "fixture-client-secret" }]]);
   const codes = new Map();
@@ -46,6 +48,7 @@ export async function startOAuthFixture({ transport = "http", expiresIn = 3600, 
   const handleRequest = async (request, response) => {
     try {
       const url = new URL(request.url, origin);
+      if (discoveryFailure && url.pathname.startsWith("/.well-known/oauth-")) return json(response, 500, { error: "discovery_down", error_description: "DISCOVERY_LEAK" });
       if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) return json(response, 200, { resource: mcpUrl, authorization_servers: [origin], scopes_supported: ["tools:read"] });
       if (url.pathname === "/.well-known/oauth-authorization-server") return json(response, 200, {
         issuer: origin, authorization_endpoint: `${origin}/authorize`, token_endpoint: `${origin}/token`,
@@ -89,6 +92,7 @@ export async function startOAuthFixture({ transport = "http", expiresIn = 3600, 
         } else if (params.get("grant_type") === "refresh_token") {
           if (!refreshTokens.delete(params.get("refresh_token"))) return json(response, 400, { error: "invalid_grant" });
           counts.refreshes++;
+          refreshStarted.resolve();
         } else return json(response, 400, { error: "unsupported_grant_type" });
         if (delayToken) await delayToken;
         const token = randomUUID(); const refresh = randomUUID();
@@ -132,6 +136,8 @@ export async function startOAuthFixture({ transport = "http", expiresIn = 3600, 
     origin, localOrigin, mcpUrl, counts,
     expire: () => tokens.clear(), revokeRefresh: () => refreshTokens.clear(),
     setStepUp: (value) => { stepUp = value; },
+    setDiscoveryFailure: (value) => { discoveryFailure = value; },
+    refreshStarted: refreshStarted.promise,
     setTokenDelay: (promise) => { delayToken = promise; },
     setExpiresIn: (seconds) => { expiresIn = seconds; },
     close: async () => { for (const server of connections) await server.close(); http.closeAllConnections(); await new Promise((resolve) => http.close(resolve)); },

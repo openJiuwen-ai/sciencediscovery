@@ -66,6 +66,9 @@ function oauthFetch(proxy: ResolvedProxy = { mode: "environment" }): typeof fetc
 
 export class McpOAuthManager {
   private saved: Record<string, Credentials> = {};
+  // Discovery has its own lifetime. Only a published login supersedes callbacks and refreshes.
+  private readonly starting = new Map<string, Pending>();
+  private readonly lastStartError = new Map<string, string>();
   private readonly pending = new Map<string, Pending>();
   private readonly generations = new Map<string, number>();
   private readonly refreshing = new Map<string, Promise<void>>();
@@ -148,9 +151,10 @@ export class McpOAuthManager {
     if (this.config(id)?.authMode !== "oauth") return undefined;
     const pending = this.activePending(id);
     const entry = this.current(id);
-    const error = this.errors.get(id);
+    const credentialError = this.errors.get(id);
+    const error = credentialError ?? this.lastStartError.get(id);
     return {
-      state: pending ? "authorizing" : error || !entry?.tokens ? "required" : entry.expiresAt && entry.expiresAt <= Date.now() ? "expired" : "authorized",
+      state: pending ? "authorizing" : credentialError || !entry?.tokens ? "required" : entry.expiresAt && entry.expiresAt <= Date.now() ? "expired" : "authorized",
       ...(entry?.expiresAt ? { expiresAt: new Date(entry.expiresAt).toISOString() } : {}),
       ...(entry?.tokens?.scope ? { scope: entry.tokens.scope } : {}),
       ...(error ? { error } : {}),
@@ -174,12 +178,21 @@ export class McpOAuthManager {
   }
 
   cancel(id: string): void {
+    this.starting.delete(id);
+    this.lastStartError.delete(id);
     this.pending.delete(id);
   }
 
+  private advanceGeneration(id: string): number {
+    const generation = (this.generations.get(id) ?? 0) + 1;
+    this.generations.set(id, generation);
+    this.refreshing.delete(id);
+    return generation;
+  }
+
   async clear(id: string): Promise<void> {
-    this.generations.set(id, (this.generations.get(id) ?? 0) + 1);
-    this.pending.delete(id);
+    this.advanceGeneration(id);
+    this.cancel(id);
     this.challenges.delete(id);
     this.errors.delete(id);
     const config = this.config(id);
@@ -190,9 +203,12 @@ export class McpOAuthManager {
 
   private provider(id: string, credentials: Credentials, generation: number, pending?: Pending): OAuthClientProvider {
     const config = this.config(id)!;
+    const discovering = pending && this.starting.get(id) === pending;
     const assertCurrent = () => {
-      if (this.generations.get(id) !== generation || !this.config(id) || signature(this.config(id)!) !== credentials.signature
-        || (pending && this.activePending(id) !== pending)) throw new Error("OAuth authorization was cancelled or the configuration changed");
+      const current = this.config(id);
+      const active = discovering ? this.starting.get(id) === pending && pending.expiresAt > Date.now()
+        : this.generations.get(id) === generation && (!pending || this.activePending(id) === pending);
+      if (!active || !current || signature(current) !== credentials.signature) throw new Error("OAuth authorization was cancelled or the configuration changed");
     };
     const save = async () => { assertCurrent(); if (!pending) { this.saved[id] = credentials; await this.persist(); } };
     return {
@@ -236,8 +252,7 @@ export class McpOAuthManager {
     if (!config || config.transport === "stdio" || config.authMode !== "oauth") throw new Error("OAuth is not configured for this MCP server");
     const callback = validateOAuthUrl(redirectUrl);
     if (callback.pathname !== MCP_OAUTH_CALLBACK || callback.search) throw new Error("Invalid OAuth callback URL");
-    const generation = (this.generations.get(id) ?? 0) + 1;
-    this.generations.set(id, generation);
+    const generation = this.generations.get(id) ?? 0;
     const previous = this.current(id);
     const credentials: Credentials = {
       signature: signature(config), redirectUrl: callback.toString(),
@@ -245,8 +260,11 @@ export class McpOAuthManager {
       ...(config.oauth?.clientId ? { client: { client_id: config.oauth.clientId, ...(config.oauth.clientSecret ? { client_secret: config.oauth.clientSecret } : {}) } } : {}),
     };
     const pending: Pending = { id, credentials, generation, state: randomBytes(32).toString("hex"), expiresAt: Date.now() + TTL };
-    this.pending.set(id, pending);
-    this.errors.delete(id);
+    this.starting.set(id, pending);
+    const isCurrent = () => {
+      const current = this.config(id);
+      return this.starting.get(id) === pending && current && signature(current) === credentials.signature;
+    };
     try {
       let challenge = this.challenges.get(id);
       if (!challenge) {
@@ -255,12 +273,19 @@ export class McpOAuthManager {
         challenge = extractWWWAuthenticateParams(response);
         await response.body?.cancel();
       }
+      if (!isCurrent()) throw new Error("OAuth start cancelled");
       await auth(this.provider(id, credentials, generation, pending), { serverUrl: config.url, ...challenge, fetchFn: oauthFetch(this.proxyFor(id)) });
-      if (!pending.authorizationUrl) throw new Error("OAuth server did not return a login URL");
+      if (!isCurrent() || !pending.authorizationUrl || pending.expiresAt <= Date.now()) throw new Error("OAuth start unavailable");
+      pending.generation = this.advanceGeneration(id);
+      this.pending.set(id, pending);
+      this.errors.delete(id);
+      this.lastStartError.delete(id);
       return { authorizationUrl: pending.authorizationUrl, expiresAt: new Date(pending.expiresAt).toISOString() };
     } catch {
-      if (this.pending.get(id) === pending) { this.pending.delete(id); this.errors.set(id, "OAuth discovery failed. Check the server URL and registered client configuration."); }
+      if (isCurrent()) this.lastStartError.set(id, "OAuth discovery failed. Check the server URL and registered client configuration.");
       throw new Error("OAuth login could not start. Check server metadata, HTTPS, and client registration (Client ID may be required).");
+    } finally {
+      if (this.starting.get(id) === pending) this.starting.delete(id);
     }
   }
 
@@ -275,8 +300,12 @@ export class McpOAuthManager {
       if (!config) throw new Error("Server removed");
       await auth(this.provider(pending.id, pending.credentials, pending.generation, pending), { serverUrl: config.url, authorizationCode: code, fetchFn: oauthFetch(this.proxyFor(pending.id)) });
       if (this.activePending(pending.id) !== pending || this.generations.get(pending.id) !== pending.generation) throw new Error("OAuth authorization was cancelled");
+      // A refresh of the old tokens may have started while the browser was open.
+      this.advanceGeneration(pending.id);
       this.saved[pending.id] = pending.credentials;
       await this.persist();
+      if (this.pending.get(pending.id) !== pending) throw new Error("OAuth authorization was cancelled");
+      this.lastStartError.delete(pending.id);
       this.errors.delete(pending.id);
       this.challenges.delete(pending.id);
       return pending.id;
