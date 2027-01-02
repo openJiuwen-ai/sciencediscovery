@@ -91,14 +91,17 @@ test("a model profile is tested against the real endpoint", { tag: [...REAL_TAGS
       }
 
       const reason = `Desktop model probe attempt ${attempt}/${MAX_PROBE_ATTEMPTS}: ${result.category} (provider HTTP ${result.providerStatus ?? "unavailable"})`;
-      if (result.category !== "rate_limited" || result.providerStatus !== 429) {
+      const retryable = (result.category === "rate_limited" && result.providerStatus === 429)
+        || (result.category === "network" && result.providerStatus === undefined);
+      if (!retryable) {
         throw new Error(reason);
       }
       if (attempt === MAX_PROBE_ATTEMPTS) skipReal(info, "BLOCKED", reason);
 
-      // Stagger retries from CI jobs that hit the same provider limit together.
+      // Stagger retries from CI jobs that hit transient provider errors together.
       const waitMs = randomInt(3_000, 5_001);
-      await test.step(`Retry after provider HTTP 429 in ${waitMs} ms`, () => delay(waitMs));
+      const cause = result.providerStatus === 429 ? "provider HTTP 429" : "transient network error";
+      await test.step(`Retry after ${cause} in ${waitMs} ms`, () => delay(waitMs));
     }
   } finally {
     if (owned) {
