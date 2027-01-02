@@ -14,6 +14,7 @@
 
 import { TEXT } from "../text.js";
 import { exportShellBridge } from "./export-bridge.js";
+import { scrubExportName } from "./export-name.js";
 
 /** The browser save picker, where the platform has one. Chromium exposes it
  *  on a secure origin; Firefox and Safari do not, and fall back to a normal
@@ -44,7 +45,7 @@ interface BrowserFilePickerWindow extends Window {
  * failure: nothing was written, and the pane should say nothing.
  */
 export async function saveSkillPackage(name: string, bytes: ArrayBuffer): Promise<boolean> {
-  const filename = `${name}.zip`;
+  const filename = `${scrubExportName(name) || "skill"}.zip`;
   const dialog = TEXT.settings.skills.exportDialog;
   const bridge = exportShellBridge();
   if (bridge) {

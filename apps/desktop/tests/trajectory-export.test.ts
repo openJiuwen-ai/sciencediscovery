@@ -89,6 +89,75 @@ describe("the trajectory export's filenames", () => {
   it("still caps an ASCII title the same way", () => {
     assert.equal(scrubExportName("x".repeat(500)).length, 180);
   });
+
+  it("escapes Windows reserved device names in the title half", () => {
+    for (const [title, expected] of [
+      ["CON", "_CON"],
+      ["CON.txt", "_CON.txt"],
+      ["cOn.TXT", "_cOn.TXT"],
+      ["  CON .txt ", "_CON .txt"],
+      ["PRN.log", "_PRN.log"],
+      ["AUX", "_AUX"],
+      ["NUL", "_NUL"],
+      ["COM1", "_COM1"],
+      ["COM9", "_COM9"],
+      ["LPT1", "_LPT1"],
+      ["LPT9", "_LPT9"],
+      ["com1.TXT", "_com1.TXT"],
+    ] as const) {
+      assert.equal(scrubExportName(title), expected, title);
+    }
+    // Ordinary titles that merely start with or contain a device-like word
+    // must stay usable instead of being prefixed.
+    for (const title of ["CONSOLE", "COM10", "LPT0", "CON_", "XCON", "COM1x", "正常标题"]) {
+      assert.equal(scrubExportName(title), title, title);
+    }
+    assert.equal(
+      trajectoryFileName("CON.txt", new Date(2026, 11, 3, 9, 41)),
+      "_CON.txt_轨迹_20261203_0941.ndjson",
+    );
+  });
+
+  it("strips trailing dots and spaces and keeps otherwise unsafe titles empty for the fallback", () => {
+    assert.equal(scrubExportName("尾点标题."), "尾点标题");
+    assert.equal(scrubExportName("尾空格标题   "), "尾空格标题");
+    assert.equal(scrubExportName("  前导空格标题"), "前导空格标题");
+    assert.equal(scrubExportName("CON."), "_CON");
+    assert.equal(scrubExportName("CON..."), "_CON");
+    assert.equal(scrubExportName("PRN .log"), "_PRN .log");
+    assert.equal(scrubExportName("..."), "");
+    assert.equal(scrubExportName(" . . "), "");
+    assert.equal(
+      trajectoryFileName("尾点标题.", new Date(2026, 11, 3, 9, 41)),
+      "尾点标题_轨迹_20261203_0941.ndjson",
+    );
+    assert.equal(
+      trajectoryFileName("...", new Date(2026, 11, 3, 9, 41)),
+      "会话_轨迹_20261203_0941.ndjson",
+    );
+  });
+
+  it("drops control, zero-width and bidi characters", () => {
+    assert.equal(scrubExportName("控制\u0001\u0007\t\r\n标题"), "控制标题");
+    assert.equal(scrubExportName("零\u200b宽\u202e向标题"), "零宽向标题");
+    assert.equal(scrubExportName("A\u007fB\u0085C\u200dD\u2060E"), "ABCDE");
+    assert.equal(scrubExportName("\u200b\u202e"), "");
+    assert.equal(
+      trajectoryFileName("控制\u0001标题", new Date(2026, 11, 3, 9, 41)),
+      "控制标题_轨迹_20261203_0941.ndjson",
+    );
+  });
+
+  it("keeps the byte cap and final trailing-character safety after truncation", () => {
+    const truncated = scrubExportName(`${"a".repeat(179)} b`);
+    assert.equal(truncated, "a".repeat(179), "a cap landing on a trailing space must not keep it");
+    assert.equal(new TextEncoder().encode(truncated).length, 179);
+
+    const reservedLong = scrubExportName(`CON.${"x".repeat(200)}`);
+    assert.ok(reservedLong.startsWith("_CON."), "the reserved prefix survives truncation");
+    assert.ok(new TextEncoder().encode(reservedLong).length <= 180);
+    assert.ok(!/[. ]$/u.test(reservedLong), "the capped name cannot end with a dot or space");
+  });
 });
 
 describe("opening the export", () => {
