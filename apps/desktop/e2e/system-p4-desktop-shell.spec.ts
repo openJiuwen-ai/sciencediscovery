@@ -73,8 +73,9 @@ test.describe("P4 desktop shell, sidebar resize persistence, and A11y", { tag: [
     await expect(page.locator(".app-shell")).toBeVisible({ timeout: 30_000 });
 
     // 1) Feedback modal top-right close button must have a distinct accessible name from 取消 (#1790)
-    await page.getByRole("button", { name: "我要反馈", exact: true }).click();
-    const fbDialog = page.getByRole("dialog").filter({ hasText: /反馈|Feedback/ }).last();
+    await page.getByRole("button", { name: "信息反馈", exact: true }).click();
+    await page.getByRole("menuitem", { name: "填写反馈", exact: true }).click();
+    const fbDialog = page.getByRole("dialog", { name: "提交反馈", exact: true });
     await expect(fbDialog).toBeVisible({ timeout: 10_000 });
     const cancelCount = await fbDialog.getByRole("button", { name: "取消", exact: true }).count();
     expect(cancelCount).toBeLessThanOrEqual(1);

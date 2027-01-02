@@ -18,6 +18,9 @@
  * CostSideEffects: Uses test-owned loopback services, isolated app state, and temporary files.
  */
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { scriptedModel } from "../../../test/helpers/journeys.ts";
 import { expect, test } from "./installed-fixture.js";
 import {
@@ -68,22 +71,22 @@ test.describe("P0 core conversation journeys", { tag: [...P0_TAGS] }, () => {
       [{ text: "CSV 读取完成：均值 5，最大值 C=9。" }],
       [{ text: "最大值 9 与最小值 2 的差值为 7。" }],
     ]);
+    const uploadDir = await mkdtemp(join(tmpdir(), "sd-p0-chat-upload-"));
+    const csvPath = join(uploadDir, "metrics.csv");
+    await writeFile(csvPath, "item,value\nA,2\nB,4\nC,9\n", "utf8");
     try {
       const { session } = await createBoundSession(product, stub, "csv-analysis");
       await prepareDesktopPage(page, product);
       await openSession(page, product, session);
+      await expect(page.locator("#composer-textarea")).toBeEnabled({ timeout: 30_000 });
 
-      const chooser = page.waitForEvent("filechooser");
       const uploadPosted = page.waitForResponse((res) => (
         res.request().method() === "POST"
         && res.url().includes(`/api/sessions/${session.id}/workspace/upload`)
       ));
-      await page.locator('button[aria-label="上传文件"], button[title="上传文件"]').first().click();
-      await (await chooser).setFiles({
-        buffer: Buffer.from("item,value\nA,2\nB,4\nC,9\n"),
-        mimeType: "text/csv",
-        name: "metrics.csv",
-      });
+      // Use a real disk path (matching packaged-l5-windows-test.spec.ts) so Electron CDP
+      // uses native DOM.setFileInputFiles rather than synthetic buffer payloads.
+      await page.locator(".composer-file-input").setInputFiles(csvPath);
       const uploadRes = await uploadPosted;
       expect(uploadRes.ok(), `metrics.csv upload failed with HTTP ${uploadRes.status()}`).toBe(true);
       await expect(page.locator(".attach-card").first()).toContainText("metrics.csv");
@@ -116,6 +119,7 @@ test.describe("P0 core conversation journeys", { tag: [...P0_TAGS] }, () => {
       expect(files.some((item) => item.path.endsWith("metrics.csv"))).toBe(true);
     } finally {
       await stub.stop();
+      await rm(uploadDir, { recursive: true, force: true }).catch(() => {});
     }
   });
 
@@ -141,10 +145,23 @@ test.describe("P0 core conversation journeys", { tag: [...P0_TAGS] }, () => {
       await openSession(page, product, sessionA);
 
       // 1) Active stop against a genuinely held stubA stream
-      await page.locator("#composer-textarea").fill("Long running task to stop");
-      await page.getByRole("button", { name: "发送", exact: true }).click();
+      const composerA = page.locator("#composer-textarea");
+      await expect(composerA).toBeEnabled({ timeout: 30_000 });
+      await composerA.fill("Long running task to stop");
+      if ((await composerA.inputValue()) !== "Long running task to stop") {
+        await composerA.fill("Long running task to stop");
+      }
+      const sendBtnA = page.getByRole("button", { name: "发送", exact: true });
+      await expect(sendBtnA).toBeEnabled({ timeout: 30_000 });
+      await sendBtnA.click();
       const stopBtn = page.getByRole("button", { name: "停止", exact: true });
       await expect(stopBtn).toBeVisible({ timeout: 30_000 });
+      // Wait for POST /messages to persist the run on the server before clicking 停止,
+      // otherwise /runs/current/cancel can return { cancelled: false } against an empty run list.
+      await expect.poll(async () => {
+        const runs = await product.api(`/api/sessions/${sessionA.id}/runs`) as Array<{ status: string }>;
+        return runs.some((r) => r.status === "queued" || r.status === "running");
+      }, { timeout: 30_000 }).toBe(true);
       await stopBtn.click();
       await expect.poll(async () => {
         const runs = await product.api(`/api/sessions/${sessionA.id}/runs`) as Array<{ status: string }>;

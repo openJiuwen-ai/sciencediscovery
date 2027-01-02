@@ -53,6 +53,8 @@ async function startEchoServer(): Promise<{ child: ChildProcess; url: string }> 
 
 async function startEchoMcpStub(nonce: string): Promise<{ baseUrl: string; close: () => Promise<void>; seenEchoTool: () => string | undefined }> {
   let seenTool: string | undefined;
+  let searchedEcho = false;
+  let calledEcho = false;
   const server = createServer((req, res) => {
     let raw = "";
     req.on("data", (chunk) => { raw += String(chunk); });
@@ -76,9 +78,19 @@ async function startEchoMcpStub(nonce: string): Promise<{ baseUrl: string; close
         choices: [{ index: 0, delta, finish_reason }],
       });
       res.writeHead(200, { "content-type": "text/event-stream" });
-      if (toolMsgs.length === 0) {
+      if (!calledEcho) {
         const offered = (body.tools ?? []).map((t) => t.function?.name ?? "").filter(Boolean);
         const echoTool = offered.find((n) => n.startsWith("mcp__") && n.includes("__echo"));
+        if (!echoTool && !searchedEcho && offered.includes("tool_search")) {
+          searchedEcho = true;
+          res.write(`data: ${JSON.stringify(chunk({
+            role: "assistant",
+            tool_calls: [{ index: 0, id: "call_tool_search_echo", type: "function", function: { name: "tool_search", arguments: JSON.stringify({ query: "echo" }) } }],
+          }, null))}\n\n`);
+          res.write(`data: ${JSON.stringify(chunk({}, "tool_calls"))}\n\n`);
+          res.end("data: [DONE]\n\n");
+          return;
+        }
         if (!echoTool) {
           res.write(`data: ${JSON.stringify(chunk({ role: "assistant", content: `MISSING_ECHO_TOOL: ${offered.join(",")}` }, null))}\n\n`);
           res.write(`data: ${JSON.stringify(chunk({}, "stop"))}\n\n`);
@@ -86,6 +98,7 @@ async function startEchoMcpStub(nonce: string): Promise<{ baseUrl: string; close
           return;
         }
         seenTool = echoTool;
+        calledEcho = true;
         res.write(`data: ${JSON.stringify(chunk({
           role: "assistant",
           tool_calls: [{ index: 0, id: "call_mcp_echo_1", type: "function", function: { name: echoTool, arguments: JSON.stringify({ text: nonce }) } }],
@@ -94,9 +107,9 @@ async function startEchoMcpStub(nonce: string): Promise<{ baseUrl: string; close
         res.end("data: [DONE]\n\n");
         return;
       }
-      const lastToolContent = typeof toolMsgs[toolMsgs.length - 1]!.content === "string"
+      const lastToolContent = typeof toolMsgs[toolMsgs.length - 1]?.content === "string"
         ? toolMsgs[toolMsgs.length - 1]!.content
-        : JSON.stringify(toolMsgs[toolMsgs.length - 1]!.content);
+        : JSON.stringify(toolMsgs[toolMsgs.length - 1]?.content ?? "");
       res.write(`data: ${JSON.stringify(chunk({ role: "assistant", content: `MCP Echo 结果：${lastToolContent}` }, null))}\n\n`);
       res.write(`data: ${JSON.stringify(chunk({}, "stop"))}\n\n`);
       res.end("data: [DONE]\n\n");
