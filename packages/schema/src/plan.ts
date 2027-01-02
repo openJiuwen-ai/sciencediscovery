@@ -1,7 +1,15 @@
 // Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
 // Licensed under the Apache License, Version 2.0 (the "License");
 
-export type ApprovalMode = "always_allow" | "ask_for_dangerous" | "auto";
+export const APPROVAL_MODES = ["always_allow", "ask_for_dangerous", "auto"] as const;
+
+export type ApprovalMode = (typeof APPROVAL_MODES)[number];
+
+/** The one accepted-mode check, shared by the store and the API route so a
+ *  request is refused before any side effect (e.g. kernel teardown, #3066). */
+export function isApprovalMode(value: unknown): value is ApprovalMode {
+  return typeof value === "string" && (APPROVAL_MODES as readonly string[]).includes(value);
+}
 
 export type PlanItemStatus = "completed" | "in_progress" | "pending";
 

@@ -19,7 +19,7 @@ import { filterEnabledMcpSources } from "@sciencediscovery/mcp-sources";
 import type { ConfigurationLiveActivation, ConfigurationSnapshot } from "./configuration/types.js";
 import { normalizeSpecialistAllowedTools, normalizeSpecialistRuntime } from "./specialist-runtime/config.js";
 import type { ConfigurationScope, ConfigurationValues as ScopedConfigurationValues } from "@sciencediscovery/schema";
-import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isEvidenceSessionReadOnly, neverAutoApproves, normalizePermissionDescription, refusesMatchingGrant, specialistCapabilityAccess } from "@sciencediscovery/schema";
+import { DEFAULT_MODEL_API_VARIANT, DEFAULT_MODEL_DISCOVERY, effectiveRunnerIds, isApprovalMode, isEvidenceSessionReadOnly, neverAutoApproves, normalizePermissionDescription, refusesMatchingGrant, specialistCapabilityAccess } from "@sciencediscovery/schema";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { AUTO_APPROVAL_GRANT_CANNOT_ANSWER, decideAutoApproval, ExecutionBlocks, type AutoApprovalPlatform } from "@sciencediscovery/governance";
 import { createHash, randomUUID } from "node:crypto";
@@ -9540,7 +9540,7 @@ export class SessionStore {
     session: Session;
   }> {
     const session = this.assertSessionWritable(sessionId);
-    if (approvalMode !== "always_allow" && approvalMode !== "ask_for_dangerous" && approvalMode !== "auto") {
+    if (!isApprovalMode(approvalMode)) {
       throw new Error("Invalid approval mode");
     }
     if (session.approvalMode === approvalMode) {
