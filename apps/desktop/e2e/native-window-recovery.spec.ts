@@ -42,6 +42,19 @@ test.describe("Native Electron restored window and tray behavior", { tag: tags }
     expect(Number.isInteger(stored.y)).toBe(true);
   });
 
+  test("an off-screen saved position is clamped back onto the primary display work area", async ({ native }) => {
+    const file = resolve(native.userData, "window-state.json");
+    await writeFile(file, JSON.stringify({ width: 1100, height: 740, x: 60000, y: 300, maximized: false }));
+    await native.restart();
+    const restored = await native.app.evaluate(({ BrowserWindow, screen }) => {
+      const window = BrowserWindow.getAllWindows()[0]!;
+      return { bounds: window.getBounds(), area: screen.getPrimaryDisplay().workArea, visible: window.isVisible() };
+    });
+    expect(restored.visible).toBe(true);
+    expect(restored.bounds).toMatchObject({ width: 1100, height: 740, x: restored.area.x, y: restored.area.y });
+    expect(JSON.parse(await readFile(file, "utf8"))).toMatchObject({ x: restored.area.x, y: restored.area.y, width: 1100, height: 740 });
+  });
+
   test("a syntactically valid state with a nonfinite size uses a visible default instead of maximizing", async ({ native }) => {
     const file = resolve(native.userData, "window-state.json");
     await writeFile(file, '{"width":"Infinity","height":720,"maximized":true}');
