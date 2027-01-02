@@ -365,6 +365,40 @@ test.describe("专家", () => {
     });
   });
 
+  test("bulk actions stay within the active source tab and search filter", async ({ page, journey }) => {
+    const mock = await installMockApi(page, {
+      ...data(),
+      specialists: [
+        specialist({ id: "custom-a", name: "晶体专家", enabled: true }),
+        specialist({ id: "custom-b", name: "文献专家", description: "检索文献", enabled: true }),
+        specialist({ id: "builtin", name: "内置图表专家", description: "图表绘制", enabled: true, builtIn: true }),
+      ],
+    });
+    const settings = await openSettings(page, "专家");
+    const enabledOf = (id: string) => (mock.state.specialists.find((item) => item.id === id) as JsonRecord | undefined)?.enabled;
+    await journey.step("1. Disable all under My specialists", "Only the custom roles on the active tab are written.", async () => {
+      await settings.getByRole("tab", { name: /我的专家/u }).click();
+      await settings.getByRole("button", { name: "一键关闭", exact: true }).click();
+      await expect(settings.locator(".specialist-card").filter({ hasText: "晶体专家" }).getByRole("switch")).toHaveAttribute("aria-checked", "false");
+      await expect(settings.locator(".specialist-card").filter({ hasText: "文献专家" }).getByRole("switch")).toHaveAttribute("aria-checked", "false");
+      expect(enabledOf("custom-a")).toBe(false);
+      expect(enabledOf("custom-b")).toBe(false);
+      expect(enabledOf("builtin")).toBe(true);
+      expect(mock.calls.some((call) => call.method === "PUT" && call.path === "/api/specialists/builtin")).toBe(false);
+    });
+    await journey.step("2. Enable all under search results", "Roles hidden by the query or source tab stay untouched.", async () => {
+      await settings.getByRole("tab", { name: /全部专家/u }).click();
+      await settings.getByRole("searchbox", { name: "搜索", exact: true }).fill("晶体");
+      await expect(settings.locator(".specialist-card")).toHaveCount(1);
+      await settings.getByRole("button", { name: "一键启用", exact: true }).click();
+      await expect(settings.locator(".specialist-card").filter({ hasText: "晶体专家" }).getByRole("switch")).toHaveAttribute("aria-checked", "true");
+      expect(enabledOf("custom-a")).toBe(true);
+      expect(enabledOf("custom-b")).toBe(false);
+      expect(enabledOf("builtin")).toBe(true);
+      expect(mock.calls.some((call) => call.method === "PUT" && call.path === "/api/specialists/builtin")).toBe(false);
+    });
+  });
+
   test("catalog source tabs and search filter the cards", async ({ page, journey }) => {
     await installMockApi(page, { ...data(), specialists: [specialist(), specialist({ id: "builtin", name: "内置图表专家", builtIn: true })] });
     const settings = await openSettings(page, "专家");
