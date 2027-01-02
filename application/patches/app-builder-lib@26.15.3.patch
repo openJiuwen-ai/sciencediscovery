@@ -343,7 +343,7 @@ index 053772f..327109a 100644
  
  SetOutPath $INSTDIR
  
-@@ -64,6 +200,50 @@ SetOutPath $INSTDIR
+@@ -64,6 +200,51 @@ SetOutPath $INSTDIR
  !endif
  
  !insertmacro installApplicationFiles
@@ -371,6 +371,7 @@ index 053772f..327109a 100644
 +  CreateDirectory "$APPDATA\sd-shell"
 +  ClearErrors
 +  FileOpen $9 "$APPDATA\sd-shell\install-diagnostics.log" a
++  FileSeek $9 0 END
 +  ${IfNot} ${Errors}
 +    FileWrite $9 "[W38-FAIL] inplace upgrade: main exe missing after extract chain — wiping tree and aborting$\r$\n"
 +    FileClose $9
@@ -394,7 +395,7 @@ index 053772f..327109a 100644
  !insertmacro registryAddInstallInfo
  !insertmacro addStartMenuLink $keepShortcuts
  !insertmacro addDesktopLink $keepShortcuts
-@@ -106,5 +286,12 @@ ${endIf}
+@@ -106,5 +287,12 @@ ${endIf}
    ${if} ${isForceRun}
    ${andIf} ${Silent}
      !insertmacro doStartApp
