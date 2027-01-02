@@ -169,6 +169,30 @@ describe("trajectory ledger", () => {
     assert.equal(ledger.requests[0]!.first, undefined);
   });
 
+  it("draws a missing snapshot as its own request row and skips its entries", () => {
+    const ledger = buildLedger(index([
+      entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 1, timestamp: at(1) }),
+      entry("e2", { kind: "output", eventType: "model.completed", contextId: "context:two", turn: 1, timestamp: at(2) }),
+    ]), {
+      requests: [
+        request("context:one", 1, { rows: [{ kind: "user", text: "q1", position: 0 }] }),
+        { id: "context:two", missing: true },
+      ],
+    });
+
+    const rows = ledger.turns[0]!.rows;
+    assert.deepEqual(rows.map((row) => row.kind), ["user", "assistant", "missing"]);
+    const missing = rows[2]!;
+    assert.equal(missing.requestId, "context:two");
+    assert.equal(missing.requestNumber, 2);
+    assert.equal(missing.requestStart, true);
+    assert.equal(missing.turn, 1, "the missing request keeps the turn its index entries name");
+    assert.equal(rows.some((row) => row.requestId === "context:two" && row.kind === "assistant"), false,
+      "entries of a missing request stay out until its snapshot is readable");
+    assert.equal(ledger.requests.find((row) => row.requestId === "context:two")?.entryId, undefined,
+      "the missing request metadata does not point at a readable snapshot");
+  });
+
   it("puts compaction markers before the request row and keeps their counts", () => {
     const ledger = buildLedger(index([
       entry("e1", { kind: "output", eventType: "model.completed", contextId: "context:one", turn: 2, timestamp: at(2) }),
@@ -391,6 +415,23 @@ describe("trajectory request windows", () => {
     assert.deepEqual(earlierRequestWindow(ids, new Set([ids[3]!]), 1), [ids[2]]);
     assert.equal(earlierRequestWindow(ids, new Set(ids), 2), undefined);
     assert.equal(earlierRequestWindow(ids, new Set(), 2), undefined);
+  });
+
+  it("treats a resolved missing request like a loaded one and never repeats it", () => {
+    const many = Array.from({ length: 25 }, (_, index) => `context:${index}`);
+    // The newest page plus the pinned first request; context:9 is missing but
+    // the server settled it as missing, so it must not block the earlier page.
+    const settled = new Set([many[0]!, ...many.slice(5)]);
+    assert.deepEqual(earlierRequestWindow(many, settled, 20), many.slice(1, 5));
+    many.slice(1, 5).forEach((id) => settled.add(id));
+    assert.equal(earlierRequestWindow(many, settled, 20), undefined);
+
+    const newestMissing = new Set([ids[0]!, ids[1]!, ids[2]!, ids[3]!]);
+    assert.equal(earlierRequestWindow(ids, newestMissing, 2), undefined,
+      "a settled tail including a missing newest request stops at the start");
+    const onlyNewest = new Set([ids[3]!]);
+    assert.deepEqual(earlierRequestWindow(ids, onlyNewest, 2), [ids[1], ids[2]],
+      "paging crosses the already resolved prefix on its way back");
   });
 
   it("pages the whole gap between the pinned first request and the newest page", () => {

@@ -714,6 +714,73 @@ describe("trajectory board", () => {
     }
   });
 
+  it("surfaces a missing sub-agent snapshot and ends its earlier paging once every request is resolved", async () => {
+    const taskCall = {
+      id: "task-call", agentId: "main:s", kind: "tool", eventType: "tool.started", label: "task",
+      timestamp: "2026-12-04T10:00:01.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1",
+    };
+    const taskResult = {
+      id: "task-result", agentId: "main:s", kind: "tool", eventType: "tool.completed", label: "task",
+      timestamp: "2026-12-04T10:00:06.000Z", turn: 1, contextId: "context:one", runId: "agent-run-1", requestExecutionId: "run-1",
+    };
+    const childEntries = Array.from({ length: 23 }, (_, index) => ({
+      id: `child-${index}`, agentId: "subagent:child", kind: "tool", eventType: "tool.completed",
+      label: `child_tool_${index}`, turn: 1, contextId: `context:sub:${index}`, runId: "run-1",
+      timestamp: new Date(Date.UTC(2026, 11, 4, 11, 0, index)).toISOString(),
+    }));
+    const subIndex = {
+      schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T11:30:00.000Z",
+      agents: [
+        { id: "main:s", label: "Main" },
+        { id: "subagent:child", label: "核查结构", parentId: "main:s", parentRunId: "run-1" },
+      ],
+      entries: [taskCall, taskResult, ...childEntries],
+      warnings: [],
+    };
+    const subRequest = (index: number) => index === 0
+      ? { id: `context:sub:${index}`, agentId: "subagent:child", missing: true }
+      : { id: `context:sub:${index}`, agentId: "subagent:child", turn: 1, rows: [] };
+    const firstPage = [subRequest(0), ...Array.from({ length: 20 }, (_, offset) => subRequest(offset + 3))];
+    const earlierPage = [subRequest(1), subRequest(2)];
+    const stub = new StubClient()
+      .reply(subIndex)
+      .reply({ schemaVersion: 1, sessionId: "s", requests: [{ id: "context:one", agentId: "main:s", turn: 1, first: true, rows: [] }] })
+      .reply({ schemaVersion: 1, sessionId: "s", requests: firstPage })
+      .reply({ schemaVersion: 1, sessionId: "s", requests: earlierPage });
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      await act(async () => {
+        view.root.findAll((node) => node.props?.className === "trajectory-expand")[0]!
+          .props.onClick({ stopPropagation: () => undefined });
+      });
+      await settle();
+      const missingRows = subRows(view).filter((node) => node.props["data-kind"] === "missing");
+      assert.equal(missingRows.length, 1, "the missing sub-agent request is surfaced");
+      assert.ok(markup(view).includes(TEXT.trajectoryView.missingRow(1)), "the notice names the sub-agent's request 1");
+      assert.equal(buttonWith(view, TEXT.trajectoryView.loadEarlier).length, 1,
+        "the sub-agent's earlier page is still offered");
+
+      await act(async () => { buttonWith(view, TEXT.trajectoryView.loadEarlier)[0]!.props.onClick(); });
+      await settle();
+      assert.equal(stub.calls.length, 4, "one earlier page was enough");
+      const earlierIds = split(stub.calls[3]!).query.get("ids") ?? "";
+      assert.equal(earlierIds, "context:sub:1,context:sub:2", "the earlier page crosses the resolved missing request");
+      assert.ok(markup(view).includes("child_tool_2"), "the other earlier sub-agent requests were loaded");
+      assert.equal(buttonWith(view, TEXT.trajectoryView.loadEarlier).length, 0,
+        "the sub-agent's earlier control disappears once every request is resolved");
+      assert.equal(subRows(view).filter((node) => node.props["data-kind"] === "missing").length, 1,
+        "the missing sub-agent request stays visible");
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
   it("re-reads a running session and appends the records that landed", async (context) => {
     context.mock.timers.enable({ apis: ["setInterval"] });
     const landed = {
@@ -1417,6 +1484,59 @@ describe("trajectory board", () => {
       await settle();
       assert.equal(markup(view).includes(TEXT.trajectoryView.gapRows(5)), false, "loading the page closes the gap");
       assert.equal(stub.calls.length, 3);
+    } finally {
+      await act(async () => { view.unmount(); });
+      host.restore();
+    }
+  });
+
+  it("surfaces a missing snapshot naming its request and finishes earlier paging past it", async () => {
+    const entries = Array.from({ length: 25 }, (_, index) => ({
+      id: `entry-${index}`, agentId: "main:s", kind: "output", eventType: "model.completed",
+      label: "model.completed", timestamp: new Date(Date.UTC(2026, 11, 4, 10, 0, index)).toISOString(),
+      turn: 1, contextId: `context:${index}`,
+    }));
+    const requests = Array.from({ length: 25 }, (_, index) => index === 9
+      ? { id: `context:${index}`, agentId: "main:s", missing: true }
+      : {
+        id: `context:${index}`, agentId: "main:s", turn: 1,
+        rows: [{ kind: "user", text: `q${index}`, position: 0 }],
+      });
+    const stub = new StubClient()
+      .reply({ schemaVersion: 1, sessionId: "s", capturedAt: "2026-12-04T11:00:00.000Z",
+        agents: [{ id: "main:s", label: "Main" }], entries, warnings: [] })
+      .reply({ schemaVersion: 1, sessionId: "s", requests: [requests[0]!, ...requests.slice(5)] })
+      .reply({ schemaVersion: 1, sessionId: "s", requests: requests.slice(0, 5) });
+    const host = keyboardHost();
+    let view!: ReactTestRenderer;
+    await act(async () => {
+      view = create(<Trajectory client={stub.asClient()} onClose={() => undefined} sessionId="s" />);
+    });
+    try {
+      await settle();
+      assert.match(markup(view), new RegExp(TEXT.trajectoryView.gapRows(5)));
+      assert.equal(rows(view, "missing").length, 1, "the missing request is drawn, not silently dropped");
+      assert.ok(markup(view).includes(TEXT.trajectoryView.missingRow(10)), "the notice names request 10");
+      assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-timeline-earlier").length, 1,
+        "earlier paging is still offered while the gap remains");
+
+      const gapRow = view.root.findAll((node) => node.props?.className === "trajectory-row trajectory-status-row trajectory-gap")[0];
+      assert.ok(gapRow, "the gap row stands above the loaded history");
+      const load = gapRow.findAll((node) => node.type === "button")[0]!;
+      await act(async () => { load.props.onClick(); });
+      await settle();
+
+      assert.equal(rows(view, "missing").length, 1, "the missing request stays visible after loading earlier rows");
+      assert.equal(markup(view).includes(TEXT.trajectoryView.gapRows(5)), false, "the gap closes");
+      assert.equal(view.root.findAll((node) => node.props?.className === "trajectory-timeline-earlier").length, 0,
+        "the timeline earlier control disappears once all earlier requests are resolved");
+      assert.equal(buttonWith(view, TEXT.trajectoryView.loadEarlier).length, 0,
+        "no load-earlier control remains to loop on the missing id");
+      assert.equal(stub.calls.length, 3, "only the initial page and one earlier page were read");
+      const earlierCall = stub.calls[2]!;
+      const earlierIds = split(earlierCall).query.get("ids") ?? "";
+      assert.equal(earlierIds.includes("context:9"), false, "the missing id is not requested again");
+      assert.ok(markup(view).includes("q0"), "the other earlier requests were loaded");
     } finally {
       await act(async () => { view.unmount(); });
       host.restore();

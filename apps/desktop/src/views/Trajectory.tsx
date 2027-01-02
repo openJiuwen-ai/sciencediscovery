@@ -108,6 +108,7 @@ function kindLabel(row: LedgerRow, requestNumber: number | undefined): string {
     case "compacted": return labels.compacted;
     case "trimmed": return labels.trimmed;
     case "uncompared": return labels.uncompared;
+    case "missing": return labels.missing;
     case "update": return labels.update;
     case "subagent-group": return TEXT.trajectoryView.inspector.subagent;
     default: return row.kind;
@@ -121,6 +122,7 @@ function rowText(row: LedgerRow): string {
   }
   if (row.kind === "trimmed") return TEXT.trajectoryView.trimmedRow(row.messages, row.pruned);
   if (row.kind === "uncompared") return TEXT.trajectoryView.uncomparedRow;
+  if (row.kind === "missing") return TEXT.trajectoryView.missingRow(row.requestNumber ?? 0);
   if (row.kind === "update") return TEXT.trajectoryView.updateRow(row.systemChanged === true, row.toolsChanged === true);
   if (row.kind === "subagent-group") return TEXT.trajectoryView.subagentTitle(row.text);
   if (row.kind === "context" && row.source === undefined && row.toolCount !== undefined) return TEXT.trajectoryView.toolsRow(row.toolCount);
@@ -676,21 +678,22 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
       ],
     };
   }, [autoOpened, expanded, ledger, subLedgers]);
-  const loadedIds = useMemo(() => new Set((inputs?.requests ?? [])
-    .filter((request) => request.missing !== true)
+  // A request the server answered as `missing` is settled: there is nothing
+  // more to load for it, so paging must walk past it instead of retrying it.
+  const resolvedIds = useMemo(() => new Set((inputs?.requests ?? [])
     .map((request) => request.id)), [inputs]);
   const earlier = useMemo(() => (ledger === undefined ? undefined
-    : earlierRequestWindow(ledger.requestIds, loadedIds)), [ledger, loadedIds]);
-  // The history is a contiguous tail. Everything before its first loaded
-  // request is missing, and the boundary sits at the top of the loaded ledger.
+    : earlierRequestWindow(ledger.requestIds, resolvedIds)), [ledger, resolvedIds]);
+  // The history is a contiguous tail. Everything before its first resolved
+  // request is not loaded yet, and the boundary sits at the top of the ledger.
   const gap = useMemo(() => {
     if (ledger === undefined) return undefined;
     const ids = ledger.requestIds;
-    const firstLoaded = ids.findIndex((id) => loadedIds.has(id));
-    if (firstLoaded <= 0) return undefined;
-    const missing = ids.slice(0, firstLoaded).filter((id) => !loadedIds.has(id));
+    const firstResolved = ids.findIndex((id) => resolvedIds.has(id));
+    if (firstResolved <= 0) return undefined;
+    const missing = ids.slice(0, firstResolved).filter((id) => !resolvedIds.has(id));
     return missing.length === 0 ? undefined : { count: missing.length };
-  }, [ledger, loadedIds]);
+  }, [ledger, resolvedIds]);
 
   const loadEarlier = useCallback(async () => {
     if (ledger === undefined || earlier === undefined || loadingEarlier) return;
@@ -749,9 +752,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
       if (signal.aborted) return;
       const requestIds = buildLedger(next, undefined).requestIds;
       const base = inputs ?? { schemaVersion: 1 as const, sessionId, requests: [] };
-      const loaded = new Set((base.requests ?? [])
-        .filter((request) => request.missing !== true)
-        .map((request) => request.id));
+      const loaded = new Set((base.requests ?? []).map((request) => request.id));
       const wanted = latestRequestWindow(requestIds, LIVE_REQUEST_PAGE).filter((id) => !loaded.has(id));
       const rows = wanted.length === 0 ? undefined : await fetchTrajectoryInputRows(client, sessionId, wanted, signal);
       if (signal.aborted) return;
@@ -875,9 +876,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
   const loadEarlierSubagent = useCallback(async (id: string) => {
     const state = subLedgers.get(id);
     if (state?.ledger === undefined || state.loading === true || index === undefined) return;
-    const loaded = new Set((state.inputs?.requests ?? [])
-      .filter((request) => request.missing !== true)
-      .map((request) => request.id));
+    const loaded = new Set((state.inputs?.requests ?? []).map((request) => request.id));
     const earlier = earlierRequestWindow(state.ledger.requestIds, loaded);
     if (earlier === undefined) return;
     setSubLedgers((current) => new Map(current).set(id, { ...state, loading: true }));
@@ -1056,9 +1055,7 @@ export function Trajectory({ client, sessionId, onClose, model, running = false,
         }
       };
       for (const subTurn of state.ledger.turns) emitRows(subTurn.rows);
-      const subLoaded = new Set((state.inputs?.requests ?? [])
-        .filter((request) => request.missing !== true)
-        .map((request) => request.id));
+      const subLoaded = new Set((state.inputs?.requests ?? []).map((request) => request.id));
       // While a query is active the loaded window may not hold the hit; the
       // earlier page is the only way to reach it, so its control stays.
       if (earlierRequestWindow(state.ledger.requestIds, subLoaded) !== undefined) {
