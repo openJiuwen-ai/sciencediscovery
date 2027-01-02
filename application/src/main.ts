@@ -1712,6 +1712,15 @@ function registerWizardIpc(proxyEnv: NodeJS.ProcessEnv | null): void {
     (_event, path: unknown) => probeDataDir(String(path ?? ""), installRootForWizard()));
 
   ipcMain.handle("sd-shell:wizard-confirm-dir", async (_event, path: unknown) => {
+    // #2913 re-entry guard: a second confirmation arriving while the first
+    // one's startup flow is still in flight must be a no-op. Everything below
+    // up to `startupFlowInFlight = true` is synchronous, so the flag is
+    // already set when a same-tick concurrent call gets here. `!wizardMode`
+    // also covers a late confirm after the wizard handed off (or a second
+    // window): it must not rewrite the persisted state or start a third flow.
+    // The guard mirrors `sd-shell:retry-backend`'s `startupFlowInFlight ||
+    // wizardMode` pattern, inverted to the same no-op result.
+    if (startupFlowInFlight || !wizardMode) return { ok: true, takeover: true };
     const clean = String(path ?? "").trim();
     if (!clean) return { ok: false, message: "路径不能为空。" };
     // [SD-PERF-③] The START of the no-user-data cold start. The owner hand-
