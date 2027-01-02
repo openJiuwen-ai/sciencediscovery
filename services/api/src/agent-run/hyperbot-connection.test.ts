@@ -164,7 +164,8 @@ test("a run created without a connection fails with an actionable, classified me
   assert.ok(error);
   assert.match(error.message, /Hyperbot needs/);
   assert.match(error.message, /SCIENCE_AGENT_HYPERBOT_URL/);
-  assert.match(error.message, /Settings › Hyperbot connection/);
+  assert.match(error.message, /Ask your administrator/);
+  assert.doesNotMatch(error.message, /Settings › Hyperbot connection/);
   assert.equal(error.code, "hyperbot-unconfigured");
   assert.equal(classifyRunFailure(error), "hyperbot-unconfigured");
 });

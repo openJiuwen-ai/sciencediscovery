@@ -233,7 +233,7 @@ export const EN: Text = {
     localConnected: "The local service credential was accepted.",
     hyperbotTitle: "Connect Hyperbot",
     hyperbotBody:
-      "This build runs on Hyperbot, which connects to a Hyperbot service you deploy. Add its connection details below, or open Settings \u203a Hyperbot connection later. Until then, messages cannot run.",
+      "This build runs on Hyperbot, which connects to a Hyperbot service you deploy. Add its connection details below, or ask an administrator to configure the connection and restart. Until then, messages cannot run.",
     hyperbotMissing: (labels: string) => `Still missing: ${labels}`,
     hyperbotSave: "Save and continue",
     hyperbotLater: "Configure later",
@@ -2519,7 +2519,6 @@ export const EN: Text = {
         "session-management": { label: "Session management", description: "Archived sessions, to restore or delete for good" },
         "export-history": { label: "Export history", description: "Study packages saved on this machine" },
         "idea-tree": { label: "Idea Tree", description: "Configure research scope and stage prompt overrides" },
-        hyperbot: { label: "Hyperbot connection", description: "The Hyperbot service this build connects to" },
       },
       global: {
         modelHeading: "Default model",
@@ -3752,7 +3751,7 @@ export const EN: Text = {
     "context-window-exceeded": "This conversation is too long for the model's context window, so the run stopped. Start a new conversation, or switch to a model with a larger context window.",
     "invalid-tool-call": "The model's tool call arguments could not be parsed. That call was not executed and the run has stopped. Retry; if this persists, switch models.",
     "model-credential-missing": "This model has no saved API key, so the run cannot start. Add one in Settings › Models and try again.",
-    "hyperbot-unconfigured": "This build runs on Hyperbot, but its connection is incomplete, so the message could not run. Open Settings › Hyperbot connection, fill in the missing fields and send the message again.",
+    "hyperbot-unconfigured": "This build runs on Hyperbot, but its connection is incomplete, so the message could not run. Ask your administrator to complete the Hyperbot connection, then send the message again.",
     unknown: "The task stopped before it could finish. Retry; if it fails again, open the technical details to investigate.",
     retry: "Retry this turn",
     /** The card's settings control: the button is named after its destination,

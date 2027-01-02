@@ -23,8 +23,6 @@ interface Props {
   client: ApiClient;
   /** Re-read health and settings after a save or a dismissal. */
   onConfigured: () => void;
-  /** Open 设置 › Hyperbot 连接 instead of filling the form here. */
-  onOpenSettings: () => void;
   /** "Configure later": keep the workspace reachable. */
   onSkip: () => void;
   status: { error?: string; missing: string[] };
@@ -35,11 +33,11 @@ interface Props {
  *
  * The packaged Windows/Linux Hyperbot build used to stop at "the backend exited
  * (code 1)" with only a retry button. The stack now stays up, and this screen
- * says what the product needs: the same connection fields as the settings page,
+ * says what the product needs: the connection fields,
  * which one is still missing, and a way forward that does not trap the reader
  * (#2173). Saving here writes the data-directory file the stack reads.
  */
-export function HyperbotSetupScreen({ client, onConfigured, onOpenSettings, onSkip, status }: Props) {
+export function HyperbotSetupScreen({ client, onConfigured, onSkip, status }: Props) {
   const text = TEXT.boot;
   const [values, setValues] = useState({ url: "", token: "", modelRoute: "", model: "", gatewayToken: "" });
   const [missing, setMissing] = useState(status.missing);
@@ -106,7 +104,6 @@ export function HyperbotSetupScreen({ client, onConfigured, onOpenSettings, onSk
           <div className="boot-actions">
             <button className="primary-button" disabled={disabled} type="submit">{text.hyperbotSave}</button>
             <button className="secondary-button" disabled={disabled} onClick={onSkip} type="button">{text.hyperbotLater}</button>
-            <button className="link-button" disabled={disabled} onClick={onOpenSettings} type="button">{text.hyperbotOpenSettings}</button>
           </div>
         </form>
       </div>

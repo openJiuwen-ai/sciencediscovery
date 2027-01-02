@@ -231,7 +231,7 @@ export const ZH = {
     localConnected: "本地服务凭据已接受。",
     hyperbotTitle: "连接 Hyperbot",
     hyperbotBody:
-      "当前版本运行在 Hyperbot 后端上，需要连接你自己部署的 Hyperbot 服务。请在下方填写连接信息；也可以稍后在 设置 \u203a Hyperbot 连接 中配置。配置完成前无法发送消息。",
+      "当前版本运行在 Hyperbot 后端上，需要连接你自己部署的 Hyperbot 服务。请在下方填写连接信息；也可以联系管理员配置后重新启动。配置完成前无法发送消息。",
     hyperbotMissing: (labels: string) => `还缺少：${labels}`,
     hyperbotSave: "保存并继续",
     hyperbotLater: "稍后配置",
@@ -2551,7 +2551,6 @@ export const ZH = {
         "session-management": { label: "会话管理", description: "已归档的会话，可恢复或彻底删除" },
         "export-history": { label: "导出记录", description: "本机保存过的研究包" },
         "idea-tree": { label: "研究思路树", description: "配置研究树的研究范围与阶段提示词" },
-        hyperbot: { label: "Hyperbot 连接", description: "当前版本连接的 Hyperbot 服务" },
       },
       global: {
         modelHeading: "主模型",
@@ -3804,7 +3803,7 @@ export const ZH = {
     "context-window-exceeded": "对话内容超出当前模型的上下文窗口，运行已停止。建议新建会话，或切换到上下文窗口更大的模型。",
     "invalid-tool-call": "模型生成的工具调用参数无法解析，该调用未执行，运行已停止。建议重试；若反复出现，可更换模型。",
     "model-credential-missing": "这个模型在设置里没有保存 API Key，运行无法开始。到 设置 › 模型 补上后重试。",
-    "hyperbot-unconfigured": "当前版本运行在 Hyperbot 后端上，但连接信息还不完整，消息无法运行。请打开 设置 › Hyperbot 连接，补全缺少的项后重新发送。",
+    "hyperbot-unconfigured": "当前版本运行在 Hyperbot 后端上，但连接信息还不完整，消息无法运行。请联系管理员补全 Hyperbot 连接信息后重新发送。",
     unknown: "任务未能完成，运行已停止。建议重试；若再次失败，请展开技术详情排查原因。",
     retry: "重试本轮",
     /** 卡片上的设置入口：按钮的名字就是目的地的名字，不另写一句。 */

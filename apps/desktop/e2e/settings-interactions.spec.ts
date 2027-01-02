@@ -843,6 +843,16 @@ test.describe("MCP 服务器", () => {
 });
 
 
+async function mockHintPage(page: Page) {
+  await installMockApi(page, { models: MODELS });
+  await page.route("**/api/web/settings", route => route.fulfill({ status: 200, json: {
+    backend: "jiuwenswarm", webBackend: "native", deepseekEnabled: true, fetchProvider: "deepseek",
+    searchCacheTtlSeconds: 3600, fetchCacheTtlSeconds: 86400,
+    freeSearchEngines: { bing: true, duckduckgo: true, "brave-html": true, keenable: true },
+    paidSearchProviders: ["deepseek"], proxyPolicy: "inherit", providers: [{ provider: "deepseek", hasApiKey: true }],
+  } }));
+}
+
 test.describe("a row's explanation opens where it can be read", () => {
   /** Presses at the text's first padding pixel and drags across it. The padding
    *  edge is the discriminating end: an overlay that stops at the content box
@@ -860,34 +870,14 @@ test.describe("a row's explanation opens where it can be read", () => {
     return { selected, sentence };
   }
 
-  const HYPERBOT_FIXTURE = {
-    enabled: true,
-    configured: true,
-    missing: [],
-    source: "file",
-    hasToken: true,
-    hasGatewayToken: false,
-    url: "http://127.0.0.1:8787",
-    modelRoute: "science-text",
-    model: "deepseek-chat",
-    botId: "bot-1",
-    unlimitedModelTurns: false,
-  };
-
-  async function mockHyperbotPage(page: Page) {
-    await installMockApi(page, { healthExtra: { hyperbotConfigured: true }, models: MODELS });
-    await page.route("**/api/hyperbot/connection", (route) =>
-      route.fulfill({ contentType: "application/json", json: HYPERBOT_FIXTURE, status: 200 }));
-  }
-
   test("a mark at the bottom of the pane flips its text above the mark", async ({ page }) => {
     // #1646 review F1/F3: exercise the flip branch on a page with multiple
-    // hinted rows (Hyperbot 连接) where shrinking the viewport leaves no room
+    // hinted rows (联网搜索) where shrinking the viewport leaves no room
     // below the lowest mark so it opens above itself.
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
-    await mockHyperbotPage(page);
+    await mockHintPage(page);
     await page.setViewportSize({ width: 1280, height: 520 });
-    const dialog = await openSettings(page, "Hyperbot 连接");
+    const dialog = await openSettings(page, "联网搜索");
 
     const marks = dialog.locator(".row-hint-affordance");
     const count = await marks.count();
@@ -895,7 +885,7 @@ test.describe("a row's explanation opens where it can be read", () => {
     const last = marks.nth(count - 1);
     const pane = dialog.locator(".settings-group-detail");
     // Put the lowest mark right against the bottom edge of the scroll container
-    // so there is no room below it (the Hyperbot page has trailing controls
+    // so there is no room below it (the search page has trailing controls
     // below the last mark, so scrollIntoView leaves room unless positioned).
     await last.scrollIntoViewIfNeeded();
     await pane.evaluate((el, target) => {
@@ -929,7 +919,7 @@ test.describe("a row's explanation opens where it can be read", () => {
     // the middle or the far side of the text, which is why all three are walked
     // here, with the text below the mark and with it flipped above.
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
-    await mockHyperbotPage(page);
+    await mockHintPage(page);
 
     type Box = { height: number; width: number; x: number; y: number };
     const aims: { at: (text: Box) => number; name: string }[] = [
@@ -940,7 +930,7 @@ test.describe("a row's explanation opens where it can be read", () => {
 
     for (const viewport of [{ width: 1280, height: 720 }, { width: 1280, height: 520 }]) {
       await page.setViewportSize(viewport);
-      const dialog = await openSettings(page, "Hyperbot 连接");
+      const dialog = await openSettings(page, "联网搜索");
       const marks = dialog.locator(".row-hint-affordance");
       for (const aim of aims) {
         const last = marks.nth((await marks.count()) - 1);
@@ -974,8 +964,8 @@ test.describe("a row's explanation opens where it can be read", () => {
     // box takes the press that starts the selection, which is why the drag
     // starts at the padding edge and not further in.
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
-    await mockHyperbotPage(page);
-    const dialog = await openSettings(page, "Hyperbot 连接");
+    await mockHintPage(page);
+    const dialog = await openSettings(page, "联网搜索");
     const marks = dialog.locator(".row-hint-affordance");
     const last = marks.nth((await marks.count()) - 1);
     await last.scrollIntoViewIfNeeded();
@@ -995,8 +985,8 @@ test.describe("a row's explanation opens where it can be read", () => {
     // blurs it; a blur that closes the text deletes the sentence under the
     // pointer (#1646 review F2).
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
-    await mockHyperbotPage(page);
-    const dialog = await openSettings(page, "Hyperbot 连接");
+    await mockHintPage(page);
+    const dialog = await openSettings(page, "联网搜索");
     const marks = dialog.locator(".row-hint-affordance");
     const last = marks.nth((await marks.count()) - 1);
     await last.scrollIntoViewIfNeeded();
@@ -1155,27 +1145,10 @@ test.describe("超时", () => {
 
   test("a click or Space keeps the explanation focus or hover opened (review 2026-11-30)", async ({ page }) => {
     await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [LOCALE_STORAGE_KEY, "zh-CN"]);
-    await installMockApi(page, { healthExtra: { hyperbotConfigured: true }, models: MODELS });
-    await page.route("**/api/hyperbot/connection", (route) => route.fulfill({
-      contentType: "application/json",
-      json: {
-        enabled: true,
-        configured: true,
-        missing: [],
-        source: "file",
-        hasToken: true,
-        hasGatewayToken: false,
-        url: "http://127.0.0.1:8787",
-        modelRoute: "science-text",
-        model: "deepseek-chat",
-        botId: "bot-1",
-        unlimitedModelTurns: false,
-      },
-      status: 200,
-    }));
-    const dialog = await openSettings(page, "Hyperbot 连接");
-    const row = dialog.locator(".settings-row").filter({ hasText: "服务地址" });
-    const mark = row.locator(".row-hint-affordance");
+    await mockHintPage(page);
+    const dialog = await openSettings(page, "联网搜索");
+    const mark = dialog.locator(".row-hint-affordance").last();
+    await mark.scrollIntoViewIfNeeded();
     const tooltip = dialog.getByRole("tooltip");
 
     // Hover opens it; the first click used to toggle it shut while the pointer

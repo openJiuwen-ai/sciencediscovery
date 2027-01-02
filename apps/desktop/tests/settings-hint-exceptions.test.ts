@@ -192,8 +192,9 @@ describe("the settings rows that keep their explanation painted", () => {
     // 设置 › 科学记忆 (#2688) keeps its one hinted row and marks it visible:
     // 13 painted, 23 hidden. 设置 › 超时 (#2689) paints its single looped
     // `<Row>` tag (five rows): 14 painted, 22 hidden, still 36 tags.
-    assert.equal(rows.length, 36, "a Row gained or lost a hint");
+    // Removing Hyperbot removes seven hidden hints: 29 total, 15 hidden.
+    assert.equal(rows.length, 29, "a Row gained or lost a hint");
     const hidden = rows.filter((row) => !VISIBLE(row.tag));
-    assert.equal(hidden.length, 22, "a hint escaped the mark without joining the allowance");
+    assert.equal(hidden.length, 15, "a hint escaped the mark without joining the allowance");
   });
 });

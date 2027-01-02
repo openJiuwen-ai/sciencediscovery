@@ -2,14 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * E2E-META
- * Purpose: P0 Hyperbot connection setup, configure-later hot-switch, and credential failure recovery.
+ * Purpose: P0 Hyperbot connection setup, administrator connection updates, and credential failure recovery.
  * Cases: E2E-HB-01-02, E2E-HB-02-01, E2E-HB-02-02, E2E-HB-03-01, E2E-HB-03-02.
  * Steps:
  *   1. Launch the installed ScienceDiscovery.exe client over CDP with an isolated userData/dataDir.
  *   2. Guard each test's in-page fetch stub with a unique sessionStorage token cleared in finally
  *      so no mock or state leaks across worker-shared pages (note: Electron CDP page.route triggers
  *      CORS/status-0 errors on intercepted loopback fetch calls in this build).
- *   3. Exercise setup screen, configure-later route switching, reload persistence, token masking,
+ *   3. Exercise setup screen, configure-later administrator API updates, reload persistence, token masking,
  *      missing-state transitions, and recovery inside the same session.
  * Environment: Installed Windows ScienceDiscovery.exe desktop client attached via CDP with Hyperbot backend.
  * Type: mocked
@@ -117,7 +117,7 @@ test.describe("P0 Hyperbot connection lifecycle", { tag: [...P0_TAGS] }, () => {
     }
   });
 
-  test("E2E-HB-02-01/02 configure later, hot-switch route without restart, and persist masked secrets across reload", async ({ page, installedState }) => {
+  test("E2E-HB-02-01/02 configure later, update connection through the administrator API, and persist masked secrets across reload", async ({ page, installedState }) => {
     const { product } = installedState;
     await prepareDesktopPage(page, product);
     const baseHealth = await product.api("/api/health") as Record<string, unknown>;
@@ -190,22 +190,21 @@ test.describe("P0 Hyperbot connection lifecycle", { tag: [...P0_TAGS] }, () => {
       await skipBtn.click();
       await expect(page.locator(".app-shell")).toBeVisible();
 
-      const dialog = await openSettingsTab(page, product, "Hyperbot 连接");
-      await dialog.getByRole("textbox", { name: "服务地址", exact: true }).fill("http://127.0.0.1:18080");
-      await dialog.getByRole("textbox", { name: "应用令牌", exact: true }).fill("hb-token-v1");
-      await dialog.getByRole("textbox", { name: "模型路由", exact: true }).fill("route-a");
-      await dialog.getByRole("textbox", { name: "模型", exact: true }).fill("hb-model-a");
-      await dialog.getByRole("button", { name: "保存", exact: true }).click();
-      await expect.poll(() => page.evaluate(() => (window as unknown as { __hbState?: { modelRoute: string } }).__hbState?.modelRoute)).toBe("route-a");
-
-      await dialog.getByRole("textbox", { name: "模型路由", exact: true }).fill("route-b");
-      await dialog.getByRole("button", { name: "保存", exact: true }).click();
-      await expect.poll(() => page.evaluate(() => (window as unknown as { __hbState?: { modelRoute: string } }).__hbState?.modelRoute)).toBe("route-b");
-
+      const dialog = await openSettingsTab(page, product, "网络代理");
+      await expect(dialog.locator("#settings-nav-option-hyperbot")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      // Connection changes remain available to administrators through the API.
+      await page.evaluate(async () => {
+        await fetch("/api/hyperbot/connection", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({
+          url: "http://127.0.0.1:18080", token: "hb-token-v1", modelRoute: "route-a", model: "hb-model-a",
+        }) });
+        await fetch("/api/hyperbot/connection", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ modelRoute: "route-b" }) });
+      });
       await page.reload();
-      const reopened = await openSettingsTab(page, product, "Hyperbot 连接");
-      await expect(reopened.getByRole("textbox", { name: "模型路由", exact: true })).toHaveValue("route-b");
-      await expect(reopened.getByRole("textbox", { name: "应用令牌", exact: true })).toHaveValue("");
+      const connection = await page.evaluate(async () => (await fetch("/api/hyperbot/connection")).json());
+      expect(connection.modelRoute).toBe("route-b");
+      expect(connection.hasToken).toBe(true);
+      expect(connection.token).toBeUndefined();
       const putCount = await page.evaluate(() => (window as unknown as { __hbPuts?: unknown[] }).__hbPuts?.length ?? 0);
       expect(putCount).toBe(2);
     } finally {
@@ -281,23 +280,22 @@ test.describe("P0 Hyperbot connection lifecycle", { tag: [...P0_TAGS] }, () => {
       await page.getByRole("button", { name: "发送", exact: true }).click();
       await expect(page.locator(".run-failure-card, .toast, [role='alert']").first()).toBeVisible({ timeout: 30_000 });
 
-      const dialog = await openSettingsTab(page, product, "Hyperbot 连接");
-      const clearCheckbox = dialog.getByRole("checkbox", { name: /删除已存令牌/ });
-      if (await clearCheckbox.count()) {
-        await clearCheckbox.check();
-        await dialog.getByRole("button", { name: "保存", exact: true }).click();
-        await expect.poll(() => page.evaluate(() => (window as unknown as { __hb3State?: { hasToken: boolean } }).__hb3State?.hasToken)).toBe(false);
-        const missing = await page.evaluate(() => (window as unknown as { __hb3State?: { missing: string[]; configured: boolean } }).__hb3State);
-        expect(missing?.missing).toContain("token");
-        expect(missing?.configured).toBe(false);
-      }
-      await dialog.getByRole("textbox", { name: "应用令牌", exact: true }).fill("valid-token-restored");
-      await dialog.getByRole("button", { name: "保存", exact: true }).click();
-      await expect.poll(() => page.evaluate(() => (window as unknown as { __hb3State?: { hasToken: boolean } }).__hb3State?.hasToken)).toBe(true);
-      const restored = await page.evaluate(() => (window as unknown as { __hb3State?: { missing: string[]; configured: boolean } }).__hb3State);
-      expect(restored?.missing).toEqual([]);
-      expect(restored?.configured).toBe(true);
+      const dialog = await openSettingsTab(page, product, "网络代理");
+      await expect(dialog.locator("#settings-nav-option-hyperbot")).toHaveCount(0);
       await page.keyboard.press("Escape");
+      // An administrator clears and replaces the rejected token via the API.
+      const cleared = await page.evaluate(async () => (await fetch("/api/hyperbot/connection", {
+        method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: null }),
+      })).json());
+      expect(cleared.hasToken).toBe(false);
+      expect(cleared.missing).toContain("token");
+      expect(cleared.configured).toBe(false);
+      const restored = await page.evaluate(async () => (await fetch("/api/hyperbot/connection", {
+        method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ token: "valid-token-restored" }),
+      })).json());
+      expect(restored.hasToken).toBe(true);
+      expect(restored.missing).toEqual([]);
+      expect(restored.configured).toBe(true);
 
       failMessages = false;
       await page.locator("#composer-textarea").click();

@@ -21,7 +21,7 @@ Install the Windows installer (`ScienceDiscovery-<version>-win-x64-setup.exe`), 
 
 Run `docker compose up` from the repository root and open <http://127.0.0.1:4310>. The container starts Hyperbot Headless and the Python Worker automatically and stores the Bot and its credentials in the mounted data directory. Configure a model in the model registry before starting a conversation. Use `docker compose up --build` to update an existing image. To use JiuwenSwarm, set `SCIENCE_AGENT_EXECUTOR=jiuwenswarm` in `.env` and recreate the container.
 
-The bundled connection is read-only in Settings. To use an external Hyperbot instead, give the service a complete connection in `./data/hyperbot/connection.json` or set the corresponding `SCIENCE_AGENT_HYPERBOT_*` environment variables in a Compose override.
+Settings has no Hyperbot connection page. To use an external Hyperbot instead, give the service a complete connection in `./data/hyperbot/connection.json` or set the corresponding `SCIENCE_AGENT_HYPERBOT_*` environment variables in a Compose override.
 
 ### Source builds
 
@@ -63,7 +63,7 @@ This example uses one host with Hyperbot on port `8701` and the ScienceDiscovery
 
 ### 2a. Save the connection from the product (optional)
 
-Instead of exporting the ScienceDiscovery variables, you can save them in the app: **Settings → Hyperbot connection**. The page shows whether the connection is usable and which fields are still missing. Saving writes `<dataDir>/hyperbot/connection.json` (mode `0600`) and the next message picks it up without restarting the stack. `GET /api/hyperbot/connection` returns the state without the token; an authenticated `GET /api/health` carries `hyperbotConfigured` and `hyperbotMissing` on the Hyperbot backend.
+When the Hyperbot connection is incomplete, the app opens a first-run connection guide showing the missing fields. Complete and save the form there, or ask your administrator to configure the environment variables or `<dataDir>/hyperbot/connection.json`. Saving from the guide writes `<dataDir>/hyperbot/connection.json` (mode `0600`) and the next message picks it up without restarting the stack. The authenticated `PUT /api/hyperbot/connection` API also updates the saved connection. `GET /api/hyperbot/connection` returns the state without the token; an authenticated `GET /api/health` carries `hyperbotConfigured` and `hyperbotMissing` on the Hyperbot backend.
 
 Resolution order is: non-empty environment variable, then the data-directory file, then a read-only `<install>/config/hyperbot/connection.json` preset. An environment variable therefore still wins for a deployment that manages its own configuration. A malformed file is reported as a readable configuration error rather than stopping the API. On Windows and Linux, a packaged build whose bundled Hyperbot service cannot start now opens this connection guide instead of exiting the whole stack; an unconfigured build cannot send messages but remains usable for settings and the API.
 
