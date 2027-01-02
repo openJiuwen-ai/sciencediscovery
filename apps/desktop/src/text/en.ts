@@ -2744,6 +2744,7 @@ export const EN: Text = {
         view: (name: string) => `View specialist "${name}"`, back: "Back", details: "Specialist details",
         created: "Specialist created!", updated: "Specialist saved.", deleted: "Specialist deleted.",
         retry: "Retry", saving: "Saving…",
+        bulkFailed: (names: string) => `Could not update: ${names}. Retry to update the remaining specialists.`,
         emptySpecific: "No skills or MCP services selected: this role will use none.",
         confirm: "Confirm", selectedCount: (count: number) => `${count} selected`,
         unavailableCapability: (id: string) => `Unavailable capability: ${id}`,
