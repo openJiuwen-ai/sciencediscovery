@@ -2953,7 +2953,7 @@ test("subagent tools preserve structured governance inputs", async () => {
   assert.equal((result.details as { subagent: Subagent }).subagent.input.prompt, "Read the inputs, run method A, and summarize the result.");
   assert.deepEqual(JSON.parse(result.content[0]?.type === "text" ? result.content[0].text : ""), {
     artifacts: [],
-    artifact_read_hint: "Use read_artifact with artifact_id and version. Child workspace paths are not parent-local paths.",
+    artifact_read_hint: "Use read_artifact with artifact_id and version, or input_snapshots for retained files. Child workspace paths are not parent-local paths; workspace_id is child-private and not a workspace_transfer source.",
     finalText: "Method A found a stable result.",
     id: "subagent-1",
     analysis_handoff: { task_id: "subagent-1", phase: "implement", planTaskId: "grouping-plan", planReviewTaskId: "accepted-review",
@@ -4216,6 +4216,12 @@ test("task forwards retained file sources and reports the child's workspace iden
   const result = await task.execute("recover", { description: "Repair and publish", prompt: "Reuse the delivered files.", inputSources });
   const summary = JSON.parse((result.content[0] as { text: string }).text);
   assert.equal(summary.workspace_id, "retained-workspace");
+  // The child workspace id is retained for inspection but explicitly scoped so
+  // a parent does not try to pass it to workspace_transfer (#3273).
+  assert.equal(summary.workspace_scope, "child-private, not a transfer source");
+  assert.match(summary.artifact_read_hint, /input_snapshots/);
+  assert.match(summary.artifact_read_hint, /read_artifact with artifact_id and version/);
+  assert.match(summary.artifact_read_hint, /workspace_id is child-private and not a workspace_transfer source/);
   assert.deepEqual(summary.input_snapshots, [{ subagent_id: "previous-analysis", snapshot_id: `sha256:${"a".repeat(64)}`,
     paths, snapshot_from_task_id: "evaluator" }]);
   assert.match(task.description, /inputSources/);
