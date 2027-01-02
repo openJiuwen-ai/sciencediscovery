@@ -12,7 +12,7 @@ Use this method for a transparent first-pass analysis of a local PDB structure. 
 
 ## Workflow
 
-1. Confirm the input PDB path, the ligand residue name or Cartesian pocket center, and the requested distance cutoff.
+1. Confirm the input PDB path, the ligand residue name or Cartesian pocket center, and the requested distance cutoff. `--ligand` takes a HETATM ligand residue name (for example `ATP`), not an amino-acid code; for a protein residue position, use `--center` with the residue's coordinates instead.
 2. Read the structure as untrusted scientific data. Report malformed or unsupported records instead of guessing.
 3. Invoke the frozen bundled script at `$SCIENCEDISCOVERY_SKILLS_DIR/structure-pocket-inspection/scripts/inspect_pdb.py` with explicit workspace paths and options. The complete package is already mounted read-only when the execution sandbox starts; do not copy the script, read its source into context, or search the filesystem for another copy. If the workspace already contains an equivalent user-owned script, invoke that script instead. Do not copy the structure into another proprietary format.
 4. Save the JSON result in the workspace so its input, command, environment revision, logs, and output are captured by execution provenance.

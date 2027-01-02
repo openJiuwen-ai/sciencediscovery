@@ -302,6 +302,21 @@ def pocket_missing_ligand(p):
     assert "Ligand residue ZZZ was not found" in r.stderr and not output.exists()
 
 
+def pocket_ligand_record_type(p):
+    pdb = p / "protein.pdb"; output = p / "atom-ala.json"
+    pdb.write_text(atom(1, "MSE", x=1) + atom(2, "ALA", x=2) + atom(3, "GLY", "B", 1, x=5)
+                   + atom(4, "ATP", "B", 300, 4, "HETATM", name="P"))
+    r = run(POCKET, pdb, "--ligand", "ALA", "--cutoff", 5, "--output", output, cwd=p, code=1)
+    assert "Ligand residue ALA was not found" in r.stderr and not output.exists()
+    # A free amino acid recorded as HETATM remains a valid ligand, and ATOM ALA is not counted as ligand atoms.
+    pdb = p / "mixed.pdb"; output = p / "hetatm-ala.json"
+    pdb.write_text(atom(1, "ALA", x=0) + atom(2, "ALA", "B", 300, 6, "HETATM"))
+    run(POCKET, pdb, "--ligand", "ALA", "--cutoff", 6, "--output", output, cwd=p)
+    got = json.loads(output.read_text())
+    assert got["target"] == {"ligand": "ALA", "atoms": 1}
+    assert [(x["chain"], x["number"], x["residue"], x["nearest_angstrom"]) for x in got["nearby_residues"]] == [("A", 1, "ALA", 6.0)]
+
+
 def conversion(p):
     inputs = p / "inputs"; inputs.mkdir(); output = p / "converted"
     for name in ("one_dldesign_0.pdb", "two_dldesign_0.pdb", "ignored.pdb"):
@@ -400,7 +415,7 @@ CASES = {"R2-PY-001": pocket_ligand, "R2-PY-002": pocket_center, "R2-PY-003": po
          "R2-PY-020": lambda p: pipeline_partial(p, after=True), "R2-PY-021": lambda p: pipeline_partial(p, after=False),
          "R2-PY-025": sandbox_environment,
          "R2-PY-026": hmmer_checksum, "R2-PY-027": hmmer_existing, "R2-PY-028": refuse_host_env,
-         "R2-PY-029": preflight_msa}
+         "R2-PY-029": preflight_msa, "R2-PY-030": pocket_ligand_record_type}
 
 
 def main():

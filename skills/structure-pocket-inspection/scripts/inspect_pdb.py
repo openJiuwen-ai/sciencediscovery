@@ -72,9 +72,15 @@ def main() -> None:
             malformed += 1
 
     if args.ligand:
-        ligand_atoms = [atom for atom in atoms if atom["residue"] == args.ligand.upper()]
+        ligand_atoms = [
+            atom
+            for atom in atoms
+            if atom["record"] == "HETATM" and atom["residue"] == args.ligand.upper()
+        ]
         if not ligand_atoms:
-            raise SystemExit(f"Ligand residue {args.ligand.upper()} was not found")
+            raise SystemExit(
+                f"Ligand residue {args.ligand.upper()} was not found among HETATM records"
+            )
         centers = [(float(atom["x"]), float(atom["y"]), float(atom["z"])) for atom in ligand_atoms]
     else:
         ligand_atoms = []
