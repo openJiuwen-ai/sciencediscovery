@@ -13,6 +13,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -310,10 +311,31 @@ def conversion(p):
     assert sorted(x.name for x in output.iterdir()) == ["one_dldesign_0.chain_map.json", "one_dldesign_0.json", "two_dldesign_0.chain_map.json", "two_dldesign_0.json"]
     for stem in ("one_dldesign_0", "two_dldesign_0"):
         got = json.loads((output / (stem + ".json")).read_text())
-        assert got == [{"name": stem, "sequences": [{"proteinChain": {"sequence": "GX", "count": 1}}, {"proteinChain": {"sequence": "A", "count": 1}}]}]
+        assert got == [{"name": stem, "sequences": [{"proteinChain": {"sequence": "GX", "count": 1, "id": ["A"]}}, {"proteinChain": {"sequence": "A", "count": 1, "id": ["B"]}}]}]
         mapping = json.loads((output / (stem + ".chain_map.json")).read_text())
         assert mapping["Z"]["protenix_chain"] == "A" and mapping["C"]["protenix_chain"] == "B"
         assert mapping["Z"]["residue_map"][1] == {"original_residue": 8, "insertion_code": "A", "protenix_residue": 2, "aa": "X"}
+
+
+def multi_chain_conversion(p):
+    pdb = p / "chains.pdb"; output = p / "converted"
+    original_chains = "ABCDEFGHIJKLMNOPQRSTUVWXYZa"
+    assert len(original_chains) == 27
+    pdb.write_text("".join(atom(i + 1, "GLY", chain, 1, i) for i, chain in enumerate(original_chains)))
+    run(ANTIBODY / "pdb_to_protenix_json.py", pdb, "-o", output, cwd=p)
+    got = json.loads((output / "chains.json").read_text())
+    mapping = json.loads((output / "chains.chain_map.json").read_text())
+    expected_ids = [chr(ord("A") + i) for i in range(26)] + ["AA"]
+    assert got[0]["name"] == "chains"
+    json_ids = [entry["proteinChain"]["id"] for entry in got[0]["sequences"]]
+    assert json_ids == [[chain_id] for chain_id in expected_ids]
+    assert list(mapping) == list(original_chains)
+    mapped_ids = [mapping[chain]["protenix_chain"] for chain in original_chains]
+    assert mapped_ids == expected_ids
+    assert all(entry["proteinChain"]["id"] == [mapping[chain]["protenix_chain"]]
+               for entry, chain in zip(got[0]["sequences"], original_chains))
+    assert len(set(mapped_ids)) == 27 and all(re.fullmatch(r"[A-Z]+", chain_id) for chain_id in mapped_ids)
+    assert "[" not in mapped_ids
 
 
 def empty_conversion(p):
@@ -391,6 +413,7 @@ def engineer_missing_r(p):
 
 CASES = {"R2-PY-001": pocket_ligand, "R2-PY-002": pocket_center, "R2-PY-003": pocket_cutoff,
          "R2-PY-004": pocket_missing_ligand, "R2-PY-005": conversion, "R2-PY-006": empty_conversion,
+         "R2-PY-030": multi_chain_conversion,
          "R2-PY-007": compat, "R2-PY-008": missing_inference, "R2-PY-009": requirement_syntax,
          "R2-PY-010": missing_distribution, "R2-PY-011": engineer_inspect, "R2-PY-012": engineer_export,
          "R2-PY-013": engineer_child_failure, "R2-PY-014": engineer_missing_r,

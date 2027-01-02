@@ -51,15 +51,31 @@ def pdb_chains(path: Path) -> list[tuple[str, list[tuple[int, str, str]]]]:
     return [(chain, sorted(grouped[chain])) for chain in order if grouped.get(chain)]
 
 
+def protenix_chain_id(index: int) -> str:
+    """Return a legal, unique Protenix chain ID (A..Z, AA, AB, ...)."""
+    letters: list[str] = []
+    number = index + 1
+    while number > 0:
+        number, remainder = divmod(number - 1, 26)
+        letters.append(chr(ord("A") + remainder))
+    return "".join(reversed(letters))
+
+
 def protenix_json_for_pdb(path: Path) -> tuple[list[dict], dict]:
     chains = pdb_chains(path)
     if not chains:
         raise ValueError(f"no protein chains found in {path}")
+    protenix_chain_ids = [protenix_chain_id(idx) for idx in range(len(chains))]
     sequences = [
-        {"proteinChain": {"sequence": "".join(aa for _resnum, _ins, aa in residues), "count": 1}}
-        for _chain, residues in chains
+        {
+            "proteinChain": {
+                "sequence": "".join(aa for _resnum, _ins, aa in residues),
+                "count": 1,
+                "id": [protenix_chain_ids[idx]],
+            }
+        }
+        for idx, (_chain, residues) in enumerate(chains)
     ]
-    protenix_chain_ids = [chr(ord("A") + idx) for idx in range(len(chains))]
     chain_map = {
         original: {
             "protenix_chain": protenix_chain_ids[idx],
