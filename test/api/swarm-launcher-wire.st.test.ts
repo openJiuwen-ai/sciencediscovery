@@ -205,7 +205,10 @@ test("a Swarm cancellation hidden by a closed event stream is recovered from the
   assert.equal(result(output.lines).status, "cancelled");
   assert.equal(result(output.lines).runId, run.id);
   assert.equal(f.cuts.length, 1);
-  assert.equal(f.streamCalls().length, 1);
+  assert.equal(f.streamCalls().length, 2);
+  assert.equal(f.streamCalls()[0]?.after, 0);
+  assert.ok(f.streamCalls()[1]!.after >= 0 && f.streamCalls()[1]!.after < f.cuts[0]!);
+  assert.equal(output.lines.filter(row => row.type === "run.cancelled").length, 1);
   assert.equal(f.admissions().length, 1);
   assert.equal((await f.events(run.id)).filter(row => row.event.type === "run.cancelled").length, 1);
   assert.equal((await f.detail()).messages.filter(row => row.role === "assistant").length, 0);
