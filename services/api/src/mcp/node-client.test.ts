@@ -26,6 +26,9 @@ import { join } from "node:path";
 import type { LogFields, OperationalLogger } from "@sciencediscovery/operational-logging";
 import type { McpInvokeRequest, ResolvedProxy } from "@sciencediscovery/schema";
 
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { createMcpSourceRegistry } from "@sciencediscovery/mcp-sources";
+import { CustomMcpServers } from "./custom-servers.js";
 import { effectiveRouting, loadExtensionsConfig } from "./extensions-config.js";
 import { McpNodeClient, mcpTimeoutBudgetMs, proxyEnvOverlay, readFailureEnvelope, resolveMcpPython, sourceHttpFailure, ToolReportedError } from "./node-client.js";
 
@@ -897,6 +900,7 @@ test("endpoint and credential scope is stable across clients and changes when ef
 type FaultMode = "ok" | "close" | "delay" | "rpc-error";
 
 async function faultClient(options: {
+  beforeRequest?: (method: string) => Promise<void>;
   oauth?: unknown;
   toolCallTimeoutSeconds?: number;
   url?: (origin: string) => string;
@@ -911,6 +915,7 @@ async function faultClient(options: {
     for await (const part of request) raw += String(part);
     const rpc = raw ? JSON.parse(raw) as { id?: unknown; method?: string } : {};
     if (rpc.id === undefined) { response.writeHead(202); response.end(); return; }
+    if (rpc.method) await options.beforeRequest?.(rpc.method);
     if (rpc.method === "initialize") {
       response.writeHead(200, { "content-type": "application/json", "mcp-session-id": "fault-session" });
       response.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: {
@@ -959,6 +964,8 @@ async function faultClient(options: {
   return {
     client,
     origin,
+    dir,
+    configPath,
     state,
     setMode: (next: FaultMode) => { mode = next; },
     release: () => { for (const release of state.releases.splice(0)) release(); },
@@ -978,6 +985,137 @@ function faultRequest(): McpInvokeRequest {
   request.execution.retryPolicy.maxAttempts = 1;
   return request;
 }
+
+test("#3015: background save, edit, test and removal preserve another server's pending tools/call", { timeout: 20_000 }, async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const a = await faultClient({ beforeRequest: async method => {
+    if (method === "tools/call") { entered.resolve(); await release.promise; }
+  } });
+  const b = await faultClient();
+  const recorded = recordingLogger();
+  let refreshed = Promise.withResolvers<void>();
+  const manager = new CustomMcpServers(a.dir, createMcpSourceRegistry(), () => undefined, async () => {
+    const catalog = await client.reload();
+    manager.applyCatalog(catalog);
+    refreshed.resolve();
+    return catalog;
+  });
+  const client = new McpNodeClient(() => {
+    const config = manager.transportConfig();
+    return { ...config, servers: Object.fromEntries(Object.entries(config.servers).filter(([id]) => id.startsWith("custom-"))) };
+  }, manager.oauth, recorded.logger);
+  async function mutate<T>(operation: () => Promise<T>) {
+    refreshed = Promise.withResolvers<void>();
+    const result = await operation();
+    await refreshed.promise;
+    return result;
+  }
+  try {
+    await manager.load();
+    const first = await mutate(() => manager.save({ name: "A", url: a.origin + "/mcp", enabled: true }));
+    const pending = client.invoke({ ...faultRequest(), serverId: first.id });
+    await entered.promise;
+    const other = { name: "B", url: b.origin + "/mcp", enabled: true };
+    const second = await mutate(() => manager.save(other));
+    await mutate(() => manager.save({ ...other, url: b.origin + "/edited" }, second.id));
+    assert.equal((await mutate(() => manager.test(second.id))).status, "ready");
+    await mutate(() => manager.remove(second.id));
+    const closed = recorded.events.filter(entry => entry.event === "mcp_connection_closed");
+    assert.deepEqual(closed.map(({ fields }) => [fields.serverId, fields.reason]), [
+      [second.id, "configuration_changed"],
+      [second.id, "disabled_or_removed"],
+    ]);
+    release.resolve();
+    const result = await pending;
+    assert.equal(result.isError, false, JSON.stringify(result.attempts));
+    assert.deepEqual(result.content, [{ type: "text", text: "done" }]);
+    assert.equal(a.state.calls, 1);
+  } finally {
+    release.resolve();
+    await manager.close();
+    await client.close();
+    await Promise.all([a.cleanup(), b.cleanup()]);
+  }
+});
+
+for (const action of ["disable", "replace", "shutdown"] as const) {
+  test(`#3015: ${action} during initialize cannot publish the obsolete session`, { timeout: 10_000 }, async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let initializations = 0;
+    const fixture = await faultClient({ beforeRequest: async method => {
+      if (method === "initialize") {
+        initializations++;
+        entered.resolve();
+        await release.promise;
+      }
+    } });
+    const { client, configPath, origin } = fixture;
+    const configure = (enabled: boolean, path = "/mcp") => writeFileSync(configPath, JSON.stringify({
+      mcpServers: { fault: { type: "http", enabled, url: origin + path } },
+    }));
+    try {
+      const first = client.reload();
+      await entered.promise;
+      if (action === "shutdown") {
+        const closing = client.close();
+        release.resolve();
+        await closing;
+        await assert.rejects(client.invoke(faultRequest()), /closed/);
+      } else {
+        configure(action === "replace", action === "replace" ? "/new" : "/mcp");
+        const next = client.reload();
+        release.resolve();
+        const catalog = await next;
+        if (action === "disable") {
+          assert.deepEqual(catalog.servers, []);
+          await assert.rejects(client.invoke(faultRequest()), /Unknown MCP server/);
+          configure(true);
+        } else {
+          assert.equal(catalog.servers[0]?.tools.length, 1);
+        }
+        assert.equal((await client.invoke(faultRequest())).isError, false);
+        assert.equal(initializations, 2);
+      }
+      assert.match((await first).servers[0]?.error ?? "", /configuration changed/);
+    } finally {
+      release.resolve();
+      await fixture.cleanup();
+    }
+  });
+}
+
+test("#3015: late discovery timeout cannot close or replace the newer proxy session", { timeout: 10_000 }, async context => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const clients: Client[] = [];
+  context.mock.method(Client.prototype, "listTools", async function (this: Client) {
+    clients.push(this);
+    if (clients.length === 1) {
+      entered.resolve();
+      await release.promise;
+      throw new Error("Request timed out");
+    }
+    return { tools: [] };
+  });
+  const fixture = await faultClient();
+  try {
+    const old = fixture.client.reload();
+    await entered.promise;
+    const current = await fixture.client.reload({ fault: { mode: "direct" } });
+    assert.equal(current.servers[0]?.error, undefined);
+    release.resolve();
+    assert.match((await old).servers[0]?.error ?? "", /configuration changed/);
+    await fixture.client.reload();
+    assert.equal(clients.length, 3);
+    assert.notEqual(clients[0], clients[1]);
+    assert.equal(clients[1], clients[2]);
+  } finally {
+    release.resolve();
+    await fixture.cleanup();
+  }
+});
 
 test("#2114: a refused MCP port is a transport failure with a typed envelope", async () => {
   const fixture = await faultClient();

@@ -26,7 +26,7 @@ const AUTH_REQUIRED = "MCP OAuth login required. Open MCP server settings to aut
 const TTL = 10 * 60_000;
 type Challenge = ReturnType<typeof extractWWWAuthenticateParams>;
 type Credentials = {
-  /** A persisted revocation tombstone also distinguishes repeated empty clears. */
+  /** Changes on login or clear and survives routine token rotation. */
   revision?: string;
   signature: string;
   redirectUrl: string;
@@ -142,6 +142,12 @@ export class McpOAuthManager {
   /** Opaque health isolation key; never expose OAuth credentials in diagnostics. */
   credentialScope(id: string): string {
     return createHash("sha256").update(JSON.stringify(this.current(id) ?? null)).digest("hex");
+  }
+
+  /** A transport belongs to one grant. Older vaults have no revision until the next login. */
+  authorizationRevision(id: string): string | undefined {
+    const entry = this.current(id);
+    return entry?.tokens ? entry.revision ?? "legacy" : undefined;
   }
 
   status(id: string): McpAuthorizationStatus | undefined {
@@ -275,6 +281,7 @@ export class McpOAuthManager {
       if (!config) throw new Error("Server removed");
       await auth(this.provider(pending.id, pending.credentials, pending.generation, pending), { serverUrl: config.url, authorizationCode: code, fetchFn: oauthFetch(this.proxyFor(pending.id)) });
       if (this.activePending(pending.id) !== pending || this.generations.get(pending.id) !== pending.generation) throw new Error("OAuth authorization was cancelled");
+      pending.credentials.revision = randomBytes(16).toString("hex");
       this.saved[pending.id] = pending.credentials;
       await this.persist();
       this.errors.delete(pending.id);

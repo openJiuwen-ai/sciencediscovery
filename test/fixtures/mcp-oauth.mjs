@@ -30,14 +30,17 @@ export async function startOAuthFixture({ transport = "http", expiresIn = 3600, 
   const refreshTokens = new Set();
   const sessions = new Map();
   const connections = new Set();
-  const counts = { registrations: 0, exchanges: 0, refreshes: 0, tools: 0, pkce: 0 };
+  let beforeToolCall;
+  const counts = { initializations: 0, registrations: 0, exchanges: 0, refreshes: 0, tools: 0, pkce: 0 };
   const json = (response, status, body) => response.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(body));
   const body = async (request) => { let result = ""; for await (const chunk of request) result += chunk; return result; };
   const makeMcp = () => {
     const server = new Server({ name: "oauth-fixture", version: "1.0.0" }, { capabilities: { tools: {} } });
+    server.oninitialized = () => { counts.initializations++; };
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [{ name: "echo", description: "Local OAuth echo", inputSchema: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } }] }));
     server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
       counts.tools++;
+      await beforeToolCall?.();
       return { content: [{ type: "text", text: `OAUTH: ${params.arguments.text}` }] };
     });
     connections.add(server);
@@ -132,6 +135,7 @@ export async function startOAuthFixture({ transport = "http", expiresIn = 3600, 
     origin, localOrigin, mcpUrl, counts,
     expire: () => tokens.clear(), revokeRefresh: () => refreshTokens.clear(),
     setStepUp: (value) => { stepUp = value; },
+    setBeforeToolCall: (hook) => { beforeToolCall = hook; },
     setTokenDelay: (promise) => { delayToken = promise; },
     setExpiresIn: (seconds) => { expiresIn = seconds; },
     close: async () => { for (const server of connections) await server.close(); http.closeAllConnections(); await new Promise((resolve) => http.close(resolve)); },
