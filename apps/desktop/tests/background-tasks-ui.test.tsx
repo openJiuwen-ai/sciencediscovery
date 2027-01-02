@@ -79,6 +79,28 @@ const runningEvolve = task({
   title: "提升催化剂稳定性",
 });
 
+const queuedExecution = task({
+  actions: ["stop"],
+  command: "echo queued",
+  id: "q1",
+  kind: "execution",
+  status: "queued",
+  startedAt: undefined,
+  summary: "state queued",
+  title: "Execution q1",
+});
+
+const stoppedPreStart = task({
+  actions: [],
+  finishedAt: "2026-01-01T09:00:05.000Z",
+  id: "s1",
+  kind: "execution",
+  startedAt: undefined,
+  status: "stopped",
+  summary: "state cancelled · outcome cancelled",
+  title: "Execution s1",
+});
+
 const pausedIdea = task({
   actions: ["stop"],
   elapsedMs: 65_000,
@@ -257,6 +279,62 @@ test("the popover groups active and ended rows, and expands one row in place", a
   }
 });
 
+test("a queued task renders as queued without a running spinner or elapsed timer and keeps stop", async () => {
+  const onlyQueued = await mountBar([queuedExecution]);
+  try {
+    assert.equal(onlyQueued.root.findAll((node) => String(node.props.className ?? "").includes("background-tasks-entry-spinner")).length, 0,
+      "a queued-only entry is not a running spinner");
+    assert.ok(byClass(onlyQueued, "background-tasks-entry-queued").length > 0);
+    await openPopover(onlyQueued);
+    const row = rowByKey(onlyQueued, "execution:q1");
+    assert.ok(String(row.props.className).includes("is-queued"));
+    assert.ok(text(row).includes(TEXT.backgroundTasks.status.queued));
+    assert.equal(row.findAll((node) => String(node.props.className ?? "").includes("background-task-elapsed")).length, 0,
+      "queued rows do not grow an elapsed timer");
+    assert.equal(row.findAll((node) => String(node.props.className ?? "").includes("background-task-dot")).length, 0,
+      "queued rows do not draw the running dot");
+    assert.equal(row.findAll((node) => node.type === "button" && String(node.props.className ?? "").includes("background-task-stop")).length, 1,
+      "queued rows keep the stop action");
+  } finally {
+    await act(async () => { onlyQueued.unmount(); });
+  }
+
+  const mixed = await mountBar([runningEvolve, queuedExecution]);
+  try {
+    assert.ok(byClass(mixed, "background-tasks-entry-spinner").length > 0,
+      "a running task still drives the entry spinner");
+    await openPopover(mixed);
+    const queuedRow = rowByKey(mixed, "execution:q1");
+    assert.ok(String(queuedRow.props.className).includes("is-queued"));
+    assert.ok(text(queuedRow).includes(TEXT.backgroundTasks.status.queued));
+    assert.equal(queuedRow.findAll((node) => String(node.props.className ?? "").includes("background-task-elapsed")).length, 0);
+    assert.equal(queuedRow.findAll((node) => String(node.props.className ?? "").includes("background-task-stop")).length, 1);
+    const runningRow = rowByKey(mixed, "evolve:e1");
+    assert.ok(text(runningRow).includes(TEXT.backgroundTasks.status.running));
+    assert.ok(runningRow.findAll((node) => String(node.props.className ?? "").includes("background-task-elapsed")).length > 0);
+  } finally {
+    await act(async () => { mixed.unmount(); });
+  }
+});
+
+test("a stopped pre-start task renders without a fabricated start or elapsed timer", async () => {
+  const view = await mountBar([stoppedPreStart]);
+  try {
+    await openPopover(view);
+    const row = rowByKey(view, "execution:s1");
+    assert.ok(String(row.props.className).includes("is-stopped"));
+    assert.equal(row.findAll((node) => String(node.props.className ?? "").includes("background-task-elapsed")).length, 0);
+    const expand = row.findAll((node) => node.type === "button" && String(node.props.className ?? "").includes("background-task-expand"))[0]!;
+    await click(expand);
+    const expanded = rowByKey(view, "execution:s1");
+    assert.ok(text(expanded).includes("state cancelled · outcome cancelled"));
+    assert.equal(expanded.findAll((node) => String(node.props.className ?? "").includes("background-task-elapsed")).length, 0);
+    assert.equal(expanded.findAll((node) => String(node.props.className ?? "").includes("background-task-detail-meta")).length, 0);
+  } finally {
+    await act(async () => { view.unmount(); });
+  }
+});
+
 test("stopping uses a two-press confirmation and calls the API once", async () => {
   const calls: Array<[string, string]> = [];
   const view = await mountBar([runningEvolve], async (kind, id) => {
@@ -426,7 +504,7 @@ test("interruption notices keep their behavior, and generic wakes stay hidden", 
   assert.ok(!generic.includes(TEXT.backgroundTasks.notice.title));
 });
 
-function sidebarSession(id: string, title: string, background?: { active: number; blocked: number; paused: number }) {
+function sidebarSession(id: string, title: string, background?: { active: number; blocked: number; paused: number; queued?: number }) {
   return {
     background,
     createdAt: "2026-01-01T00:00:00.000Z",
@@ -457,6 +535,13 @@ test("sidebar rows show each session's background state with blocked over runnin
   assert.match(running, new RegExp(`aria-label="${TEXT.sidebar.backgroundStatus.running}"`, "u"));
   assert.ok(running.includes("side-bg-spinner"), "a background-only row shows exactly one spinner");
   assert.doesNotMatch(running, /side-spinner(?!-)/u);
+
+  const queued = renderSidebar({
+    recent: [sidebarSession("s1", "排队中会话", { active: 1, blocked: 0, paused: 0, queued: 1 })],
+  });
+  assert.ok(queued.includes("side-bg-status is-queued"));
+  assert.match(queued, new RegExp(`aria-label="${TEXT.sidebar.backgroundStatus.queued}"`, "u"));
+  assert.doesNotMatch(queued, /side-bg-spinner/u, "a queued-only row is not a running spinner");
 
   const paused = renderSidebar({
     recent: [sidebarSession("s1", "已暂停会话", { active: 1, blocked: 0, paused: 1 })],

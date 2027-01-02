@@ -25,7 +25,7 @@
 import type { ApiClient } from "./client.js";
 
 export type BackgroundTaskKind = "evolve" | "idea" | "execution";
-export type BackgroundTaskStatus = "running" | "paused" | "blocked" | "completed" | "failed" | "stopped" | "interrupted";
+export type BackgroundTaskStatus = "queued" | "running" | "paused" | "blocked" | "completed" | "failed" | "stopped" | "interrupted";
 export type BackgroundTaskAction = "stop";
 
 export interface BackgroundTaskProgress {
@@ -59,7 +59,8 @@ export interface BackgroundTaskView {
   output?: string;
   title: string;
   status: BackgroundTaskStatus;
-  startedAt: string;
+  /** Actual execution start; absent while a task is waiting in the queue. */
+  startedAt?: string;
   finishedAt?: string;
   elapsedMs?: number;
   summary: string;
@@ -87,6 +88,7 @@ export interface SessionBackgroundSummary {
   active: number;
   blocked: number;
   paused: number;
+  queued?: number;
 }
 
 export const EMPTY_BACKGROUND_COUNTS: BackgroundTaskCounts = {
@@ -97,15 +99,14 @@ export const EMPTY_BACKGROUND_COUNTS: BackgroundTaskCounts = {
 };
 
 export const ACTIVE_BACKGROUND_STATUSES: ReadonlySet<BackgroundTaskStatus> =
-  new Set(["running", "paused", "blocked"]);
+  new Set(["queued", "running", "paused", "blocked"]);
 
 const KINDS: readonly BackgroundTaskKind[] = ["evolve", "idea", "execution"];
 const ACTIONS: readonly BackgroundTaskAction[] = ["stop"];
 const STATUSES: readonly BackgroundTaskStatus[] = [
-  "running", "paused", "blocked", "completed", "failed", "stopped", "interrupted",
+  "queued", "running", "paused", "blocked", "completed", "failed", "stopped", "interrupted",
 ];
 const STATUS_ALIASES: Record<string, BackgroundTaskStatus> = {
-  queued: "running",
   pausing: "running",
   succeeded: "completed",
   cancelled: "stopped",
@@ -197,7 +198,7 @@ export function normalizeBackgroundTaskView(value: unknown): BackgroundTaskView 
   const detail = record(raw.detailRef);
   const detailKind = normalizeKind(detail?.kind) ?? kind;
   const detailId = typeof detail?.id === "string" && detail.id !== "" ? detail.id : id;
-  const startedAt = isoTime(raw.startedAt) ?? "";
+  const startedAt = isoTime(raw.startedAt);
   const finishedAt = isoTime(raw.finishedAt);
   const elapsedMs = finiteNumber(raw.elapsedMs);
   const title = typeof raw.title === "string" && raw.title.trim() !== ""
@@ -216,7 +217,7 @@ export function normalizeBackgroundTaskView(value: unknown): BackgroundTaskView 
     ...(typeof raw.output === "string" && raw.output.trim() !== "" ? { output: raw.output } : {}),
     title,
     status: normalizeStatus(raw.status),
-    startedAt,
+    ...(startedAt === undefined ? {} : { startedAt }),
     ...(finishedAt === undefined ? {} : { finishedAt }),
     ...(elapsedMs === undefined ? {} : { elapsedMs: Math.max(0, elapsedMs) }),
     summary: typeof raw.summary === "string" ? raw.summary : "",

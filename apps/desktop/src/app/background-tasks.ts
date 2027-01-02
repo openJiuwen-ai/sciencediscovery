@@ -22,6 +22,7 @@
 import {
   ACTIVE_BACKGROUND_STATUSES,
   type BackgroundTaskAction,
+  type BackgroundTaskCounts,
   type BackgroundTaskKind,
   type BackgroundTaskStatus,
   type BackgroundTaskView,
@@ -29,7 +30,7 @@ import {
 } from "../api/background-tasks.js";
 import { formatStamp, TEXT } from "../text.js";
 
-export type SessionBackgroundState = "running" | "blocked" | "paused";
+export type SessionBackgroundState = "running" | "blocked" | "queued" | "paused";
 
 export function isActiveBackgroundStatus(status: BackgroundTaskStatus): boolean {
   return ACTIVE_BACKGROUND_STATUSES.has(status);
@@ -41,6 +42,22 @@ export function isActiveBackgroundTask(task: Pick<BackgroundTaskView, "status">)
 
 export function backgroundTaskKey(task: Pick<BackgroundTaskView, "kind" | "id">): string {
   return `${task.kind}:${task.id}`;
+}
+
+/**
+ * The signature the sidebar refresh effect watches.
+ *
+ * The server counts active as running + paused + blocked + queued, so a queued
+ * task that starts running keeps active/blocked/paused unchanged. Derive the
+ * queued count from the actual task list as well so queued -> running and
+ * running -> queued transitions still refresh the session summary.
+ */
+export function backgroundRefreshSignature(background: {
+  counts: Pick<BackgroundTaskCounts, "active" | "blocked" | "paused">;
+  tasks: readonly Pick<BackgroundTaskView, "status">[];
+}): string {
+  const queued = background.tasks.filter((task) => task.status === "queued").length;
+  return `${background.counts.active}:${background.counts.blocked}:${background.counts.paused}:${queued}`;
 }
 
 export interface BackgroundTaskGroups {
@@ -62,10 +79,11 @@ export function splitBackgroundTasks(tasks: readonly BackgroundTaskView[]): Back
 /**
  * The one background state a sidebar row shows.
  *
- * Blocked outranks running, and running outranks paused: a task waiting on the
- * reader is the state that needs attention even while another task makes
- * progress. The server counts active as running + paused + blocked, so the
- * running count is the remainder.
+ * Blocked outranks running, running outranks queued, and queued outranks
+ * paused: a task waiting on the reader is the state that needs attention even
+ * while another task makes progress, and a queued task is more informative
+ * than a paused one. The server counts active as running + paused + blocked +
+ * queued, so the running count is the remainder.
  */
 export function sessionBackgroundStatus(
   background: SessionBackgroundSummary | undefined,
@@ -74,9 +92,11 @@ export function sessionBackgroundStatus(
   const active = Math.max(0, Math.floor(background.active || 0));
   const blocked = Math.max(0, Math.floor(background.blocked || 0));
   const paused = Math.max(0, Math.floor(background.paused || 0));
-  const running = Math.max(0, active - blocked - paused);
+  const queued = Math.max(0, Math.floor(background.queued || 0));
+  const running = Math.max(0, active - blocked - paused - queued);
   if (blocked > 0) return "blocked";
   if (running > 0) return "running";
+  if (queued > 0) return "queued";
   if (paused > 0) return "paused";
   return undefined;
 }
@@ -110,6 +130,8 @@ function parseTime(value: string | number | undefined): number | undefined {
 export function taskElapsedMs(
   task: Pick<BackgroundTaskView, "elapsedMs" | "startedAt" | "finishedAt" | "status">,
 ): number | undefined {
+  // A queued task has not started yet; never show a growing running timer.
+  if (task.status === "queued") return undefined;
   if (task.elapsedMs !== undefined && Number.isFinite(task.elapsedMs)) return Math.max(0, task.elapsedMs);
   const started = parseTime(task.startedAt);
   if (started === undefined) return undefined;

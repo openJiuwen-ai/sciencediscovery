@@ -184,6 +184,7 @@
 .background-task-status-mark.is-completed::after { background: #22a06b; }
 .background-task-status-mark.is-failed::after { background: var(--danger, #d13939); }
 .background-task-status-mark.is-completed.is-warning::after { background: var(--warning); }
+.background-task-status-mark.is-queued { color: var(--text-hint); }
 .background-task-status-mark.is-blocked { color: var(--warning); }
 .background-task-status-mark.is-paused { color: var(--text-hint); }
 
@@ -207,6 +208,13 @@
 
 .background-tasks-entry-spinner {
   flex: 0 0 12px;
+}
+
+.background-tasks-entry-queued {
+  flex: 0 0 14px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-hint);
 }
 
 @keyframes background-task-spin {
@@ -504,6 +512,10 @@
 
 .side-bg-status.is-running {
   color: var(--primary);
+}
+
+.side-bg-status.is-queued {
+  color: var(--text-hint);
 }
 
 .side-bg-status.is-blocked {

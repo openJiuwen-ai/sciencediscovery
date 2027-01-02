@@ -432,6 +432,7 @@ export const EN: Text = {
     backgroundStatus: {
       blocked: "Needs confirmation",
       running: "Running",
+      queued: "Queued",
       paused: "Paused",
     },
   },
@@ -3990,6 +3991,7 @@ export const EN: Text = {
       execution: "Background command",
     },
     status: {
+      queued: "Queued",
       running: "Running",
       paused: "Paused",
       blocked: "Needs confirmation",

@@ -85,7 +85,7 @@ test("normalized status maps every supported source state", () => {
   assert.equal(ideaTaskStatus("cancelled"), "stopped");
   assert.equal(ideaTaskStatus("interrupted"), "interrupted");
 
-  assert.equal(executionTaskStatus("queued"), "running");
+  assert.equal(executionTaskStatus("queued"), "queued");
   assert.equal(executionTaskStatus("running"), "running");
   assert.equal(executionTaskStatus("unknown"), "running");
   assert.equal(executionTaskStatus("completed"), "completed");
@@ -96,12 +96,67 @@ test("normalized status maps every supported source state", () => {
   assert.equal(executionTaskStatus("blocked"), "blocked");
 });
 
+test("queued executions are distinct, active, stoppable and carry no queuedAt timing", () => {
+  const queued = executionTaskView(execution({
+    state: "queued", queuedAt: "2026-01-01T00:30:00.000Z", startedAt: undefined,
+  }), { now: NOW });
+  assert.equal(queued.status, "queued");
+  assert.equal(queued.startedAt, undefined, "queued time is not an execution start");
+  assert.equal(queued.elapsedMs, undefined, "a queued task has no growing running elapsed time");
+  assert.deepEqual(queued.actions, ["stop"], "a queued task can still be stopped");
+  assert.equal(queued.summary, "state queued");
+
+  const started = executionTaskView(execution({
+    state: "running", queuedAt: "2026-01-01T00:10:00.000Z", startedAt: "2026-01-01T00:50:00.000Z",
+  }), { now: NOW });
+  assert.equal(started.status, "running");
+  assert.equal(started.startedAt, "2026-01-01T00:50:00.000Z");
+  assert.equal(started.elapsedMs, 10 * 60_000, "elapsed time starts at the actual execution start, not queuedAt");
+});
+
+test("pre-start terminal executions omit fabricated start/elapsed and keep finishedAt", () => {
+  for (const [state, expected] of [
+    ["cancelled", "stopped"],
+    ["failed", "failed"],
+    ["completed", "completed"],
+  ] as const) {
+    const view = executionTaskView(execution({
+      state,
+      queuedAt: "2026-01-01T00:30:00.000Z",
+      startedAt: undefined,
+      finishedAt: "2026-01-01T00:32:00.000Z",
+    }), { now: NOW });
+    assert.equal(view.status, expected, state);
+    assert.equal(view.startedAt, undefined, `${state}: queuedAt is not an execution start`);
+    assert.equal(view.elapsedMs, undefined, `${state}: no elapsed without an actual start`);
+    assert.equal(view.finishedAt, "2026-01-01T00:32:00.000Z", `${state}: recorded finish time is retained`);
+    assert.deepEqual(view.actions, []);
+  }
+
+  const sparseRunning = executionTaskView(execution({
+    state: "running", queuedAt: "2026-01-01T00:30:00.000Z", startedAt: undefined,
+  }), { now: NOW });
+  assert.equal(sparseRunning.status, "running");
+  assert.equal(sparseRunning.startedAt, undefined, "legacy sparse running records do not use queuedAt as start");
+  assert.equal(sparseRunning.elapsedMs, undefined, "legacy sparse running records do not grow elapsed from queuedAt");
+
+  const built = buildBackgroundTasks({
+    executions: [execution({
+      id: "pre-start-stop", state: "cancelled", queuedAt: "2026-01-01T00:30:00.000Z",
+      startedAt: undefined, finishedAt: "2026-01-01T00:32:00.000Z",
+    })],
+  }, { now: NOW });
+  assert.equal(built.tasks[0]?.id, "pre-start-stop");
+  assert.equal(built.tasks[0]?.startedAt, undefined);
+  assert.equal(built.tasks[0]?.elapsedMs, undefined);
+});
+
 test("actions are stop only while a task is active, and never pause or resume", () => {
   for (const status of ["running", "paused", "blocked"] as const) {
     assert.deepEqual(ideaTaskView(idea({ status: status as IdeaResearchState["status"] }), { now: NOW }).actions, ["stop"], status);
   }
   assert.deepEqual(evolveTaskView(evolve(), { now: NOW }).actions, ["stop"]);
-  assert.deepEqual(executionTaskView(execution({ state: "queued" }), { now: NOW }).actions, ["stop"]);
+  assert.deepEqual(executionTaskView(execution({ state: "queued", startedAt: undefined }), { now: NOW }).actions, ["stop"]);
   for (const task of [
     evolveTaskView(evolve({ status: "succeeded", finishedAt: "2026-01-01T00:55:00.000Z" }), { now: NOW }),
     evolveTaskView(evolve({ status: "failed", finishedAt: "2026-01-01T00:55:00.000Z" }), { now: NOW }),
@@ -178,7 +233,7 @@ test("only executions that explicitly set background true are background tasks",
   assert.deepEqual(built.counts, { active: 1, blocked: 0, paused: 0, completed: 0 });
 });
 
-test("counts treat running, blocked and paused as active and expose blocked and paused subsets", () => {
+test("counts treat queued, running, blocked and paused as active and expose blocked and paused subsets", () => {
   const built = buildBackgroundTasks({
     evolveRuns: [evolve({ id: "evolve-running" })],
     ideaResearches: [
@@ -186,9 +241,16 @@ test("counts treat running, blocked and paused as active and expose blocked and 
       idea({ id: "idea-paused", status: "paused" }),
       idea({ id: "idea-done", status: "completed" }),
     ],
+    executions: [execution({ id: "exec-queued", state: "queued", startedAt: undefined })],
   }, { now: NOW });
-  assert.deepEqual(built.counts, { active: 3, blocked: 1, paused: 1, completed: 1 });
+  assert.deepEqual(built.counts, { active: 4, blocked: 1, paused: 1, completed: 1 });
   assert.deepEqual(backgroundTaskCounts(built.tasks), built.counts);
+  const queued = built.tasks.find((task) => task.id === "exec-queued")!;
+  assert.equal(queued.status, "queued");
+  assert.equal(queued.startedAt, undefined);
+  assert.equal(queued.elapsedMs, undefined);
+  assert.deepEqual(built.tasks.slice(0, 4).map((task) => task.id).sort(), ["evolve-running", "exec-queued", "idea-blocked", "idea-paused"],
+    "active tasks include queued work and sort before terminal tasks");
 });
 
 test("list keeps every active task, bounds terminal tasks to the newest 20 across sources, and sorts active first", () => {
@@ -234,7 +296,7 @@ test("list keeps every active task, bounds terminal tasks to the newest 20 acros
   assert.equal(result.tasks.length, 22, "two active tasks plus 20 terminal items");
   assert.deepEqual(result.tasks.slice(0, 2).map((task) => task.id), ["active-evolve", "paused-idea"],
     "active tasks sort newest first; their order ignores kind");
-  assert.ok(Date.parse(result.tasks[2]!.startedAt) >= Date.parse(result.tasks[3]!.startedAt));
+  assert.ok(Date.parse(result.tasks[2]!.startedAt ?? "") >= Date.parse(result.tasks[3]!.startedAt ?? ""));
   assert.deepEqual(result.counts, { active: 2, blocked: 0, paused: 1, completed: 20 });
   assert.deepEqual(backgroundTaskCounts(result.tasks), result.counts);
 });

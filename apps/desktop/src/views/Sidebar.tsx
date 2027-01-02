@@ -510,6 +510,7 @@ export function Sidebar({
                 <span aria-hidden="true" className="side-bg-spinner" />
               ) : null}
               {backgroundState === "blocked" ? <span aria-hidden="true" className="side-bg-mark">!</span> : null}
+              {backgroundState === "queued" ? <span aria-hidden="true" className="side-bg-mark">…</span> : null}
               {backgroundState === "paused" ? <span aria-hidden="true" className="side-bg-mark">Ⅱ</span> : null}
             </span>
           )}

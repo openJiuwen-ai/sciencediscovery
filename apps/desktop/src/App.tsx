@@ -67,6 +67,7 @@ import { openTrajectoryExport } from "./api/trajectory.js";
 import { retryBlockedReason } from "./app/send-gate.js";
 import { sessionReadOnly, writableAction } from "./app/session-read-only.js";
 import { useIdeaResearches } from "./app/use-idea-researches.js";
+import { backgroundRefreshSignature } from "./app/background-tasks.js";
 import { useBackgroundTasks } from "./app/use-background-tasks.js";
 import { useJiuwenReadiness, jwReadyFromBridge, reportUiPainted, wizardIntroHandled } from "./app/shell-bridge.js";
 import type { ToolDetail } from "./app/tool-io.js";
@@ -477,7 +478,7 @@ export function App({ initialToken }: Props) {
   /** The sidebar's per-session background summary comes from the session list.
    *  A change in the open session's counts is the moment to re-read it, so the
    *  active row does not lag behind the poll. */
-  const backgroundSignature = `${background.counts.active}:${background.counts.blocked}:${background.counts.paused}`;
+  const backgroundSignature = backgroundRefreshSignature(background);
   const lastBackgroundSignature = useRef<{ sessionId?: string; signature: string } | undefined>(undefined);
   useEffect(() => {
     const last = lastBackgroundSignature.current;

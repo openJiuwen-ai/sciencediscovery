@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import type { BackgroundTaskKind, BackgroundTaskView } from "../src/api/background-tasks.js";
 import {
   availableTaskActions,
+  backgroundRefreshSignature,
   backgroundTaskKey,
   formatTaskDuration,
   formatTaskTime,
@@ -52,19 +53,51 @@ function task(
 
 test("task grouping keeps active rows in server order and ended rows after them", () => {
   const running = task({ id: "e1", kind: "evolve", status: "running" });
+  const queued = task({ id: "q1", kind: "execution", status: "queued", startedAt: undefined });
   const paused = task({ id: "i1", kind: "idea", status: "paused" });
   const completed = task({ id: "x1", kind: "execution", status: "completed" });
   const failed = task({ id: "x2", kind: "execution", status: "failed" });
   const blocked = task({ id: "x3", kind: "execution", status: "blocked" });
 
-  const groups = splitBackgroundTasks([completed, running, failed, paused, blocked]);
-  assert.deepEqual(groups.active.map((row) => row.id), ["e1", "i1", "x3"]);
+  const groups = splitBackgroundTasks([completed, running, failed, queued, paused, blocked]);
+  assert.deepEqual(groups.active.map((row) => row.id), ["e1", "q1", "i1", "x3"]);
   assert.deepEqual(groups.ended.map((row) => row.id), ["x1", "x2"]);
 });
 
-test("the sidebar background state prefers blocked, then running, then paused", () => {
+test("the sidebar refresh signature detects queued-to-running transitions while active stays 1", () => {
+  const counts = { active: 1, blocked: 0, paused: 0, completed: 0 };
+  const queued = backgroundRefreshSignature({
+    counts,
+    tasks: [task({ id: "q1", kind: "execution", status: "queued", startedAt: undefined })],
+  });
+  const running = backgroundRefreshSignature({
+    counts,
+    tasks: [task({ id: "q1", kind: "execution", status: "running" })],
+  });
+  assert.equal(counts.active, 1);
+  assert.notEqual(queued, running, "a queued task starting must refresh the session list even when active is unchanged");
+  assert.notEqual(running, queued, "a running task becoming queued must also refresh the session list");
+  assert.equal(
+    backgroundRefreshSignature({
+      counts,
+      tasks: [task({ id: "q1", kind: "execution", status: "running" }), task({ id: "done", kind: "evolve", status: "completed" })],
+    }),
+    running,
+    "terminal rows do not churn the refresh signature",
+  );
+  assert.notEqual(
+    backgroundRefreshSignature({ counts: { active: 2, blocked: 0, paused: 0, completed: 0 }, tasks: [] }),
+    backgroundRefreshSignature({ counts: { active: 1, blocked: 0, paused: 0, completed: 0 }, tasks: [] }),
+    "the existing active/blocked/paused dimensions stay in the signature",
+  );
+});
+
+test("the sidebar background state prefers blocked, then running, then queued, then paused", () => {
   assert.equal(sessionBackgroundStatus({ active: 2, blocked: 1, paused: 0 }), "blocked");
   assert.equal(sessionBackgroundStatus({ active: 2, blocked: 0, paused: 1 }), "running");
+  assert.equal(sessionBackgroundStatus({ active: 1, blocked: 0, paused: 0, queued: 1 }), "queued");
+  assert.equal(sessionBackgroundStatus({ active: 2, blocked: 0, paused: 0, queued: 1 }), "running");
+  assert.equal(sessionBackgroundStatus({ active: 2, blocked: 0, paused: 1, queued: 1 }), "queued");
   assert.equal(sessionBackgroundStatus({ active: 1, blocked: 0, paused: 1 }), "paused");
   assert.equal(sessionBackgroundStatus({ active: 1, blocked: 1, paused: 1 }), "blocked");
   assert.equal(sessionBackgroundStatus({ active: 0, blocked: 0, paused: 0 }), undefined);
@@ -77,6 +110,7 @@ test("background tasks are stop-only, and ended tasks offer nothing", () => {
     ["stop"],
   );
   assert.deepEqual(availableTaskActions(task({ id: "b", kind: "idea", status: "paused", actions: ["resume", "stop"] })), ["stop"]);
+  assert.deepEqual(availableTaskActions(task({ id: "q", kind: "execution", status: "queued", startedAt: undefined, actions: ["stop"] })), ["stop"]);
   assert.deepEqual(availableTaskActions(task({ id: "c", kind: "execution", actions: [] })), []);
   assert.deepEqual(
     availableTaskActions(task({ id: "d", kind: "execution", status: "completed", actions: ["stop"] })),
@@ -102,6 +136,28 @@ test("elapsed, progress and labels come from the shared task record", () => {
     undefined,
     "ended without timing fields has no duration instead of inventing one",
   );
+  assert.equal(
+    taskElapsedMs(task({
+      id: "q",
+      kind: "execution",
+      status: "queued",
+      elapsedMs: 42_000,
+      startedAt: "2026-01-01T00:00:00.000Z",
+    })),
+    undefined,
+    "a queued task never shows a growing running elapsed time",
+  );
+  assert.equal(
+    taskElapsedMs(task({
+      id: "s-pre",
+      kind: "execution",
+      status: "stopped",
+      startedAt: undefined,
+      finishedAt: "2026-01-01T00:01:00.000Z",
+    })),
+    undefined,
+    "a task stopped before start has no fabricated elapsed time",
+  );
   assert.equal(formatTaskDuration(0), TEXT.backgroundTasks.duration(0, 0, 0));
   assert.equal(formatTaskDuration(65_000), TEXT.backgroundTasks.duration(0, 1, 5));
   assert.equal(formatTaskDuration(3_665_000), TEXT.backgroundTasks.duration(1, 1, 5));
@@ -115,11 +171,29 @@ test("elapsed, progress and labels come from the shared task record", () => {
   assert.equal(taskKindLabel("evolve"), TEXT.backgroundTasks.kind.evolve);
   assert.equal(taskKindLabel("idea"), TEXT.backgroundTasks.kind.idea);
   assert.equal(taskKindLabel("execution"), TEXT.backgroundTasks.kind.execution);
+  assert.equal(taskStatusLabel("queued"), TEXT.backgroundTasks.status.queued);
   assert.equal(taskStatusLabel("interrupted"), TEXT.backgroundTasks.status.interrupted);
   assert.equal(taskSummaryText(task({ id: "s1", kind: "evolve", summary: "  " })), taskStatusLabel("running"));
   assert.equal(taskTargetText(task({ id: "t1", kind: "evolve", target: { kind: "evolve_run", id: "r1", title: "目标" } })), "目标");
   assert.equal(taskTargetText(task({ id: "t2", kind: "evolve" })), "");
   assert.equal(backgroundTaskKey(task({ id: "x", kind: "idea" })), "idea:x");
+});
+
+test("a stopped pre-start task copies without a fabricated start or elapsed time", () => {
+  const preStart = task({
+    actions: [],
+    finishedAt: "2026-01-01T00:01:00.000Z",
+    id: "s-pre",
+    kind: "execution",
+    startedAt: undefined,
+    status: "stopped",
+    summary: "state cancelled · outcome cancelled",
+  });
+  const copy = taskDetailCopyText(preStart);
+  assert.ok(copy.includes(`${TEXT.backgroundTasks.detail.startedAt}: ${TEXT.backgroundTasks.detail.valueMissing}`));
+  assert.ok(copy.includes(TEXT.backgroundTasks.detail.finishedAt));
+  assert.ok(!copy.includes(TEXT.backgroundTasks.detail.elapsed));
+  assert.ok(copy.includes(TEXT.backgroundTasks.status.stopped));
 });
 
 test("the copied detail carries title, status, timing, target, summary and progress", () => {
