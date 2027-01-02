@@ -305,6 +305,7 @@ import type {
   UploadFileRequest,
   WorkspaceCapabilities,
   WorkspaceUploadResult,
+  WorkspaceFile,
   WorkspaceFileProvenance,
   RegisterRemoteHostRequest,
   RemoteConnectLog,
@@ -413,6 +414,7 @@ import {
   artifactVersionDiff,
   artifactVersionProvenance,
   listWorkspaceFiles,
+  listWorkspaceFilesWithStatus,
   mcpConnectorManifest,
   publishWorkspaceArtifact,
   toolSummary,
@@ -3808,9 +3810,21 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           const sessionId = decodePathParam(workspaceFiles[1]!, "sessionId");
           const binding = (await runnerWorkspaceBindings(store, hostId)).find((item) => item.sessionId === sessionId);
           if (!binding) return sendError(response, 404, "Workspace binding not found");
-          const files = hostId === "local" ? await listWorkspaceFiles(store, sessionId)
-            : await target.listRemoteWorkspaceFiles(binding.workspaceKey);
-          sendJson(response, 200, { runnerId: hostId, workspaceKey: binding.workspaceKey, files });
+          let files: WorkspaceFile[];
+          let truncated = false;
+          if (hostId === "local") {
+            const listing = await listWorkspaceFilesWithStatus(store, sessionId);
+            files = listing.files;
+            truncated = listing.truncated;
+          } else {
+            files = await target.listRemoteWorkspaceFiles(binding.workspaceKey);
+          }
+          sendJson(
+            response,
+            200,
+            { runnerId: hostId, workspaceKey: binding.workspaceKey, files },
+            truncated ? { "x-workspace-files-truncated": "true" } : {},
+          );
           return;
         }
         if (operation.startsWith("workspaces/") && request.method === "DELETE") {
@@ -5239,7 +5253,13 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       const filesMatch = url.pathname.match(/^\/api\/sessions\/([^/]+)\/files$/);
       if (filesMatch && request.method === "GET") {
         if (!store.getSession(filesMatch[1]!)) return sendError(response, 404, "Session not found");
-        sendJson(response, 200, await listWorkspaceFiles(store, filesMatch[1]!));
+        const listing = await listWorkspaceFilesWithStatus(store, filesMatch[1]!);
+        sendJson(
+          response,
+          200,
+          listing.files,
+          listing.truncated ? { "x-workspace-files-truncated": "true" } : {},
+        );
         return;
       }
 

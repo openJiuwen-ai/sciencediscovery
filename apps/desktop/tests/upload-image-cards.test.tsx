@@ -34,7 +34,6 @@ const SVG = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" wi
 
 function media(over: Partial<WorkspaceMedia> = {}): WorkspaceMedia {
   return {
-    has: () => true,
     open: () => undefined,
     read: () => Promise.resolve({ bytes: SVG, mediaType: "image/svg+xml" }),
     ...over,

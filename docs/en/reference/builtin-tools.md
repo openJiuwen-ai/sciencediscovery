@@ -8,7 +8,7 @@ The tables describe **product-owned tools** and the native executor's visible na
 
 | Tool | Parameters | Behavior and boundary |
 |---|---|---|
-| `list_files` | none | Recursively lists workspace paths, sizes, and mtimes; skips symlinks; at most 500 |
+| `list_files` | none | Recursively lists workspace paths, sizes, and mtimes, root/shallow files first; skips symlinks; at most 500 |
 | `read_file` | `path`; optional `offset`, `limit` | Reads one page of workspace text after escape validation: at most 2000 lines or 40 KiB, continued with `offset`. Binary files return media type and size only — never a body or base64 |
 | `get_file_provenance` | `path` | Returns the backend-recorded file identity, current source, revision history, execution context, parent lineage, and linked Artifact versions. `origin: unknown` is explicit and must not be replaced with a model inference |
 | `list_artifacts` | none | Lists user-visible Project Artifacts across Sessions, including origin, creation snapshot, and latest version |

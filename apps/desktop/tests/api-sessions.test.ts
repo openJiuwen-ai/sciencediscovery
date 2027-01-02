@@ -18,7 +18,7 @@ const { describe, it } = createTest(import.meta.url, {
 });
 import assert from "node:assert/strict";
 
-import { ApiRequestError } from "../src/api/client.js";
+import { ApiRequestError, type ApiClient } from "../src/api/client.js";
 import * as sessions from "../src/api/sessions.js";
 import { StubClient, json, split } from "./api-stub.js";
 
@@ -178,6 +178,32 @@ describe("workspace files and artifacts", () => {
     assert.equal(stub.calls[0]!.path, "/api/sessions/session%2Fone/files");
     assert.equal(stub.calls[1]!.path, "/api/sessions/session%2Fone/artifacts");
     assert.equal(stub.calls[2]!.path, "/api/sessions/session%2Fone/artifact-outputs");
+  });
+
+  it("reads the truncation header beside the unchanged files array", async () => {
+    const calls: string[] = [];
+    const file = { modifiedAt: "2026-01-01T00:00:00.000Z", path: "report.png", size: 12 };
+    const client = {
+      requestWithHeaders: async (path: string) => {
+        calls.push(path);
+        return { body: [file], headers: new Headers({ "x-workspace-files-truncated": "true" }) };
+      },
+    } as unknown as ApiClient;
+
+    const listing = await sessions.listWorkspaceFilesWithStatus(client, "session/one");
+
+    assert.deepEqual(calls, ["/api/sessions/session%2Fone/files"]);
+    assert.equal(listing.truncated, true);
+    assert.deepEqual(listing.files, [file]);
+  });
+
+  it("treats a client with no header support as an untruncated listing", async () => {
+    const file = { modifiedAt: "2026-01-01T00:00:00.000Z", path: "only.txt", size: 4 };
+    const stub = new StubClient().reply([file]);
+
+    const listing = await sessions.listWorkspaceFilesWithStatus(stub.asClient(), "session/one");
+
+    assert.deepEqual(listing, { files: [file], truncated: false });
   });
 
   it("asks one run for its change to a file, encoding the run, the session and the path", async () => {

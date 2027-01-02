@@ -100,6 +100,22 @@ test("every request carries the bearer token, including streamed ones", async ()
   assert.equal(headers(seen[2])["content-type"], undefined);
 });
 
+test("a request can also read response headers without changing its JSON body contract", async () => {
+  const client = new ApiClient("token");
+  let result: { body: string[]; headers: Headers } | undefined;
+  await withFetch(
+    () => Promise.resolve(new Response(JSON.stringify(["report.png"]), {
+      headers: { "content-type": "application/json", "x-workspace-files-truncated": "true" },
+    })),
+    async () => {
+      result = await client.requestWithHeaders<string[]>("/api/sessions/one/files");
+    },
+  );
+  assert.ok(result);
+  assert.deepEqual(result.body, ["report.png"]);
+  assert.equal(result.headers.get("x-workspace-files-truncated"), "true");
+});
+
 test("a 401 is reported to the caller and stays distinguishable from other failures", async () => {
   let rejected = 0;
   const client = new ApiClient("stale", () => {

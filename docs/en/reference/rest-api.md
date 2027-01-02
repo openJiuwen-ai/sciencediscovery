@@ -66,7 +66,7 @@ Runner fields come from its health response. If the runner is unavailable, the A
 | `GET /api/projects/:projectId/sessions?state=active|archived|all` | none | `200`, `Session[]`; default `state=active` |
 | `POST /api/projects/:projectId/sessions` | `CreateSessionRequest` | `201`, created `Session` |
 | `GET /api/sessions/:sessionId/thinking-controls` | none | `200`, `SessionThinkingControls`: the `modes` and `efforts` the Session's effective model accepts, the same choices the composer offers |
-| `GET /api/sessions/:sessionId/files` | none | `200`, workspace-file array |
+| `GET /api/sessions/:sessionId/files` | none | `200`, workspace-file array (root/shallow files first); the response carries `X-Workspace-Files-Truncated: true` when the 500-file scan bound capped the list |
 | `POST /api/sessions/:sessionId/workspace/upload?conflict=reject|overwrite|rename` | multipart `file` field | `201`, `WorkspaceUploadResult` |
 | `POST /api/sessions/:sessionId/workspace/artifacts` | `{"path":"stats.csv","runId":"<run whose notice lists it>"}` | `201`, `ScientificArtifact` plus the new `ScientificArtifactVersion`; `turnId` is the run recorded on the file's newest revision, falling back to `runId` when that revision does not name a Session run (an aborted write, or a producer such as a paper-analysis job id or a `system` transfer), so the version appears in `artifact-outputs` under its real producer when one is known. An imported file (upload, MCP download, remote compute) answers `409 WORKSPACE_FILE_NOT_RUN_OUTPUT` |
 

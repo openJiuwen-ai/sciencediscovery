@@ -72,9 +72,18 @@ export class ApiClient {
   }
 
   async request<T>(path: string, init: RequestInit = {}): Promise<T> {
+    return (await this.requestWithHeaders<T>(path, init)).body;
+  }
+
+  /** A JSON request whose response headers the caller also needs, such as the
+   *  truncation signal beside a list whose body must stay an array. */
+  async requestWithHeaders<T>(
+    path: string,
+    init: RequestInit = {},
+  ): Promise<{ body: T; headers: Headers }> {
     const response = await fetch(path, this.decorate(init));
     if (!response.ok) throw await this.toError(response);
-    return (await response.json()) as T;
+    return { body: (await response.json()) as T, headers: response.headers };
   }
 
   /** A `fetch` whose headers are already authenticated, for callers that read

@@ -3900,6 +3900,15 @@ button.upload-card:focus-visible {
   color: #777;
 }
 
+.panel-truncation-note {
+  flex: 0 0 auto;
+  margin: -4px 0 10px;
+  padding: 0 8px;
+  color: var(--text-hint);
+  font-size: 11px;
+  line-height: 16px;
+}
+
 .panel-list-row {
   width: 100%;
   min-height: 36px;

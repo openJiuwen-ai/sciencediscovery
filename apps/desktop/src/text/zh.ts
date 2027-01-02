@@ -3180,6 +3180,7 @@ export const ZH = {
     empty: "还没有产物。",
     artifactsLoading: "正在加载产物…",
     filesEmpty: "工作区里还没有文件。",
+    filesTruncated: "文件较多，仅显示前 500 个文件，根目录和浅层文件优先。",
     /** The note beside the heading of the open session's group. */
     currentSession: "当前会话",
     /** The heading of a group whose session the app has no title for. */

@@ -170,7 +170,7 @@ export const MarkdownProse = memo(function MarkdownProse({ children, documentPat
           // 404. Everything else keeps the ordinary link.
           const filePath = workspaceMedia === undefined || href === undefined
             ? undefined
-            : resolveWorkspaceFileLink(href, workspaceMedia.has);
+            : resolveWorkspaceFileLink(href);
           if (filePath !== undefined && workspaceMedia !== undefined) {
             return (
               <button
@@ -212,10 +212,14 @@ export const MarkdownProse = memo(function MarkdownProse({ children, documentPat
             if (workspaceMedia === undefined) {
               return alt === undefined || alt === "" ? null : <span className="md-image-state">{alt}</span>;
             }
-            const path = resolved.candidates.find((candidate) => workspaceMedia.has(candidate));
-            return path === undefined
-              ? <span className="md-image-state is-error">{TEXT.markdown.imageMissing(resolved.path)}</span>
-              : <WorkspaceImage alt={alt} media={workspaceMedia} path={path} />;
+            return (
+              <WorkspaceImage
+                alt={alt}
+                fallbackPath={resolved.candidates[1]}
+                media={workspaceMedia}
+                path={resolved.path}
+              />
+            );
           }
           if (resolved.kind === "direct") {
             return <img alt={alt ?? ""} className="md-image" decoding="async" loading="lazy" src={resolved.src} />;

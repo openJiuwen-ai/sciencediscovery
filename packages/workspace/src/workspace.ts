@@ -1264,31 +1264,37 @@ const MAX_WORKSPACE_SCAN_FILES = 500;
 export async function scanWorkspaceWithStatus(workspaceRoot: string, limit = MAX_WORKSPACE_SCAN_FILES): Promise<WorkspaceScanResult> {
   await mkdir(workspaceRoot, { recursive: true });
   const files: WorkspaceFileInfo[] = [];
-
-  async function visit(directory: string, rootDirectory = false): Promise<void> {
-    if (files.length > limit) return;
+  const root = resolve(workspaceRoot);
+  // Breadth-first so shallow deliverables are listed before a dense subtree
+  // can spend the whole budget. Each directory's entries keep their sorted
+  // order, and subdirectories join the queue in that same order. The shared
+  // tooling policy still excludes known tooling directories and structural
+  // Python package-target/virtualenv directories before they cost any budget.
+  const pending: Array<{ directory: string; rootDirectory: boolean }> = [{ directory: root, rootDirectory: true }];
+  for (let index = 0; index < pending.length && files.length <= limit; index += 1) {
+    const { directory, rootDirectory } = pending[index]!;
     const entries = (await readdir(directory, { withFileTypes: true }))
       .sort((left, right) => left.name.localeCompare(right.name));
-    if (!rootDirectory && hasWorkspacePythonToolingMarker(entries.map((entry) => entry.name))) return;
+    if (!rootDirectory && hasWorkspacePythonToolingMarker(entries.map((entry) => entry.name))) continue;
     for (const entry of entries) {
       if (files.length > limit) break;
       const fullPath = resolve(directory, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) {
-        if (!isWorkspaceToolingDirectoryName(entry.name)) await visit(fullPath);
+        if (!isWorkspaceToolingDirectoryName(entry.name)) {
+          pending.push({ directory: fullPath, rootDirectory: false });
+        }
         continue;
       }
       if (!entry.isFile()) continue;
       const metadata = await stat(fullPath);
       files.push({
         modifiedAt: metadata.mtime.toISOString(),
-        path: relative(resolve(workspaceRoot), fullPath).split(sep).join("/"),
+        path: relative(root, fullPath).split(sep).join("/"),
         size: metadata.size,
       });
     }
   }
-
-  await visit(resolve(workspaceRoot), true);
   return {
     files: files.slice(0, limit),
     truncated: files.length > limit,

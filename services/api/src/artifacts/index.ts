@@ -71,6 +71,11 @@ async function workspaceFileMetadata(workspaceRoot: string, path: string): Promi
   return fileMetadata;
 }
 
+export interface WorkspaceFileListing {
+  files: WorkspaceFile[];
+  truncated: boolean;
+}
+
 /** Scans already running, so that calls arriving while one is in flight share
  *  it. The run stream asks for the file list on every event and the panel polls
  *  it on a timer; without this each caller walked the workspace and reconciled
@@ -82,16 +87,16 @@ async function workspaceFileMetadata(workspaceRoot: string, path: string): Promi
  *  write is not in. */
 const inflightWorkspaceListings = new WeakMap<
   SessionStore,
-  Map<string, { listing: Promise<WorkspaceFile[]>; startedAt: number }>
+  Map<string, { listing: Promise<WorkspaceFileListing>; startedAt: number }>
 >();
 const MAX_SHARED_LISTING_AGE_MS = 1_000;
 
-export function listWorkspaceFiles(
+export function listWorkspaceFilesWithStatus(
   store: SessionStore,
   sessionId: string,
   complete = false,
   options: { fresh?: boolean; onMutation?: () => void } = {},
-): Promise<WorkspaceFile[]> {
+): Promise<WorkspaceFileListing> {
   // Complete export scans must never reuse a bounded UI listing.
   if (complete) return readWorkspaceFiles(store, sessionId, true, options);
   // A caller that has to see a write made this instant (the terminal listing of
@@ -114,12 +119,21 @@ export function listWorkspaceFiles(
   return entry.listing;
 }
 
+export async function listWorkspaceFiles(
+  store: SessionStore,
+  sessionId: string,
+  complete = false,
+  options: { fresh?: boolean; onMutation?: () => void } = {},
+): Promise<WorkspaceFile[]> {
+  return (await listWorkspaceFilesWithStatus(store, sessionId, complete, options)).files;
+}
+
 async function readWorkspaceFiles(
   store: SessionStore,
   sessionId: string,
   complete = false,
   options: { onMutation?: () => void } = {},
-): Promise<WorkspaceFile[]> {
+): Promise<WorkspaceFileListing> {
   const baseline = store.snapshotWorkspaceFileRevisions(sessionId);
   const scan = await scanWorkspaceWithStatus(store.workspacePath(sessionId), complete ? Number.POSITIVE_INFINITY : undefined);
   const provenance = await store.reconcileWorkspaceFiles(
@@ -129,15 +143,18 @@ async function readWorkspaceFiles(
     { scanComplete: !scan.truncated, onMutation: options.onMutation },
   );
   const files = scan.files;
-  return files.map((file) => {
-    const previewKind = classifyWorkspaceFilePreview(file.path);
-    const summary = provenance.get(file.path);
-    return {
-      ...file,
-      ...(previewKind ? { previewKind } : {}),
-      ...(summary ? { provenance: summary } : {}),
-    };
-  });
+  return {
+    files: files.map((file) => {
+      const previewKind = classifyWorkspaceFilePreview(file.path);
+      const summary = provenance.get(file.path);
+      return {
+        ...file,
+        ...(previewKind ? { previewKind } : {}),
+        ...(summary ? { provenance: summary } : {}),
+      };
+    }),
+    truncated: scan.truncated,
+  };
 }
 
 /**

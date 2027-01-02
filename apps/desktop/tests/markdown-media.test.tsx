@@ -34,7 +34,6 @@ const SVG = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" wi
 
 function media(over: Partial<WorkspaceMedia> = {}): WorkspaceMedia {
   return {
-    has: () => true,
     open: () => undefined,
     read: () => Promise.resolve({ bytes: SVG, mediaType: "image/svg+xml" }),
     ...over,
@@ -62,12 +61,104 @@ describe("a workspace image in an answer (#1797)", () => {
     tree.unmount();
   });
 
-  it("says a path the workspace does not hold was not found", () => {
-    const html = renderToStaticMarkup(
-      <MarkdownProse workspaceMedia={media({ has: () => false })}>{"![架构图](figures/pillars.svg)"}</MarkdownProse>,
-    );
-    assert.ok(html.includes(TEXT.markdown.imageMissing("figures/pillars.svg")));
-    assert.equal(html.includes("<img"), false);
+  it("draws an image that the capped workspace listing does not contain", async () => {
+    const opened: string[] = [];
+    const tree = await mount("![preview](report.png)", { open: (path) => opened.push(path) });
+    const [image] = images(tree);
+    assert.ok(image, "the image is read and drawn without consulting a listing");
+    const [button] = tree.root.findAll((node) =>
+      node.type === "button" && node.props.className === "md-image-button");
+    await act(async () => { button.props.onClick(); });
+    assert.deepEqual(opened, ["report.png"]);
+    tree.unmount();
+  });
+
+  it("falls back from a missing document-relative image to the workspace root", async () => {
+    const reads: string[] = [];
+    const opened: string[] = [];
+    let tree!: ReactTestRenderer;
+    await act(async () => {
+      tree = create(
+        <MarkdownProse
+          documentPath="reports/x.md"
+          workspaceMedia={media({
+            open: (path) => opened.push(path),
+            read: (path) => {
+              reads.push(path);
+              return path === "fig.png"
+                ? Promise.resolve({ bytes: SVG, mediaType: "image/svg+xml" })
+                : Promise.reject(new ApiRequestError("not found", 404));
+            },
+          })}
+        >
+          {"![图 1](fig.png)"}
+        </MarkdownProse>,
+      );
+    });
+    const [image] = images(tree);
+    assert.ok(image, "the workspace-root candidate fills in for the missing sibling path");
+    assert.deepEqual(reads, ["reports/fig.png", "fig.png"]);
+    const [button] = tree.root.findAll((node) =>
+      node.type === "button" && node.props.className === "md-image-button");
+    await act(async () => { button.props.onClick(); });
+    assert.deepEqual(opened, ["fig.png"], "opening uses the candidate that actually resolved");
+    tree.unmount();
+  });
+
+  it("does not fall back past an unreadable document-relative candidate", async () => {
+    const reads: string[] = [];
+    let tree!: ReactTestRenderer;
+    await act(async () => {
+      tree = create(
+        <MarkdownProse
+          documentPath="reports/x.md"
+          workspaceMedia={media({
+            read: (path) => {
+              reads.push(path);
+              return Promise.reject(new ApiRequestError("unauthorized", 401));
+            },
+          })}
+        >
+          {"![图 2](fig.png)"}
+        </MarkdownProse>,
+      );
+    });
+    assert.deepEqual(reads, ["reports/fig.png"]);
+    assert.ok(JSON.stringify(tree.toJSON()).includes(TEXT.markdown.imageUnreadable("reports/fig.png")));
+    tree.unmount();
+  });
+
+  it("names the fallback candidate that failed after a document-relative 404", async () => {
+    const cases = [
+      { reason: () => new ApiRequestError("too large", 413, "FILE_TOO_LARGE"), text: TEXT.markdown.imageFailed },
+      { reason: () => new ApiRequestError("unauthorized", 401), text: TEXT.markdown.imageUnreadable },
+    ];
+    for (const item of cases) {
+      const reads: string[] = [];
+      let tree!: ReactTestRenderer;
+      await act(async () => {
+        tree = create(
+          <MarkdownProse
+            documentPath="reports/x.md"
+            workspaceMedia={media({
+              read: (path) => {
+                reads.push(path);
+                return path === "reports/fig.png"
+                  ? Promise.reject(new ApiRequestError("not found", 404))
+                  : Promise.reject(item.reason());
+              },
+            })}
+          >
+            {"![图 3](fig.png)"}
+          </MarkdownProse>,
+        );
+      });
+      assert.deepEqual(reads, ["reports/fig.png", "fig.png"]);
+      const html = JSON.stringify(tree.toJSON());
+      assert.ok(html.includes(item.text("fig.png")), "the message names the candidate that actually failed");
+      assert.equal(html.includes(item.text("reports/fig.png")), false);
+      await act(async () => { tree.unmount(); });
+    }
   });
 
   it("says a 404 was not found, instead of leaving a broken image", async () => {
@@ -117,22 +208,27 @@ describe("a workspace image in an answer (#1797)", () => {
 });
 
 describe("a file link in an answer (#1797)", () => {
-  it("opens a link to a workspace file in the panel", async () => {
+  it("opens a link to a workspace file in the panel even when it is outside the capped listing", async () => {
     const opened: string[] = [];
-    const tree = await mount("[脚本](gen_pillars.py)", { open: (path) => opened.push(path) });
+    const tree = await mount("[deck](deck.pptx)", { open: (path) => opened.push(path) });
     const [button] = tree.root.findAll((node) =>
       node.type === "button" && node.props.className === "md-file-link");
     assert.ok(button, "the link is drawn as a file link");
     await act(async () => { button.props.onClick(); });
-    assert.deepEqual(opened, ["gen_pillars.py"]);
+    assert.deepEqual(opened, ["deck.pptx"]);
     tree.unmount();
   });
 
-  it("leaves a link that is not a workspace file an ordinary link", () => {
+  it("leaves external, anchor, absolute and escaping links as ordinary links", () => {
     const html = renderToStaticMarkup(
-      <MarkdownProse workspaceMedia={media()}>{"[论文](https://example.com/paper)"}</MarkdownProse>,
+      <MarkdownProse workspaceMedia={media()}>
+        {"[论文](https://example.com/paper)\n\n[章节](#section)\n\n[绝对](/abs/path)\n\n[越界](../outside.txt)"}
+      </MarkdownProse>,
     );
     assert.ok(html.includes('href="https://example.com/paper"'));
+    assert.ok(html.includes('href="#section"'));
+    assert.ok(html.includes('href="/abs/path"'));
+    assert.ok(html.includes('href="../outside.txt"'));
     assert.equal(html.includes("md-file-link"), false);
   });
 });

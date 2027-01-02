@@ -55,6 +55,8 @@ interface Props {
   /** Whether one or more Session artifact catalog reads are still in flight. */
   artifactsLoading?: boolean;
   files: WorkspaceFile[];
+  /** Whether the server capped the listing at its scan bound. */
+  filesTruncated?: boolean;
   /** Leaves a child's or a tool's record for the panel's own groups. It is the
    *  way out of the mode `subagent` and `tool` open. */
   onCloseDetail: () => void;
@@ -553,6 +555,7 @@ export function WorkspacePanel({
   activeGroup,
   artifactsLoading = false,
   files,
+  filesTruncated = false,
   onCloseDetail,
   onCollapse,
   escapeStandDown = false,
@@ -1120,6 +1123,9 @@ export function WorkspacePanel({
                   placeholder={TEXT.workspace.searchFiles}
                   value={fileQuery}
                 />
+                {filesTruncated ? (
+                  <div className="panel-truncation-note" role="status">{TEXT.workspace.filesTruncated}</div>
+                ) : null}
                 {files.length === 0 ? (
                   <div className="panel-empty">{TEXT.workspace.filesEmpty}</div>
                 ) : shownTree === undefined ? (

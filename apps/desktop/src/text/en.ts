@@ -3148,6 +3148,7 @@ export const EN: Text = {
     empty: "No artifacts yet.",
     artifactsLoading: "Loading artifacts...",
     filesEmpty: "No files in the workspace yet.",
+    filesTruncated: "Many files here; only the first 500 are listed, with root and shallow files shown first.",
     /** The heading over the open Session's group of artifacts. */
     currentSession: "Current session",
     /** The heading of a group whose Session the app has no title for. */

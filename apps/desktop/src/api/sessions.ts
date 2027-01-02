@@ -328,8 +328,31 @@ export function cancelCurrentRun(client: ApiClient, sessionId: string): Promise<
   );
 }
 
-export function listWorkspaceFiles(client: ApiClient, sessionId: string): Promise<WorkspaceFile[]> {
-  return client.request<WorkspaceFile[]>(`/api/sessions/${encodeURIComponent(sessionId)}/files`);
+/** A Session workspace listing and whether the server capped it. The array
+ *  stays the same; only the truncation flag travels beside it. */
+export interface WorkspaceFileListing {
+  files: WorkspaceFile[];
+  truncated: boolean;
+}
+
+const WORKSPACE_FILES_TRUNCATED_HEADER = "x-workspace-files-truncated";
+
+export async function listWorkspaceFilesWithStatus(
+  client: ApiClient,
+  sessionId: string,
+): Promise<WorkspaceFileListing> {
+  const path = `/api/sessions/${encodeURIComponent(sessionId)}/files`;
+  // Older clients and test doubles only implement request; a missing header is
+  // an untruncated listing, never an error.
+  if (typeof client.requestWithHeaders === "function") {
+    const { body, headers } = await client.requestWithHeaders<WorkspaceFile[]>(path);
+    return { files: body, truncated: headers.get(WORKSPACE_FILES_TRUNCATED_HEADER) === "true" };
+  }
+  return { files: await client.request<WorkspaceFile[]>(path), truncated: false };
+}
+
+export async function listWorkspaceFiles(client: ApiClient, sessionId: string): Promise<WorkspaceFile[]> {
+  return (await listWorkspaceFilesWithStatus(client, sessionId)).files;
 }
 
 export function listArtifacts(client: ApiClient, sessionId: string): Promise<ScientificArtifact[]> {

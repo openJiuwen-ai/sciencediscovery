@@ -127,23 +127,18 @@ export function resolveWorkspaceImageSource(source: string, documentPath?: strin
 /**
  * The workspace file a link names, when it names one.
  *
- * Only a relative destination that resolves inside the workspace and is in the
- * listing right now counts; everything else keeps the ordinary link behaviour,
- * because a link to a file that is not there would open an error, and a link
- * that is not about a file at all (a page, an anchor) must stay a link.
+ * Any relative destination that resolves inside the workspace counts: a capped
+ * listing cannot prove a file absent, and opening the path lets the panel's
+ * own read report a real 404. A page, anchor, scheme, root-relative path or a
+ * path that climbs out keeps the ordinary link behaviour.
  */
-export function resolveWorkspaceFileLink(
-  href: string,
-  exists: (path: string) => boolean,
-): string | undefined {
+export function resolveWorkspaceFileLink(href: string): string | undefined {
   const value = href.trim();
   if (value === "" || value.startsWith("#")) return undefined;
   if (/^[a-z][a-z\d+.-]*:/i.test(value)) return undefined;
   const raw = value.split(/[?#]/, 1)[0]?.trim() ?? "";
   if (raw.startsWith("/")) return undefined;
-  const path = workspacePathOf(raw);
-  if (path === undefined || !exists(path)) return undefined;
-  return path;
+  return workspacePathOf(raw);
 }
 
 /**
@@ -151,7 +146,7 @@ export function resolveWorkspaceFileLink(
  *
  * react-markdown normalizes a destination before a custom renderer sees it, so
  * a name with a space or a non-ASCII character arrives percent-encoded
- * (`figures/plot%20one.png`). The listing holds the real name, so the
+ * (`figures/plot%20one.png`). The workspace holds the real name, so the
  * encoding is undone here; a stray `%` that is not an escape stays part of the
  * name. The `..` rejection happens after decoding, so `%2e%2e` cannot climb
  * out either.
@@ -244,8 +239,6 @@ export function settleWorkspaceRead<T>(
 
 /** One workspace file's bytes, read with the caller's authenticated client. */
 export interface WorkspaceMedia {
-  /** Whether the workspace holding these files has this path right now. */
-  has: (path: string) => boolean;
   /** Open one in the right panel, where files are read. */
   open: (path: string) => void;
   /** Read one's bytes; the caller scopes the read to the Session. */
