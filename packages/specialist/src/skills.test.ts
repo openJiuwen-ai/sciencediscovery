@@ -10,7 +10,7 @@ import type { SkillHubRelease } from "@sciencediscovery/schema";
 import { sha256 } from "@sciencediscovery/cas";
 import { strToU8, zipSync } from "fflate";
 import { markdownResourceTargets, validateSkillSourceMetadata } from "./skill-markdown.js";
-import { packageFromUpload, SkillCatalog, SkillCatalogError, validateSkillPackage } from "./skills.js";
+import { packageFromUpload, SKILL_LIMITS, SkillCatalog, SkillCatalogError, validateSkillPackage } from "./skills.js";
 
 function packageWithDescription(frontmatter: string): Map<string, Buffer> {
   return new Map([["SKILL.md", Buffer.from(`---\nname: description-check\n${frontmatter}\n---\n\nFollow the instructions.\n`)]]);
@@ -160,6 +160,100 @@ test("several top-level directories are refused as several package roots", () =>
     "beta/SKILL.md": strToU8("---\nname: beta\ndescription: Two.\n---\n"),
   });
   assert.deepEqual(refusal.skillRefusal, { reason: "several-roots" });
+});
+
+/** A deflate ZIP whose local and central headers all claim a tiny
+ *  uncompressed size, so inspectZip() accepts the archive while the real
+ *  inflated stream is what a bomb hides. */
+function zipWithLiedSizes(files: Record<string, Uint8Array>, declaredSize = 16): Buffer {
+  const archive = Buffer.from(zipSync(files));
+  let offset = 0;
+  while (offset + 30 <= archive.length && archive.readUInt32LE(offset) === 0x04034b50) {
+    const compressedSize = archive.readUInt32LE(offset + 18);
+    const nameLength = archive.readUInt16LE(offset + 26);
+    const extraLength = archive.readUInt16LE(offset + 28);
+    archive.writeUInt32LE(declaredSize, offset + 22);
+    offset += 30 + nameLength + extraLength + compressedSize;
+  }
+  let eocd = archive.length - 22;
+  while (eocd >= 0 && archive.readUInt32LE(eocd) !== 0x06054b50) eocd -= 1;
+  assert.ok(eocd >= 0, "the ZIP has an end-of-central-directory record");
+  let central = archive.readUInt32LE(eocd + 16);
+  while (central + 46 <= archive.length && archive.readUInt32LE(central) === 0x02014b50) {
+    const nameLength = archive.readUInt16LE(central + 28);
+    const extraLength = archive.readUInt16LE(central + 30);
+    const commentLength = archive.readUInt16LE(central + 32);
+    archive.writeUInt32LE(declaredSize, central + 24);
+    central += 46 + nameLength + extraLength + commentLength;
+  }
+  return archive;
+}
+
+function refusalOfArchive(archive: Buffer): { code?: string; message?: string; skillRefusal?: unknown } {
+  try {
+    packageFromUpload("bomb.zip", archive);
+  } catch (error) {
+    return error as { code?: string; message?: string; skillRefusal?: unknown };
+  }
+  throw new Error("the archive was accepted");
+}
+
+test("a lied-header deflate bomb keeps the resource-byte refusal instead of becoming a malformed ZIP", () => {
+  const archive = zipWithLiedSizes({
+    "bomb/SKILL.md": strToU8("---\nname: bomb\ndescription: Bomb.\n---\n\nBody.\n"),
+    "bomb/references/bomb.bin": new Uint8Array(SKILL_LIMITS.resourceBytes + 512 * 1024),
+  });
+  const refusal = refusalOfArchive(archive);
+  assert.equal(refusal.code, "PAYLOAD_TOO_LARGE");
+  const detail = refusal.skillRefusal as { actual?: number; cap?: number; limit?: string; path?: string; reason?: string };
+  assert.equal(detail.reason, "too-large");
+  assert.equal(detail.limit, "resource-bytes");
+  assert.equal(detail.cap, SKILL_LIMITS.resourceBytes);
+  assert.equal(detail.path, "bomb/references/bomb.bin");
+  assert.ok((detail.actual ?? 0) > SKILL_LIMITS.resourceBytes, `actual ${detail.actual} exceeds the cap`);
+});
+
+test("a lied-header deflate archive keeps the extracted-byte refusal across entries", () => {
+  const files: Record<string, Uint8Array> = {
+    "bomb/SKILL.md": strToU8("---\nname: bomb\ndescription: Bomb.\n---\n\nBody.\n"),
+  };
+  // Each entry sits exactly at the per-file cap so only the archive total can
+  // trip: SKILL.md's own bytes plus the five at-cap entries cross the archive
+  // cap while every individual file stays within resourceBytes.
+  for (let index = 0; index < 5; index += 1) {
+    files[`bomb/references/part-${index}.bin`] = new Uint8Array(SKILL_LIMITS.resourceBytes);
+  }
+  const refusal = refusalOfArchive(zipWithLiedSizes(files));
+  assert.equal(refusal.code, "PAYLOAD_TOO_LARGE");
+  const detail = refusal.skillRefusal as { actual?: number; cap?: number; limit?: string; reason?: string };
+  assert.equal(detail.reason, "too-large");
+  assert.equal(detail.limit, "extracted-bytes");
+  assert.equal(detail.cap, SKILL_LIMITS.extractedBytes);
+  assert.ok((detail.actual ?? 0) > SKILL_LIMITS.extractedBytes, `actual ${detail.actual} exceeds the cap`);
+});
+
+/** Deterministic pseudo-random bytes that deflate cannot shrink below the
+ *  64 KiB archive feed chunk. */
+function incompressibleBytes(length: number): Uint8Array {
+  const bytes = new Uint8Array(length);
+  let state = 0x12345678;
+  for (let index = 0; index < length; index += 1) {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    bytes[index] = state >>> 24;
+  }
+  return bytes;
+}
+
+test("a valid archive larger than the extraction feed chunk imports with its exact bytes", () => {
+  const resource = incompressibleBytes(200 * 1024);
+  const archive = Buffer.from(zipSync({
+    "valid-large/SKILL.md": strToU8("---\nname: valid-large\ndescription: Valid large archive.\n---\n\nBody.\n"),
+    "valid-large/references/large.bin": resource,
+  }));
+  assert.ok(archive.length > 64 * 1024, `compressed archive ${archive.length} spans extraction chunks`);
+  const loaded = packageFromUpload("valid-large.zip", archive);
+  assert.equal(loaded.files.size, 2);
+  assert.deepEqual(loaded.files.get("references/large.bin"), Buffer.from(resource));
 });
 
 /** The SKILL.md of a package as the Skill hub serves one. */
