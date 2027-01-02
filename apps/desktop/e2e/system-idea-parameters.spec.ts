@@ -42,6 +42,17 @@ async function openParameters(page: Page) {
 test.describe("Idea Tree session parameters in Desktop", {
   tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"],
 }, () => {
+  // This fixture runs the real API without an Evolve sidecar, so the real
+  // `/api/evolve/status` answers `not_initialized`. The parameters card probes
+  // readiness fail-closed and hides its fields unless Evolve is ready; these
+  // cases edit stored parameters, so answer the probe as a local sidecar would.
+  test.beforeEach(async ({ page }) => {
+    await page.route("**/api/evolve/status", async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      await route.fulfill({ status: 200, json: { state: "ready", canInitialize: true } });
+    });
+  });
+
   test("a conversation override persists across restart and clearing it restores live inheritance", async ({ page, product, workspace }) => {
     const global = await product.api(globalPath, { maxDepth: 4 }, "PUT");
     const a = sessionPath(workspace.sessionId);
