@@ -1487,10 +1487,11 @@ test("a stop the coordinator refuses puts 立即审查 back and re-reads the que
   await page.getByRole("button", { name: "会话设置" }).click();
   const menu = page.locator(".session-menu");
 
-  // Start one here: its queue entry is what makes the row a stop. Starting
-  // closes the menu, so it has to be reopened before the stop row exists.
+  // Start one here: its queue entry is what makes the row a stop. The
+  // Composer stays mounted across the landing flip (#3156), so starting a
+  // review leaves the menu open and the stop row replaces the start row in
+  // place; reopening with 会话设置 would only toggle it closed.
   await menu.getByRole("button", { name: "立即审查" }).click();
-  await page.getByRole("button", { name: "会话设置" }).click();
   const running = page.locator(".session-menu");
   await expect(running.getByRole("button", { name: "停止审查" })).toBeVisible();
 
