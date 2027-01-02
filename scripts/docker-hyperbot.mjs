@@ -44,7 +44,6 @@ try {
     apiEnv = {
       ...process.env,
       ...await hyperbot.ready,
-      SCIENCE_AGENT_HYPERBOT_CONNECTION_MANAGED: "1",
     };
   }
   if (!stopping) {

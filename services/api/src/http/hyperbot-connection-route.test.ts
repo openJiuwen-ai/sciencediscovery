@@ -12,6 +12,7 @@
 // limitations under the License.
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdir, stat } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { resolve } from "node:path";
@@ -94,6 +95,7 @@ test("an unconfigured Hyperbot backend starts, reports its missing fields and ac
   assert.equal(saved.status, 200);
   const savedBody = await saved.json() as Record<string, unknown>;
   assert.equal(savedBody.configured, true);
+  assert.equal(savedBody.managed, undefined);
   assert.deepEqual(savedBody.missing, []);
   assert.ok(!JSON.stringify(savedBody).includes(token), "the token is never returned");
 
@@ -113,4 +115,40 @@ test("an unconfigured Hyperbot backend starts, reports its missing fields and ac
   });
   assert.equal(invalid.status, 400);
   assert.match((await invalid.json() as { error: string }).error, /HTTPS or loopback/);
+});
+
+test("a bundled Hyperbot connection reports managed status and rejects edits", async (context) => {
+  const env = {
+    SCIENCE_AGENT_EXECUTOR: "hyperbot",
+    SCIENCE_AGENT_HYPERBOT_CONNECTION_MANAGED: "1",
+    SCIENCE_AGENT_HYPERBOT_URL: "http://127.0.0.1:30857",
+    SCIENCE_AGENT_HYPERBOT_TOKEN: randomUUID(),
+    SCIENCE_AGENT_HYPERBOT_GATEWAY_TOKEN: randomUUID(),
+    SCIENCE_AGENT_HYPERBOT_MODEL_ROUTE: "science-gateway",
+  };
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key];
+    process.env[key] = value;
+    context.after(() => {
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    });
+  }
+  const { origin, headers, root } = await listen(context);
+  const url = `${origin}/api/hyperbot/connection`;
+  const response = await fetch(url, { headers });
+  assert.equal(response.status, 200);
+  const status = await response.json() as Record<string, unknown>;
+  assert.equal(status.managed, true);
+  assert.equal(status.configured, true);
+  assert.deepEqual(status.missing, []);
+  assert.equal(status.token, undefined);
+  assert.equal(status.gatewayToken, undefined);
+
+  const update = await fetch(url, {
+    method: "PUT", headers, body: JSON.stringify({ url: "https://external.example.test" }),
+  });
+  assert.equal(update.status, 409);
+  assert.doesNotMatch(await update.text(), /Docker/i);
+  await assert.rejects(stat(resolve(root, "hyperbot", "connection.json")), { code: "ENOENT" });
 });

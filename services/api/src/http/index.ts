@@ -2841,7 +2841,7 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
           throw new ApiStatusError(409, "Hyperbot connection settings apply only when the Hyperbot backend is selected");
         }
         if (isManagedHyperbotConnection()) {
-          throw new ApiStatusError(409, "The bundled Hyperbot connection is managed by the Docker container");
+          throw new ApiStatusError(409, "The bundled Hyperbot connection is managed automatically and cannot be edited");
         }
         const body = await readJson<Record<string, unknown>>(request);
         if (body === null || typeof body !== "object" || Array.isArray(body)) {

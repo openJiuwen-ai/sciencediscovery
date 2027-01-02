@@ -118,6 +118,7 @@ export async function startBundledHyperbot({ home, repositoryRoot, directory, py
   ]).then((address) => ({
     ...bridge,
     SCIENCE_AGENT_HYPERBOT_URL: address,
+    SCIENCE_AGENT_HYPERBOT_CONNECTION_MANAGED: "1",
     SCIENCE_AGENT_HYPERBOT_TOKEN: token,
     SCIENCE_AGENT_HYPERBOT_BOT_ID: botId,
     SCIENCE_AGENT_HYPERBOT_SKILLS_STATE: join(directory, "skills-state.json"),
