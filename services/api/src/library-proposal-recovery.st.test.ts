@@ -8,9 +8,10 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { CommitSkillLibraryVersionResult, SkillLibrary, SkillLibraryUpdateProposal, PublishSkillLibraryUpdateProposalResult, PublishSkillLibraryUpdateProposalsResult } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
+import { ownedHttp } from "./http.fixture.js";
 
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "os:linux", "arch:amd64", "arch:arm64", "status:external", "model:mock", "fixture:privileged"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "os:linux", "arch:amd64", "arch:arm64", "status:external", "model:mock", "fixture:privileged"] });
 async function until<T>(read: () => Promise<T>, accepts: (value: T) => boolean, description: string) {
   const deadline = Date.now() + 30_000;
   do { const value = await read(); if (accepts(value)) { return value; } await new Promise(done => setTimeout(done, 20)); } while (Date.now() < deadline);
@@ -49,7 +50,7 @@ os.close(fd)
 
 test("R2-SVC-025 actual public proposal publish recovers committed head after kernel-denied receipt write without duplicate versions", { timeout: 180_000 }, async context => {
   assert.equal(process.getuid?.(), 0, "real fanotify permission events require root CAP_SYS_ADMIN");
-  const api = await apiFixture(context);
+  const api = await agentApiFixture(context, { model: "owned-library-model", token: "owned-library-token" });
   const packageBody = (id: string) => ({ files: [{ path: "SKILL.md", content: `---\nname: ${id}\ndescription: Owned proposal publication recovery fixture.\n---\n\nUse the owned ${id} workflow.\n` }] });
   const create = async (id: string) => {
     assert.equal((await api.json("/api/skill-libraries", { id, name: id }, "POST")).status, 201);

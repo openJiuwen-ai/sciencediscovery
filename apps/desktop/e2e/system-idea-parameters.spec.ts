@@ -24,11 +24,25 @@ import { test, expect } from "./system-fixture.js";
 const globalPath = "/api/settings/idea-tree";
 const sessionPath = (id: string) => `/api/sessions/${id}`;
 
-async function selectSession(page: Page, title: string) {
+async function selectSession(page: Page, title: string, sessionId?: string) {
   const showSidebar = page.getByRole("button", { name: "Show sidebar", exact: true });
   if (await showSidebar.isVisible()) await showSidebar.click();
-  await page.locator(".side-session").filter({ hasText: title }).click();
-  await expect(page.locator(".task-head-title")).toHaveText(title);
+  const row = page.locator(".side-session").filter({ hasText: title });
+  const activeRow = page.locator(".side-row.is-active .side-session-name");
+  const activeTitle = (await activeRow.count()) > 0 ? await activeRow.first().textContent() : null;
+  if (activeTitle?.trim() !== title) {
+    const loaded = sessionId
+      ? page.waitForResponse(
+          (response) =>
+            response.request().method() === "GET" &&
+            new URL(response.url()).pathname === `/api/sessions/${encodeURIComponent(sessionId)}` &&
+            response.ok(),
+        )
+      : undefined;
+    await row.click();
+    if (loaded) await loaded;
+  }
+  await expect(page.locator(".side-row.is-active .side-session-name")).toHaveText(title);
 }
 
 async function openParameters(page: Page) {
@@ -49,7 +63,7 @@ test.describe("Idea Tree session parameters in Desktop", {
     const b = await product.api(`/api/projects/${workspace.id}/sessions`, { title: "Research using defaults" });
     const pins = async (path: string) => (await product.api(`${path}/settings`)).overrides?.ideaTreeOverride;
 
-    await selectSession(page, "Research with its own settings");
+    await selectSession(page, "Research with its own settings", workspace.sessionId);
     let dialog = await openParameters(page);
     await expect(dialog.getByRole("spinbutton", { name: "Maximum depth" })).toHaveValue("4");
     await dialog.getByRole("spinbutton", { name: "Maximum depth" }).fill("7");
@@ -61,12 +75,12 @@ test.describe("Idea Tree session parameters in Desktop", {
 
     await product.restartApi();
     await page.reload();
-    await selectSession(page, "Research using defaults");
+    await selectSession(page, "Research using defaults", b.id);
     dialog = await openParameters(page);
     await expect(dialog.getByRole("spinbutton", { name: "Maximum depth" })).toHaveValue("4");
     await expect(dialog.getByRole("note")).toHaveCount(0);
     await dialog.getByRole("button", { name: "Cancel", exact: true }).last().click();
-    await selectSession(page, "Research with its own settings");
+    await selectSession(page, "Research with its own settings", workspace.sessionId);
     dialog = await openParameters(page);
     await expect(dialog.getByRole("spinbutton", { name: "Maximum depth" })).toHaveValue("7");
     await expect(dialog.getByRole("note")).toContainText("pins some parameters");
@@ -85,7 +99,7 @@ test.describe("Idea Tree session parameters in Desktop", {
     const a = sessionPath(workspace.sessionId);
     await product.api(a, { title: "Research with a depth pin", ideaTreeOverride: { maxDepth: 7 } }, "PATCH");
     const before = await product.api(globalPath, { maxDepth: 4, maxNodes: 20 }, "PUT");
-    await selectSession(page, "Research with a depth pin");
+    await selectSession(page, "Research with a depth pin", workspace.sessionId);
     const dialog = await openParameters(page);
     const depth = dialog.getByRole("spinbutton", { name: "Maximum depth" });
     const nodes = dialog.getByRole("spinbutton", { name: "Maximum nodes" });
@@ -117,7 +131,7 @@ test.describe("Idea Tree session parameters in Desktop", {
     const a = sessionPath(workspace.sessionId);
     await product.api(a, { title: "Research with a pending draft" }, "PATCH");
     await product.api(globalPath, { maxDepth: 4 }, "PUT");
-    await selectSession(page, "Research with a pending draft");
+    await selectSession(page, "Research with a pending draft", workspace.sessionId);
     const composer = page.locator(".composer");
     const objective = "Compare two methods on a small synthetic dataset.";
     await composer.getByRole("textbox").fill(objective);

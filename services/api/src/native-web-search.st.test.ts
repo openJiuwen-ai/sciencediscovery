@@ -1,11 +1,13 @@
 import { requireValue } from "../../../test/helpers/st-assertions.js";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "tier:l2", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+import { currentTest } from "../../../test/support/tagged/context.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "tier:l2", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { CasStore } from "@sciencediscovery/cas";
 import type { PermissionAuthorization, PermissionRequest, SessionRun, SessionUsageSummary, WebInvocation, WebSettings, WebUsageSummary } from "@sciencediscovery/schema";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 import { modelToolText } from "../../../test/helpers/swarm-model-result.fixture.js";
 import { ownedNativeSearch, readNativeWebAudit, readNativeWebCache } from "./native-web.fixture.js";
 
@@ -17,7 +19,7 @@ test("R2-CAPI-024 Swarm with ScienceDiscovery web tools preserves HTTP fallback,
     else process.env.SCIENCE_AGENT_JIUWENSWARM_TOOLS = previousTools;
   });
   const upstream = await ownedNativeSearch(context);
-  const f = await nativeArtifactFixture(context);
+  const f = await agentArtifactFixture(context);
   const { api, sessionId } = f;
   const query = "owned native durable search";
   const json = async <T>(path: string): Promise<T> => { const response = await api.request(path); assert.equal(response.status, 200, await response.clone().text()); return await response.json() as T; };
@@ -30,7 +32,7 @@ test("R2-CAPI-024 Swarm with ScienceDiscovery web tools preserves HTTP fallback,
   });
   assert.equal(updatedSettings.status, 200, await updatedSettings.text());
   const settings = await json<{ backend: string; providers: Array<{ provider: string; hasApiKey: boolean }> }>("/api/web/settings");
-  assert.equal(settings.backend, "jiuwenswarm"); assert.equal(settings.providers.find(row => row.provider === "tavily")!.hasApiKey, true);
+  assert.equal(settings.backend, currentTest()?.entry.backend); assert.equal(settings.providers.find(row => row.provider === "tavily")!.hasApiKey, true);
   const usage = () => json<WebUsageSummary>("/api/web/usage");
   const authorizations = () => json<PermissionAuthorization[]>(`/api/sessions/${sessionId}/permission-authorizations`);
   const cas = new CasStore(api.root);
@@ -39,7 +41,9 @@ test("R2-CAPI-024 Swarm with ScienceDiscovery web tools preserves HTTP fallback,
   const search = async (decision: "allow_once" | "deny", forceRefresh = false) => {
     const beforeWire = upstream.wire.length; const beforeAudit = readNativeWebAudit(api.root);
     const beforeUsage = await usage(); const beforeAuthorization = (await authorizations()).length;
-    f.planned.push({ name: "web_search", arguments: { query } });
+    const modelCallId = randomUUID();
+    const requestStart = f.modelRequests.length;
+    f.planned.push({ id: modelCallId, name: "web_search", arguments: { query } });
     const started = await api.json(`/api/sessions/${sessionId}/runs`, { content: "Search the owned public observation.", webForceRefresh: forceRefresh }, "POST");
     assert.equal(started.status, 201, await started.clone().text()); const run = await started.json() as SessionRun; runIds.push(run.id);
     const status = () => json<SessionRun>(`/api/sessions/${sessionId}/runs/${run.id}`);
@@ -62,9 +66,10 @@ test("R2-CAPI-024 Swarm with ScienceDiscovery web tools preserves HTTP fallback,
     type ToolEnd = { event: { type: string; trace?: { name: string; id: string; status: string; preview?: string; details?: { invocation?: WebInvocation } }; message?: { modelContext: Array<{ role: string; tool_call_id?: string; content: string }> } } };
     const events = await json<ToolEnd[]>(`/api/sessions/${sessionId}/runs/${run.id}/events`);
     const output = events.filter(row => row.event.type === "tool.completed" && row.event.trace?.name === "web_search"); assert.equal(output.length, 1);
-    const messages = f.modelRequests.at(-1)?.messages as Array<{ role: string; tool_call_id?: string; content: string }> | undefined;
-    const toolMessage = messages?.find(row => row.role === "tool" && row.tool_call_id === request.toolCallId);
-    assert.ok(toolMessage, "the actual Swarm model request must contain this tool receipt");
+    const messages = f.modelRequests.slice(requestStart).flatMap(request =>
+      request.messages as Array<{ role: string; tool_call_id?: string; content: string }>);
+    const toolMessage = messages.findLast(row => row.role === "tool" && row.tool_call_id === modelCallId);
+    assert.ok(toolMessage, "The provider must receive the receipt for its original tool call ID");
     if (decision === "deny") {
       assert.equal(requireValue(requireValue(output[0], "output[0]").event.trace, "output[0].event.trace").status, "failed"); assert.match(toolMessage.content, /Permission denied|rejected|拒绝/i);
       assert.equal(upstream.wire.length, beforeWire); assert.deepEqual(readNativeWebAudit(api.root), beforeAudit); assert.deepEqual(await usage(), beforeUsage);

@@ -13,7 +13,7 @@ import { createRunnerServer, EnvironmentStore, KernelManager } from "@sciencedis
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { apiFixture, ownedHttp } from "./http.fixture.js";
 
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock", "status:external"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap", "model:mock", "status:external"] });
 // Tagged collection requires a static timeout. Allow 600s for a cold starter
 // outside CI and keep the original 300s for real kernel execution and cleanup.
 test("R2-HTTP-RUN-002 Project DELETE attempts every real persistent kernel cleanup despite health503 and logs a failed teardown", { timeout: 900_000 }, async context => {

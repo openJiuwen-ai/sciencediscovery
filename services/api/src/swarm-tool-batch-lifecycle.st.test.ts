@@ -4,15 +4,16 @@
 import assert from "node:assert/strict";
 import type { ScientificArtifact, SessionRun, SessionRunEvent } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 import { nativeArtifactFixture } from "./native-artifact.fixture.js";
 import { modelToolText } from "../../../test/helpers/swarm-model-result.fixture.js";
 import { selectLoopGuardReceipts } from "../../../test/helpers/swarm-loop-guard-receipts.js";
 
-const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+const { test } = createTest(import.meta.url, { runtimeCaseTags: true,
+  tags: ["category:st", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
-type Fixture = Awaited<ReturnType<typeof nativeArtifactFixture>>;
+type Fixture = Awaited<ReturnType<typeof agentArtifactFixture>>;
 type Tool = Exclude<Fixture["planned"][number], unknown[]>;
 type ToolMessage = { role: "tool"; content: string; tool_call_id: string };
 const call = (name: string, args: Record<string, unknown>, id?: string): Tool => ({ name, arguments: args, id });
@@ -55,10 +56,10 @@ function warningCounts(messages: ToolMessage[]): number[] {
     .map(row => JSON.parse(row.content).warning.count as number).sort((left, right) => left - right);
 }
 
-const fixture = (t: Parameters<typeof nativeArtifactFixture>[0]) =>
-  nativeArtifactFixture(t, {}, undefined, undefined, { discoverDeferredTools: true });
+const fixture = (t: Parameters<typeof agentArtifactFixture>[0]) =>
+  agentArtifactFixture(t);
 
-test("an exclusive artifact copy separates read batches so a later read can see newly published bytes", async t => {
+test("an exclusive artifact copy separates read batches so a later read can see newly published bytes", { tags: ["agent:required"] }, async t => {
   const f = await fixture(t);
   const saved = await sourceArtifact(f, "batch-reference.txt", "Recorded source bytes 范例\n");
   const destination = "batch-copy.txt";
@@ -70,7 +71,7 @@ test("an exclusive artifact copy separates read batches so a later read can see 
   assert.equal(await (await file(f, destination)).text(), messages[2]!.content);
 });
 
-test("an exclusive copy conflict preserves the existing path and subsequent reads in the same model batch", async t => {
+test("an exclusive copy conflict preserves the existing path and subsequent reads in the same model batch", { tags: ["agent:required"] }, async t => {
   const f = await fixture(t);
   const saved = await sourceArtifact(f, "alternate.txt", "Alternative result");
   const destination = await f.upload("kept.txt", "Published first result");
@@ -81,8 +82,8 @@ test("an exclusive copy conflict preserves the existing path and subsequent read
   assert.equal(await (await file(f, destination)).text(), messages[1]!.content);
 });
 
-test("a batch exceeding the rolling reader pool returns every result in the provider's declared order", async t => {
-  const f = await nativeArtifactFixture(t);
+test("a batch exceeding the rolling reader pool returns every result in the provider's declared order", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
   const data = Array.from({ length: 13 }, (_, index) => ({
     id: `measure-${index + 100}`, name: `result-${index}.txt`, text: `Reading number ${index + 1}`,
   }));
@@ -92,7 +93,40 @@ test("a batch exceeding the rolling reader pool returns every result in the prov
   assert.deepEqual(messages.map(row => [row.tool_call_id, row.content]), submitted.map(row => [row.id, row.text]));
 });
 
-test("invalid provider tool arguments withhold the batch and a corrected sibling read proceeds", async t => {
+test("an unknown tool receives a distinct result before the following known tool succeeds", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
+  const kept = await f.upload("known-data.txt", "Known public output");
+  const { messages } = await batch(f, [call("read_experiment_placeholder", {}, "unknown"), readFile(kept, "known")]);
+  const diagnostic = "Ability not found in resource_mgr: read_experiment_placeholder";
+  assert.deepEqual(messages.map(row => [row.tool_call_id, row.content]), [
+    ["unknown", diagnostic], ["known", "Known public output"],
+  ]);
+});
+
+test("the loop guard recognizes equivalent argument objects received in different wire key order", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
+  const path = await f.upload("canonical-input.txt", "First line\nSecond line");
+  const calls = Array.from({ length: 10 }, (_, index) =>
+    call("read_file", index % 2 ? { offset: 1, limit: 1, path } : { path, limit: 1, offset: 1 }, `normalized-${index}`));
+  const { messages } = await batch(f, calls);
+  assert.deepEqual(warningCounts(messages), [10]);
+  assert.equal(messages.filter(row => row.content.includes("First line")).length, 9);
+});
+
+test("advancing to a new actual run resets the prior run's tool-loop counters", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
+  const path = await f.upload("new-run-control.txt", "Stable project marker.");
+  const first = await batch(f, Array.from({ length: 10 }, (_, index) => readFile(path, `first-${index}`)),
+    "Inspect the file as part of the first run.");
+  assert.deepEqual(warningCounts(first.messages), [10]);
+  const second = await batch(f, [readFile(path, "fresh")], "Carry out a later independent check of the same file.");
+  assert.notEqual(first.admitted.id, second.admitted.id);
+  assert.equal(second.messages[0]!.content, "Stable project marker.");
+  const result = await body<SessionRun[]>(await f.api.request(`/api/sessions/${f.sessionId}/runs`), 200);
+  assert.deepEqual(new Set(result.map(run => run.id)), new Set([first.admitted.id, second.admitted.id]));
+});
+
+test("invalid provider tool arguments withhold the batch and a corrected sibling read proceeds", { tags: ["swarm:required"] }, async t => {
   const f = await nativeArtifactFixture(t);
   const header = await f.upload("valid.txt", "Supported observation");
   const invalid: Tool = { ...readFile(header, "partial-json"), rawArguments: '{"path":' };
@@ -105,7 +139,7 @@ test("invalid provider tool arguments withhold the batch and a corrected sibling
   assert.deepEqual(messages.map(row => [row.tool_call_id, row.content]), [["corrected-json", "Supported observation"]]);
 });
 
-test("a legacy retired tool name gets migration guidance in the model response and does not run", async t => {
+test("a legacy retired tool name gets migration guidance in the model response and does not run", { tags: ["swarm:required"] }, async t => {
   const f = await nativeArtifactFixture(t);
   const existing = await f.upload("notes.txt", "Ordinary project note");
   f.planned.push([call("run_python", { code: "2 + 2" }, "legacy"), readFile(existing, "normal")]);
@@ -117,18 +151,8 @@ test("a legacy retired tool name gets migration guidance in the model response a
   assert.equal(f.modelRequests.length, 3);
 });
 
-test("an unknown tool receives a distinct result before the following known tool succeeds", async t => {
+test("duplicate provider tool IDs reject the full batch before either write can affect the workspace", { tags: ["swarm:required"] }, async t => {
   const f = await nativeArtifactFixture(t);
-  const kept = await f.upload("known-data.txt", "Known public output");
-  const { messages } = await batch(f, [call("read_experiment_placeholder", {}, "unknown"), readFile(kept, "known")]);
-  const diagnostic = "Ability not found in resource_mgr: read_experiment_placeholder";
-  assert.deepEqual(messages.map(row => [row.tool_call_id, row.content]), [
-    ["unknown", diagnostic], ["known", "Known public output"],
-  ]);
-});
-
-test("duplicate provider tool IDs reject the full batch before either write can affect the workspace", async t => {
-  const f = await fixture(t);
   const saved = await sourceArtifact(f, "matching-evidence.txt", "One durable value");
   f.planned.push([copy(saved, "blocked-copy.txt", "repeated-id"), copy(saved, "blocked-other.txt", "repeated-id")]);
   const recovered = await batch(f, [copy(saved, "corrected-copy.txt", "unique-id")], "Publish one report from the owned source.");
@@ -139,7 +163,7 @@ test("duplicate provider tool IDs reject the full batch before either write can 
   assert.equal(await (await file(f, "corrected-copy.txt")).text(), "One durable value");
 });
 
-test("repeated-file guidance progresses from a warning to an explicit stop while different arguments still work", async t => {
+test("repeated-file guidance progresses from a warning to an explicit stop while different arguments still work", { tags: ["swarm:required"] }, async t => {
   const f = await nativeArtifactFixture(t);
   const path = await f.upload("loop-input.txt", "Header\nSecond reading\nTail");
   const repeats = Array.from({ length: 20 }, (_, index) => call("read_file", { path, limit: 1 }, `reading-${index + 1}`));
@@ -162,27 +186,4 @@ test("repeated-file guidance progresses from a warning to an explicit stop while
   });
   assert.deepEqual(stopAttempts, [20]);
   assert.match(differentPage.content, /Tail/);
-});
-
-test("the loop guard recognizes equivalent argument objects received in different wire key order", async t => {
-  const f = await nativeArtifactFixture(t);
-  const path = await f.upload("canonical-input.txt", "First line\nSecond line");
-  const calls = Array.from({ length: 10 }, (_, index) =>
-    call("read_file", index % 2 ? { offset: 1, limit: 1, path } : { path, limit: 1, offset: 1 }, `normalized-${index}`));
-  const { messages } = await batch(f, calls);
-  assert.deepEqual(warningCounts(messages), [10]);
-  assert.equal(messages.filter(row => row.content.includes("First line")).length, 9);
-});
-
-test("advancing to a new actual run resets the prior run's tool-loop counters", async t => {
-  const f = await nativeArtifactFixture(t);
-  const path = await f.upload("new-run-control.txt", "Stable project marker.");
-  const first = await batch(f, Array.from({ length: 10 }, (_, index) => readFile(path, `first-${index}`)),
-    "Inspect the file as part of the first run.");
-  assert.deepEqual(warningCounts(first.messages), [10]);
-  const second = await batch(f, [readFile(path, "fresh")], "Carry out a later independent check of the same file.");
-  assert.notEqual(first.admitted.id, second.admitted.id);
-  assert.equal(second.messages[0]!.content, "Stable project marker.");
-  const result = await body<SessionRun[]>(await f.api.request(`/api/sessions/${f.sessionId}/runs`), 200);
-  assert.deepEqual(new Set(result.map(run => run.id)), new Set([first.admitted.id, second.admitted.id]));
 });

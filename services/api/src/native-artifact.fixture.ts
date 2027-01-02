@@ -5,7 +5,7 @@ import type { ReviewerAuditTask, ReviewFeedback, ScientificArtifact, ScientificA
 import { apiFixture, discoverOwnedModelTool, ownedHttp } from "./http.fixture.js";
 import type { ApiServerDependencies, ServerConfig } from "./http/index.js";
 import type { SessionStore } from "./store.js";
-
+type ArtifactModel = { url: string; token: string; model: string };
 
 export async function waitFor<T>(read: () => Promise<T>, matches: (value: T) => boolean, timeoutMs = 15000): Promise<T> {
   const deadline = performance.now() + timeoutMs; let last: T | undefined;
@@ -15,11 +15,25 @@ export async function waitFor<T>(read: () => Promise<T>, matches: (value: T) => 
 
 // JiuwenSwarm wraps the user input in a localized JSON envelope. Observations
 // after tool discovery belong to the same turn and must not replace its prompt.
+function userMessageText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map(part => (part && typeof part === "object" && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string"
+        ? (part as { text: string }).text
+        : ""))
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
+}
+
 function currentPrompt(body: Record<string, unknown>): string {
   if (!Array.isArray(body.messages)) return "";
-  const content = body.messages.findLast(message => message?.role === "user" && typeof message.content === "string"
-    && !message.content.startsWith("<runtime_context_data ") && !message.content.startsWith("<system-reminder>"))?.content;
-  if (typeof content !== "string") return "";
+  const content = body.messages
+    .map(message => (message?.role === "user" ? userMessageText(message.content) : ""))
+    .findLast(text => text.length > 0 && !text.startsWith("<runtime_context_data ") && !text.startsWith("<system-reminder>"));
+  if (!content) return "";
   const envelope = content.match(/^[^\n{]{0,40}[:：]\s*(\{[\s\S]*\})\s*$/)?.[1];
   if (!envelope) return content;
   try {
@@ -30,11 +44,22 @@ function currentPrompt(body: Record<string, unknown>): string {
 
 export async function nativeArtifactFixture(context: { after(fn: () => Promise<unknown>): void }, overrides: Partial<ServerConfig> = {},
   respondToModelRequest?: (body: Record<string, unknown>, response: ServerResponse) => boolean | Promise<boolean>, dependencies?: ApiServerDependencies,
-  { discoverDeferredTools = false, isolateBackgroundWakes = false,
-    createSessionStore }: {
+  {
+    discoverDeferredTools = false,
+    isolateBackgroundWakes = false,
+    createSessionStore,
+    makeApi = (test, config, deps) => apiFixture(test, config, deps, { createSessionStore }),
+  }: {
     discoverDeferredTools?: boolean;
     isolateBackgroundWakes?: boolean;
     createSessionStore?: (root: string, config: ServerConfig) => SessionStore;
+    makeApi?: (
+      context: Parameters<typeof apiFixture>[0],
+      overrides: Partial<ServerConfig>,
+      dependencies: ApiServerDependencies | undefined,
+      model: ArtifactModel,
+      options?: { createSessionStore?: (root: string, config: ServerConfig) => SessionStore },
+    ) => ReturnType<typeof apiFixture>;
   } = {}) {
   type PlannedTool = { name: string; arguments: Record<string, unknown>; rawArguments?: string; id?: string; discover?: boolean; prompt?: string };
   const planned: Array<PlannedTool | PlannedTool[]> = [];
@@ -81,7 +106,8 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
       return;
     }
     const matches = batch.every(tool => !tool.prompt || prompt === tool.prompt
-      || prompt.startsWith(tool.prompt + "\n\n[Execution notifications]"));
+      || prompt.startsWith(tool.prompt + "\n\n[Execution notifications]")
+      || (prompt.includes(tool.prompt) && !prompt.startsWith("[Execution notifications]\n")));
     let discovery: ReturnType<typeof discoverOwnedModelTool>;
     if (!reply && matches && queued) {
       for (const tool of batch) {
@@ -107,8 +133,9 @@ export async function nativeArtifactFixture(context: { after(fn: () => Promise<u
       || (control.holdAfterFirstDeclaration && declarationsSent > 0 && sendsDeclaration);
     if (shouldHold) pending.push(finish); else finish();
   }); context.after(model.close);
-  const api = await apiFixture(context, overrides, dependencies, { createSessionStore });
-  const profile = await api.json("/api/models", { name: "owned native artifact", model: "owned-native", apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: "owned-native-token", baseUrl: `${model.url}/v1` }, "POST");
+  const agentModel = { url: `${model.url}/v1`, token: "owned-native-token", model: "owned-native" };
+  const api = await makeApi(context, overrides, dependencies, agentModel, createSessionStore ? { createSessionStore } : undefined);
+  const profile = await api.json("/api/models", { name: "owned native artifact", model: agentModel.model, apiProtocol: "openai-chat-completions", apiVariant: "openai", apiToken: agentModel.token, baseUrl: agentModel.url }, "POST");
   assert.equal(profile.status, 201);
   const created = await api.json("/api/projects", { name: "owned native artifact lifecycle" }, "POST");
   assert.equal(created.status, 201);

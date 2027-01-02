@@ -6,11 +6,14 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { ArtifactReviewRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
 import { runnerReviewFixture } from "./runner-review.fixture.js";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
+const createAgentApi = (ctx: Parameters<typeof agentApiFixture>[0], overrides?: Parameters<typeof agentApiFixture>[2]) =>
+  agentApiFixture(ctx, { model: "owned-review-model", token: "owned-review-token" }, overrides);
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "arch:amd64", "arch:arm64", "sandbox:bubblewrap"] });
 
 test("R2-CAPI-014 actual Runner report publication preserves historical verdicts while only its own new version becomes current across API reopen", { timeout: 180_000 }, async context => {
-  const f = await runnerReviewFixture(context); await f.configure(f.sessionId, "quick");
+  const f = await runnerReviewFixture(context, { createApi: createAgentApi }); await f.configure(f.sessionId, "quick");
   const first = await f.publish("report.md", "# Original report\nA preliminary observation is recorded for follow-up.\n");
   const task1 = await f.review(), original = (await f.reviews()).find(item => item.artifactVersionId === first.version.id); assert.ok(original);
   assert.equal(original.stale, undefined); assert.deepEqual(task1.reviewIds, [original.id]);

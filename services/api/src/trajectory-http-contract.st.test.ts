@@ -5,13 +5,14 @@ import assert from "node:assert/strict";
 import type { SessionRun } from "@sciencediscovery/schema";
 import type { TrajectoryDetail, TrajectoryIndex } from "@sciencediscovery/trajectory";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+  tags: ["category:st", "agent:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
-type Fixture = Awaited<ReturnType<typeof nativeArtifactFixture>>;
+type Fixture = Awaited<ReturnType<typeof agentArtifactFixture>>;
 
 async function body<T>(response: Response, expected = 200) {
   assert.equal(response.status, expected, await response.clone().text());
@@ -65,7 +66,7 @@ async function exportTrace(fixture: Fixture, owner = fixture.sessionId) {
 }
 
 test("a second real turn references its own model context and retains already accepted conversation history", { timeout: 60_000 }, async t => {
-  const fixture = await nativeArtifactFixture(t);
+  const fixture = await agentArtifactFixture(t);
   const original = "Owned first turn marker: a distinct observation.";
   const followup = "Owned second turn marker: refine that result.";
   const first = await settled(fixture, original);
@@ -84,7 +85,7 @@ test("a second real turn references its own model context and retains already ac
 });
 
 test("a complete trajectory export repeats one independently readable context record per indexed entry after restart", { timeout: 60_000 }, async t => {
-  const fixture = await nativeArtifactFixture(t);
+  const fixture = await agentArtifactFixture(t);
   const run = await settled(fixture, "Owned persistent trace for cross-entry verification.");
   const first = await exportTrace(fixture);
   const input = contextEntries(first.header, run)[0];
@@ -102,7 +103,7 @@ test("a complete trajectory export repeats one independently readable context re
 });
 
 test("a sibling conversation cannot resolve another session's trajectory details or include those entries in its export", { timeout: 60_000 }, async t => {
-  const fixture = await nativeArtifactFixture(t);
+  const fixture = await agentArtifactFixture(t);
   const run = await settled(fixture, "Owner-specific context for the written trajectory.");
   const owned = contextEntries(await index(fixture), run)[0];
   assert.ok(owned);
@@ -118,7 +119,7 @@ test("a sibling conversation cannot resolve another session's trajectory details
 });
 
 test("an archived conversation still exports its last committed trajectory while calls that would add a run are rejected", { timeout: 60_000 }, async t => {
-  const fixture = await nativeArtifactFixture(t);
+  const fixture = await agentArtifactFixture(t);
   const run = await settled(fixture, "Trajectory evidence maintained with the archived transcript.");
   const before = await exportTrace(fixture);
   const session = `/api/sessions/${fixture.sessionId}`;
@@ -133,7 +134,7 @@ test("an archived conversation still exports its last committed trajectory while
 });
 
 test("cancellation records the admitted context and terminal status without inventing model output", { timeout: 60_000 }, async t => {
-  const fixture = await nativeArtifactFixture(t);
+  const fixture = await agentArtifactFixture(t);
   fixture.control.hold = true;
   try {
     const run = await fixture.start("Admitted prompt for a model call the user cancels.");
@@ -152,7 +153,7 @@ test("cancellation records the admitted context and terminal status without inve
 });
 
 test("a real provider refusal stays as a failed-run event in export and never creates a successful assistant reply", { timeout: 60_000 }, async t => {
-  const fixture = await nativeArtifactFixture(t);
+  const fixture = await agentArtifactFixture(t);
   fixture.control.fail = true;
   const run = await fixture.start("Trajectory of a model credential refusal.");
   assert.equal((await fixture.settle(run)).status, "failed");

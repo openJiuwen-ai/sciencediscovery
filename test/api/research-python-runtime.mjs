@@ -15,7 +15,7 @@ export function prepareResearchPython(service, override, extras = [], requiremen
   const preparation = (async () => {
     // An explicit runtime is caller managed and never modified by the fixture.
     if (override) return python;
-    await execute('uv', ['sync', '--project', `services/${service}`, '--locked', ...extras.flatMap(extra => ['--extra', extra])], {
+    await execute('uv', ['sync', '--project', `services/${service}`, '--locked', '--inexact', ...extras.flatMap(extra => ['--extra', extra])], {
       cwd: repo, env: { ...process.env, UV_PROJECT_ENVIRONMENT: fileURLToPath(new URL(`../../services/${service}/.venv`, import.meta.url)) }, timeout: 240000, maxBuffer: 1024 * 1024,
     });
     if (requirements.length) await execute('uv', ['pip', 'install', '--python', python, ...requirements], { cwd: repo, timeout: 240000, maxBuffer: 1024 * 1024 });

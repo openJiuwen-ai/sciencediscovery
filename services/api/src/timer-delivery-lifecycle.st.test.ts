@@ -7,13 +7,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { Session, SessionDetail, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import type { AgentTimer } from "./agent-notifications.js";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture as fixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+  tags: ["category:st", "agent:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
-type Fixture = Awaited<ReturnType<typeof nativeArtifactFixture>>;
+type Fixture = Awaited<ReturnType<typeof fixture>>;
 type Activity = { timers: AgentTimer[]; agents: Array<{ agentId: string; stopped: boolean }> };
 
 async function body<T>(response: Response, expected = 200) {
@@ -64,9 +65,6 @@ async function delivered(f: Fixture, timer: AgentTimer) {
 function cancel(f: Fixture, timer: AgentTimer, sessionId = f.sessionId) {
   return f.api.request(`${session(f, sessionId)}/agent-activity/timers/${timer.id}/cancel`, { method: "POST" });
 }
-
-const fixture = (t: Parameters<typeof nativeArtifactFixture>[0]) =>
-  nativeArtifactFixture(t, {}, undefined, undefined, { discoverDeferredTools: true });
 
 async function reopen(f: Fixture) {
   await f.api.stop();

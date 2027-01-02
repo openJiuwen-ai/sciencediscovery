@@ -5,10 +5,11 @@ import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import type { ChatMessage, ComposerReference, ScientificArtifact, Session, SessionDetail, SessionRun } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+  tags: ["category:st", "agent:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 async function body<T>(response: Response, status: number): Promise<T> {
@@ -17,7 +18,7 @@ async function body<T>(response: Response, status: number): Promise<T> {
 }
 
 async function setup(t: TestContext) {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   const scope = `/api/sessions/${f.sessionId}`;
   const runPath = `${scope}/runs`;
   const list = async () => body<SessionRun[]>(await f.api.request(runPath), 200);
@@ -65,9 +66,15 @@ test("duplicate references collapse in first-seen order in the queued record, sa
   const selected = [[a.id, "Initial estimates"], [sheet.id, sheet.name], [b.id, "Final estimates"]];
   assert.deepEqual(completed.queued.references.map(row => [row.id, row.label]), selected);
   assert.deepEqual(completed.user.references?.map(row => [row.id, row.label]), selected);
-  assert.deepEqual([...completed.modelInput.matchAll(/- (?:Session|Artifact): [^(\n]+(?= \()/gu)].map(match => match[0]), [
-    "- Session: Initial estimates", "- Artifact: calibration-evidence.txt", "- Session: Final estimates",
-  ]);
+  // Hyperbot includes a protected copy of the request. Both copies must retain
+  // the same reference order and contain each reference only once.
+  const copies = completed.modelInput.split("\n\n<run_contract>\n");
+  assert.ok(copies.length <= 2);
+  for (const copy of copies) {
+    assert.deepEqual([...copy.matchAll(/- (?:Session|Artifact): [^(\n]+(?= \()/gu)].map(match => match[0]), [
+      "- Session: Initial estimates", "- Artifact: calibration-evidence.txt", "- Session: Final estimates",
+    ]);
+  }
 });
 
 test("a legacy artifact reference with a stale identifier is resolved from its durable workspace path", async t => {

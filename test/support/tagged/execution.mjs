@@ -3,12 +3,12 @@
 
 // Execution settings are independent of the case selector. In particular a
 // backend cannot filter out cases that it does not implement.
-export function backendName(value = 'jiuwenswarm') {
+export function backendName(value = 'hyperbot') {
   if (!['jiuwenswarm', 'legacy', 'hyperbot'].includes(value)) throw new Error(`Unknown E2E backend: ${value}; use jiuwenswarm, legacy (native), or hyperbot`);
   return value;
 }
 
-export function executionConfig(env = process.env, backend = env.CI_E2E_BACKEND ?? 'jiuwenswarm') {
+export function executionConfig(env = process.env, backend = env.CI_E2E_BACKEND ?? 'hyperbot') {
   return {
     backend: backendName(backend),
     model: env.E2E_LLM_MODEL ?? null,

@@ -19,7 +19,9 @@ export async function load(url, context, nextLoad) {
   }
   const result = await nextLoad(url, context);
   if (ACCOUNT_SESSION_MODULE.test(url) && result.source !== undefined) {
-    const source = String(result.source);
+    const source = typeof result.source === "string"
+      ? result.source
+      : Buffer.from(result.source).toString("utf8");
     const patched = source.replace(BUILD_ENV, "const env=globalThis.__SCIENCEDISCOVERY_TEST_ENV__;");
     if (patched === source) {
       throw new Error("account-session buildEnv no longer matches the App harness loader patch");

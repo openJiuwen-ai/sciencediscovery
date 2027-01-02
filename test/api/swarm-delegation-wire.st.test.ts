@@ -7,15 +7,14 @@ import type { ServerResponse } from "node:http";
 import { dirname, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import type { SessionRun, Subagent, SubagentBrief } from "../../packages/schema/src/index.js";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external"],
 });
-before(verifySwarmRuntime);
 
 type ModelMessage = { role: string; content: string; tool_call_id?: string };
 type Reply = string | { id: string; name: string; args: Record<string, unknown> };
@@ -55,7 +54,7 @@ async function setup(t: TestContext, scenario: string, childReplies: Reply[], pa
   let release = () => {};
   const barrier = held ? new Promise<void>(done => { release = done; }) : undefined;
   t.after(() => release());
-  const api = await nativeArtifactFixture(t, {}, async (body, response) => {
+  const api = await agentArtifactFixture(t, {}, async (body, response) => {
     const messages = body.messages as ModelMessage[] | undefined;
     const user = messages?.findLast(message => message.role === "user")?.content;
     if (!messages || typeof user !== "string" || body.stream === false) return false;

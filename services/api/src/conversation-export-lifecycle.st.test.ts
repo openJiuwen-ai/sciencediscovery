@@ -6,10 +6,10 @@ import { createResearchPackage } from "@sciencediscovery/research-package";
 import type { ChatMessage, Project, Session, SessionDetail } from "@sciencediscovery/schema";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 import { apiFixture } from "./http.fixture.js";
-import { nativeArtifactFixture } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
 
-const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+const { test } = createTest(import.meta.url, { runtimeCaseTags: true,
+  tags: ["category:st", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 const time = "2026-06-04T12:34:56.000Z";
@@ -210,8 +210,10 @@ test("a new session with no transcript has a valid complete download with its ow
   assert.equal(await response.text(), `# ${firstSession.title}\n\n\n`);
 });
 
-test("a completed Native run exports its submitted prompt and actual provider reply after restart", async t => {
-  const fixture = await nativeArtifactFixture(t);
+test("a completed Native run exports its submitted prompt and actual provider reply after restart", {
+  tags: ["agent:required"],
+}, async t => {
+  const fixture = await agentArtifactFixture(t);
   const prompt = "Synthesize the changes in light transmission. 汇总实验结果。";
   const run = await fixture.start(prompt);
   assert.equal((await fixture.settle(run)).status, "completed");

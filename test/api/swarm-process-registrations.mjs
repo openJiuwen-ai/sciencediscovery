@@ -6,6 +6,9 @@ import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { prepareResearchPython } from './research-python-runtime.mjs';
+import { currentTest, recordAgentBackend } from '../support/tagged/context.mjs';
+
+const hyperbotControlIds = new Set(["ST-SWARM-CONTROL-TEXT-EVENTS","ST-SWARM-CONTROL-PACKAGE-RESTART","ST-SWARM-CONTROL-RESTART-REPLAY","ST-SWARM-CONTROL-SIBLING-ISOLATION","ST-SWARM-CONTROL-ARCHIVE-RESTORE","ST-SWARM-CONTROL-WORKSPACE-LIST","ST-SWARM-CONTROL-WORKSPACE-READ","ST-SWARM-CONTROL-MODEL-SWITCH","ST-SWARM-CONTROL-COMPAT-SSE","ST-SWARM-CONTROL-QUEUE-FIFO","ST-SWARM-CONTROL-CANCEL-QUEUED","ST-SWARM-CONTROL-QUEUED-MODEL","ST-SWARM-CONTROL-ACTIVE-ARCHIVE","ST-SWARM-CONTROL-ACTIVE-DELETE","ST-SWARM-CONTROL-CURRENT-STOP","ST-SWARM-CONTROL-BLANK-INPUT","ST-SWARM-CONTROL-EVENT-OWNERSHIP"]);
 export function registerSwarmProcessJourneys({test,before},group='transport') {
 const groups={transport:['R2-SVC-001','R2-SVC-002','R2-SVC-003','ST-SWARM-TOOL-DEADLINE','ST-SWARM-APPROVAL-DENY',
   'ST-SWARM-APPROVAL-AUTH','ST-SWARM-APPROVAL-SCHEMA','ST-SWARM-APPROVAL-ORDER','ST-SWARM-APPROVAL-DISCONNECT',
@@ -191,11 +194,14 @@ for(const [id,purpose] of Object.entries({
   'R2-CPY-019':'actual SDK builtin collision revision and toggle reach the next skill task',
   'R2-CPY-015':'fresh actual SDK first tasks and diagnosed warmup failure recover through lazy initialization',
   'R2-CPY-013':'actual paused Swarm task keeps its binding after sibling schema generation',
-})) if(groups[group].includes(id)) test(`${id} ${purpose}`,{timeout:360000,tags:['fixture:sdk']},async()=>{
-  let output;try{output=await execute(python,[fileURLToPath(new URL('./swarm-process-journey.py',import.meta.url)),'--case',id],{timeout:350000,maxBuffer:2*1024*1024});}catch(error){output=error;}
+})) if(groups[group].includes(id)) test(`${id} ${purpose}`,{timeout:360000,tags:hyperbotControlIds.has(id)?['fixture:sdk','agent:required']:['fixture:sdk','swarm:required','status:quarantined']},async()=>{
+  const backend=hyperbotControlIds.has(id)?currentTest()?.entry.backend:undefined;
+  const args=[fileURLToPath(new URL('./swarm-process-journey.py',import.meta.url)),'--case',id,...(backend?['--backend',backend]:[])];
+  let output;try{output=await execute(python,args,{timeout:350000,maxBuffer:2*1024*1024});}catch(error){output=error;}
   const report=output.stdout?.trim()?JSON.parse(output.stdout.trim()):{id,status:'BLOCKED',error:output.message};
   if(process.env.SCIENCE_ST_JOURNEY_REPORT)appendFileSync(process.env.SCIENCE_ST_JOURNEY_REPORT,JSON.stringify(report)+'\n');
   assert.equal(report.status,'PASS',JSON.stringify(report,null,2));
+  if(backend)recordAgentBackend(report.agentBackend);
 });
 
 }

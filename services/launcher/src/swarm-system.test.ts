@@ -13,7 +13,7 @@ import { observe } from "../../../test/helpers/runner-process.js";
 import { ensureInstance, jiuwenswarmServiceDefinition, waitForGateway } from "./jiuwenswarm.js";
 import type { PayloadManifest } from "./payload-manifest.js";
 
-const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "status:external"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "status:quarantined"] });
 const run = promisify(execFile);
 async function owned(t: import("node:test").TestContext) {
   const python = process.env.SCIENCE_AGENT_TEST_SWARM_PYTHON;

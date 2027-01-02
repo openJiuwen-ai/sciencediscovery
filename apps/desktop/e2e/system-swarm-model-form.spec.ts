@@ -22,7 +22,6 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Locator, Page } from "@playwright/test";
 import type { ModelProfile, ModelProvider, SessionDetail, SessionRun } from "@sciencediscovery/schema";
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test as base, type Product } from "./system-fixture.js";
 
 type ExampleProvider = {
@@ -36,7 +35,7 @@ const reply = "Calibration from the configured gateway.";
 const key = "owned-form-live-key";
 
 const test = base.extend<{ providerWire: ExampleProvider }>({
-  productEnvironment: [async ({}, use) => { await use({ SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" }); }, { scope: "worker" }],
+  productEnvironment: [async ({}, use) => { await use({ SCIENCE_AGENT_EXECUTOR: "hyperbot" }); }, { scope: "worker" }],
   providerWire: async ({ product }, use) => {
     const wire: ExampleProvider = { url: "", listing: [], listStatus: 200, listKeys: [], requests: [] };
     const server = createServer(async (request, response) => {
@@ -77,7 +76,6 @@ const test = base.extend<{ providerWire: ExampleProvider }>({
     }
   },
 });
-test.beforeAll(verifySwarmRuntime);
 const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 
 const modelName = (form: Locator) => form.getByPlaceholder("e.g. deepseek-chat", { exact: true });

@@ -7,15 +7,14 @@ import { readdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { TestContext } from "node:test";
 import type { ResearchContinuationOperation, SessionDetail, SessionRun, SessionRunEvent } from "../../packages/schema/src/index.js";
-import { nativeArtifactFixture, waitFor } from "../../services/api/src/native-artifact.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
+import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
 import { createTest } from "../support/tagged/compat.mjs";
-import { verifySwarmRuntime } from "./swarm-runtime.fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external"],
 });
-before(verifySwarmRuntime);
 
 async function json<T>(response: Response, status: number): Promise<T> {
   assert.equal(response.status, status, await response.clone().text());
@@ -23,7 +22,7 @@ async function json<T>(response: Response, status: number): Promise<T> {
 }
 
 async function setup(t: TestContext) {
-  const f = await nativeArtifactFixture(t);
+  const f = await agentArtifactFixture(t);
   await json(await f.api.json("/api/memory/settings", { enabled: false }), 200);
   const sessionPath = (session: string) => `/api/sessions/${session}`;
   const detail = async (session = f.sessionId) => json<SessionDetail>(await f.api.request(sessionPath(session)), 200);

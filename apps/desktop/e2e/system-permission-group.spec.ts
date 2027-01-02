@@ -22,7 +22,7 @@ import { test, expect } from "./system-fixture.js";
 
 test.use({ productEnvironment: { SCIENCE_AGENT_JIUWENSWARM_TOOLS: "jiuwenswarm" } });
 
-test("R2-APP-023 matching permission cards lock as a group and the real decision JSON settles both before delayed SSE", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"], annotation: { type: "case", description: "R2-APP-023" } }, async ({ product, page, workspace }) => {
+test("R2-APP-023 matching permission cards lock as a group and the real decision JSON settles both before delayed SSE", { tag: ["@category:st", "@status:reviewed", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked", "@swarm:required"], annotation: { type: "case", description: "R2-APP-023" } }, async ({ product, page, workspace }) => {
   // Public web reads are Auto-approved. Owned third-party MCP tools retain
   // the consent boundary this scenario needs, without public network traffic.
   const executed: string[] = [];

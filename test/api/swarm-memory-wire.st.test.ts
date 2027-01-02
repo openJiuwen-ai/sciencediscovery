@@ -15,12 +15,11 @@ import { createTest } from "../support/tagged/compat.mjs";
 import { waitFor } from "../../services/api/src/native-artifact.fixture.js";
 import { cleanupTempDir } from "../../services/api/src/testing/temp-dir.js";
 import { modelToolText } from "../helpers/swarm-model-result.fixture.js";
-import { swarmArtifactFixture, verifySwarmRuntime } from "./swarm-runtime.fixture.js";
+import { agentArtifactFixture } from "../helpers/agent-artifact-fixture.js";
 
-const { test, before } = createTest(import.meta.url, {
-  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "swarm:required", "status:external", "fixture:sdk"],
+const { test } = createTest(import.meta.url, {
+  tags: ["category:st", "tier:l2", "os:linux", "arch:amd64", "arch:arm64", "model:mock", "agent:required", "status:external", "fixture:sdk"],
 });
-before(verifySwarmRuntime);
 
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const execute = promisify(execFile);
@@ -79,7 +78,7 @@ async function memoryFixture(t: TestContext) {
 async function setup(t: TestContext, generateReport = false) {
   const memory = await memoryFixture(t);
   const runner = generateReport ? await runnerProcess(t) : undefined;
-  const f = await swarmArtifactFixture(t, { memoryGraph: { url: memory.url, internalToken: token, available: true },
+  const f = await agentArtifactFixture(t, { memoryGraph: { url: memory.url, internalToken: token, available: true },
     ...(runner ? { dataDir: runner.root, runnerUrl: runner.origin, runnerToken } : {}) });
   // The Runner owns the shared data directory. Stop the API before it removes it.
   runner?.beforeStop.push(f.api.stop);

@@ -19,14 +19,12 @@
  */
 
 import type { Page } from "@playwright/test";
-import type { SessionDetail, SessionRun, SessionRunEvent } from "@sciencediscovery/schema";
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
+import type { SessionRun, SessionRunEvent } from "@sciencediscovery/schema";
 import { expect, test, type Product } from "./system-fixture.js";
 
 const tags = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 
-test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" } });
-test.beforeAll(verifySwarmRuntime);
+test.use({ productEnvironment: { SCIENCE_AGENT_EXECUTOR: "hyperbot" } });
 
 async function openSession(page: Page, product: Product, session: string, title: string) {
   await product.api(`/api/sessions/${session}`, { title }, "PATCH");
@@ -60,9 +58,9 @@ async function completedRead(page: Page, product: Product, session: string, file
   const run = (await runs()).at(-1)!;
   const events = await product.api(`${entry}/runs/${run.id}/events`) as SessionRunEvent[];
   expect(events.filter(record => record.event.type === "tool.completed" && record.event.trace.name === "read_file")).toHaveLength(1);
-  const transcript = await product.api(entry) as SessionDetail;
-  const receipt = transcript.messages.at(-1)?.modelContext?.find(item => item.role === "tool" && item.name === "read_file");
-  expect(String(receipt?.content)).toContain(storedText);
+  // Hyperbot does not persist raw tool-role modelContext entries on the Session transcript;
+  // check the actual tool receipt delivered to the model endpoint (recorded by system-fixture).
+  expect(product.protocol.toolResults.some(content => content.includes(storedText))).toBe(true);
   await expect(page.locator(".message.assistant").filter({ hasNotText: "Owned existing conversation history." }).last()).toContainText("Owned final answer.");
 }
 

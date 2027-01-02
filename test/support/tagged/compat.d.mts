@@ -18,6 +18,6 @@ interface Declaration {
   (name: string, fn: (context: native.TestContext) => void | Promise<void>): void;
   (name: string, options: Options, fn: (context: native.TestContext) => void | Promise<void>): void;
 }
-export function createTest(file: string, options: { tags: string[] }): Omit<typeof native, 'test' | 'it' | 'describe'> & {
+export function createTest(file: string, options: { tags: string[]; runtimeCaseTags?: boolean }): Omit<typeof native, 'test' | 'it' | 'describe'> & {
   test: Declaration & Pick<typeof native, 'before' | 'after' | 'beforeEach' | 'afterEach'>; it: Declaration; describe: Declaration;
 };

@@ -10,10 +10,11 @@ import { createOperationalLogger } from "@sciencediscovery/operational-logging";
 import type { DiagnosticSnapshot } from "@sciencediscovery/operational-logging/diagnostics";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { apiFixture } from "../http.fixture.js";
-import { nativeArtifactFixture, waitFor } from "../native-artifact.fixture.js";
+import { waitFor } from "../native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../../test/helpers/agent-artifact-fixture.js";
 
-const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
+const { test } = createTest(import.meta.url, { runtimeCaseTags: true,
+  tags: ["category:st", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:mock"],
 });
 
 type Api = Awaited<ReturnType<typeof apiFixture>>;
@@ -37,8 +38,8 @@ async function runnerFixture(t: TestContext) {
   return { api, directory, runner };
 }
 
-test("two completed Native Agent runs in one session produce separate run diagnostics and shared session diagnostics", async t => {
-  const f = await nativeArtifactFixture(t);
+test("two completed Native Agent runs in one session produce separate run diagnostics and shared session diagnostics", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
   const first = await f.start("First independent observation.");
   assert.equal((await f.settle(first)).status, "completed");
   const second = await f.start("Second independent observation.");
@@ -52,8 +53,8 @@ test("two completed Native Agent runs in one session produce separate run diagno
   assert.ok(session.logs.some(line => line.includes(second.id) && line.includes("event=run_completed")));
 });
 
-test("a model provider failure yields a correlated failed run record without the provider error body or prompt", async t => {
-  const f = await nativeArtifactFixture(t);
+test("a model provider failure yields a correlated failed run record without the provider error body or prompt", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
   f.control.fail = true;
   const prompt = "Owned unpublished model input.";
   const run = await f.start(prompt);
@@ -66,8 +67,8 @@ test("a model provider failure yields a correlated failed run record without the
   assert.doesNotMatch(diagnostic.logs.join("\n"), /owned credential refusal|owned-native-token|Owned unpublished model input|errorMessage=/);
 });
 
-test("run diagnostics remain readable through the same HTTP entry after a clean Control API restart", async t => {
-  const f = await nativeArtifactFixture(t);
+test("run diagnostics remain readable through the same HTTP entry after a clean Control API restart", { tags: ["agent:required"] }, async t => {
+  const f = await agentArtifactFixture(t);
   const run = await f.start("Observation retained through restart.");
   assert.equal((await f.settle(run)).status, "completed");
   const before = await runSnapshot(f.api, run.id, "run_completed");

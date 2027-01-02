@@ -22,11 +22,9 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Page } from "@playwright/test";
 import type { PermissionRequest, SessionRun } from "@sciencediscovery/schema";
-import { verifySwarmRuntime } from "../../../test/api/swarm-runtime.fixture.js";
 import { expect, test, type Product } from "./system-fixture.js";
 
-test.use({ productEnvironment: { ROUND2_REAL_RUNNER: "1", SCIENCE_AGENT_EXECUTOR: "jiuwenswarm" } });
-test.beforeAll(verifySwarmRuntime);
+test.use({ productEnvironment: { ROUND2_REAL_RUNNER: "1", SCIENCE_AGENT_EXECUTOR: "hyperbot" } });
 
 const tag = ["@category:st", "@status:external", "@isolation:global", "@os:linux", "@arch:amd64", "@arch:arm64", "@model:mock", "@mocked"];
 const card = (page: Page) => page.locator(".permission-card");

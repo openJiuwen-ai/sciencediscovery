@@ -1,13 +1,16 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "tier:l2", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "tier:l2", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { ArtifactReviewRun, PermissionAuthorization, ReviewerAuditTask, ScientificArtifact, ScientificArtifactVersion, SessionRun } from "@sciencediscovery/schema";
 import { waitFor } from "./native-artifact.fixture.js";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
 import { reviewSourceHttpFixture } from "./review-source-http.fixture.js";
+const createAgentApi = (ctx: Parameters<typeof agentApiFixture>[0], overrides?: Parameters<typeof agentApiFixture>[2], dependencies?: Parameters<typeof agentApiFixture>[3]) =>
+  agentApiFixture(ctx, { model: "owned-review-model", token: "owned-review-token" }, overrides, dependencies);
 
 test("R2-CAPI-012 automatic Deep uses frozen source model and connector over actual HTTP while manual review uses current Session", { timeout: 260_000 }, async context => {
-  const f = await reviewSourceHttpFixture(context); const { api, sessionId } = f;
+  const f = await reviewSourceHttpFixture(context, { createApi: createAgentApi }); const { api, sessionId } = f;
   const json = async <T>(path: string): Promise<T> => { const response = await api.request(path); assert.equal(response.status, 200, await response.clone().text()); return await response.json() as T; };
   const tasks = () => json<ReviewerAuditTask[]>(`/api/sessions/${sessionId}/reviewer-audit-tasks`);
   const reviews = () => json<ArtifactReviewRun[]>(`/api/sessions/${sessionId}/artifact-reviews`);

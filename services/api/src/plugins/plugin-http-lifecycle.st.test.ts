@@ -9,7 +9,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { apiFixture } from "../http.fixture.js";
 
 const { test } = createTest(import.meta.url, {
-  tags: ["category:st", "swarm:required", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:none"],
+  tags: ["category:st", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64", "model:none"],
 });
 
 type Api = Awaited<ReturnType<typeof apiFixture>>;

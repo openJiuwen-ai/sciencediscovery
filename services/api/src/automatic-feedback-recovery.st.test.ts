@@ -1,13 +1,14 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { mkdir, rm, writeFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ChatMessage } from "@sciencediscovery/schema";
-import { nativeArtifactFixture, waitFor } from "./native-artifact.fixture.js";
+import { agentArtifactFixture } from "../../../test/helpers/agent-artifact-fixture.js";
+import { waitFor } from "./native-artifact.fixture.js";
 
 test("R2-REV-002 actual automatic review fails coherently on feedback disk failure and reregistering that same version after repair can complete", { timeout: 210000 }, async context => {
-  const f = await nativeArtifactFixture(context);
+  const f = await agentArtifactFixture(context);
   const source = await f.upload("feedback-fault-input.md", "# Owned failure recovery report\nA preliminary observation.\n");
   const published = await f.declare(source, "feedback-fault-report.md");
   const queued = (await f.tasks()).find(row => row.artifactVersionIds.includes(published.version.id))!; assert.ok(queued); assert.equal(queued.status, "queued");

@@ -1,6 +1,6 @@
 import { responseJson } from "../../../test/helpers/st-assertions.js";
 import { createTest } from "../../../test/support/tagged/compat.mjs";
-const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+const { test } = createTest(import.meta.url, { tags: ["category:st", "agent:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -8,7 +8,8 @@ import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import type { PermissionAuthorization, SessionRun } from "@sciencediscovery/schema";
 import { builtinMcpSourcePlugins } from "@sciencediscovery/mcp-sources/plugin";
-import { apiFixture, ownedHttp } from "./http.fixture.js";
+import { agentApiFixture } from "../../../test/helpers/agent-api-fixture.js";
+import { ownedHttp } from "./http.fixture.js";
 
 test("R2-STORE-003 a Swarm MCP authorization storage failure denies the tool and the same run recovers after repair", { timeout: 90_000 }, async context => {
   let sequence = 0; const observed: Array<{ marker: string; tools: string[]; tail: unknown }> = [];
@@ -32,7 +33,9 @@ test("R2-STORE-003 a Swarm MCP authorization storage failure denies the tool and
     response.setHeader("content-type", "text/event-stream");
     response.end(`data: ${JSON.stringify({ id: "owned-permission", object: "chat.completion.chunk", model: "owned-permission", choices: [{ index: 0, delta, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: tool ? "tool_calls" : "stop" }] })}\n\ndata: [DONE]\n\n`);
   }); context.after(model.close);
-  const api = await apiFixture(context, {}, { mcpTransport: undefined, disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id) });
+  const api = await agentApiFixture(context, { model: "owned-permission", token: "owned-permission-token" }, {}, {
+    mcpTransport: undefined, disabledConnectorPlugins: builtinMcpSourcePlugins.map(plugin => plugin.manifest.id),
+  });
   assert.equal((await api.request("/api/projects")).status, 200);
   const journal = resolve(api.root, "owned-mcp-executions.ndjson"), state = resolve(api.root, "owned-mcp-state.json");
   await writeFile(journal, ""); await writeFile(state, JSON.stringify({ journal, statusCode: 0 }));
