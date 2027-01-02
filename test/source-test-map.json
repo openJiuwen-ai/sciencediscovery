@@ -7430,6 +7430,18 @@
           "complexity": "C1"
         }
       ]
+    },
+    {
+      "source": "apps/desktop/src/views/SessionStage.tsx",
+      "risk": "P1",
+      "owner": "desktop",
+      "tests": [
+        {
+          "source": "apps/desktop/tests/landing-composer-stability.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
     }
   ]
 }

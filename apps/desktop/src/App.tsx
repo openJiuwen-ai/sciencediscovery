@@ -115,7 +115,6 @@ import { CheckpointRefusedProvider, CheckpointReplyProvider, type CheckpointRepl
 import { Composer, type SeededCommand } from "./views/Composer.js";
 import { ConfirmDialog } from "./views/ConfirmDialog.js";
 import { Conversation } from "./views/Conversation.js";
-import { QueueCard } from "./views/QueueCard.js";
 import { draftEvolveDirection, retryEvolveRun } from "./api/evolve.js";
 import { EvolveCreateDialog } from "./views/evolve/EvolveCreateDialog.js";
 import { IdeaTreeOverrideDialog } from "./views/idea/IdeaTreeOverrideDialog.js";
@@ -124,7 +123,7 @@ import { EvolveDetail } from "./views/evolve/EvolveDetail.js";
 import { EvolveStallNotice } from "./views/EvolveStallNotice.js";
 import { EvolveRuns } from "./views/evolve/EvolveRuns.js";
 import { Guide } from "./views/Guide.js";
-import { Landing } from "./views/Landing.js";
+import { SessionStage } from "./views/SessionStage.js";
 import { MemoryCardDialog } from "./views/MemoryCardDialog.js";
 import { OfflineScreen } from "./views/OfflineScreen.js";
 import { HyperbotSetupScreen } from "./views/HyperbotSetupScreen.js";
@@ -2425,23 +2424,23 @@ export function App({ initialToken }: Props) {
               running={state.running}
               sessionId={state.sessionId}
             />
-          ) : landing ? (
-            /* The page's category and its open topic row belong to one
-               session; the key is what ends them when the session does. */
-            <Landing
+          ) : (
+            <SessionStage
+              landing={landing}
+              surfaceKey={landingKey(state)}
               composer={composerProps}
               externalSeed={specialistSeed?.sessionId === state.sessionId ? specialistSeed : undefined}
-              key={landingKey(state)}
               notice={archivedBanner}
-            />
-          ) : (
-            <>
-              {/* A design the client stopped carrying says so on the card it
-                  stopped at; the value is the step, and every other card
-                  ignores it. Hidden while a turn runs: the refusal describes
-                  the ending that already happened, and a new answer that
-                  happens to stream a card of the same step must not wear that
-                  ending's badge for a frame. */}
+              showComposer={landing || !isEvidenceSessionReadOnly(state.detail)}
+              queuedRuns={landing ? [] : state.queuedRuns}
+              queue={{
+                onCancel: sessionReadOnly(state.detail) === undefined ? actions.cancelQueuedRun : undefined,
+                onEdit: sessionReadOnly(state.detail) === undefined ? editQueuedRun : undefined,
+                onReorder: sessionReadOnly(state.detail) === undefined ? actions.reorderQueue : undefined,
+                onSendNow: sessionReadOnly(state.detail) === undefined ? actions.sendQueuedRunNow : undefined,
+              }}
+              setPermissionHost={setPermissionHost}
+            >
               <CheckpointRefusedProvider value={state.running ? undefined : autoContinue.refusedStep}>
                 <Conversation
                   onAboutUpdateCheck={openAboutUpdateCheck}
@@ -2534,32 +2533,7 @@ export function App({ initialToken }: Props) {
                   workspaceFiles={state.panelFiles}
                 />
               </CheckpointRefusedProvider>
-              {archivedBanner}
-          {isEvidenceSessionReadOnly(state.detail) ? null : (
-            /* The design's seat (F15): the queue card and the composer are two
-                boxes stacked in one column — the card lists the queued rows
-                above, and the input's top edge sits over the card's bottom
-                border so the two read as one stack. With nothing queued the
-                card stays away and the composer is exactly the box it always
-                was. The wrapper is one element either way (only its class and
-                the card toggle), so the composer beneath is never remounted
-                and the draft it holds, the caret and the palette survive the
-                queue emptying or filling mid-sentence. */
-            <div className={state.queuedRuns.length > 0 ? "queue-seat" : "composer-seat"}>
-              <div className="permission-seat" ref={setPermissionHost} />
-              {state.queuedRuns.length > 0 ? (
-                <QueueCard
-                  onCancel={sessionReadOnly(state.detail) === undefined ? actions.cancelQueuedRun : undefined}
-                  onEdit={sessionReadOnly(state.detail) === undefined ? editQueuedRun : undefined}
-                  onReorder={sessionReadOnly(state.detail) === undefined ? actions.reorderQueue : undefined}
-                  onSendNow={sessionReadOnly(state.detail) === undefined ? actions.sendQueuedRunNow : undefined}
-                  queuedRuns={state.queuedRuns}
-                />
-              ) : null}
-              <Composer {...composerProps} key={landingKey(state)} />
-            </div>
-          )}
-            </>
+            </SessionStage>
           )}
           <ResearchPackage client={client} request={packageRequest} projects={state.projects} detail={state.detail} onOpen={(id) => void actions.openSession(id)} onRefresh={actions.refreshSessions} />
         </main>
