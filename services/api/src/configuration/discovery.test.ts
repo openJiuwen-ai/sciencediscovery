@@ -143,3 +143,15 @@ test("CFG-Q02: deferred Neo4j credentials are not discoverable or describable", 
   assert.equal(h.framework.service.registry.lookup("memory.credential"), undefined);
   assert.throws(() => h.framework.service.registry.get("memory.credential"), { code: "CONFIGURATION_CAPABILITY_UNAVAILABLE" });
 });
+
+test("CFG-Q05: disableHumanInput refuses a proposal before a card or pending record exists", async context => {
+  // #3168 review F-2: with human input disabled the run may not create a
+  // configuration choice card or park itself on one.
+  const h = await fixture(context);
+  const tools = createConfigurationAgentTools({ store: h.store, sessionId: h.session.id, runId: h.run.id, disableHumanInput: true });
+  const output = await tools[0]!.execute(randomUUID(), { action: "propose", capabilityId: "connector.enable", values: { connectorId: "pubmed" } });
+  const parsed = JSON.parse(output.content[0]!.text) as { status?: string; instruction?: string };
+  assert.equal(parsed.status, "refused");
+  assert.match(parsed.instruction ?? "", /Human input is disabled/);
+  assert.equal(h.framework.service.list(h.session.id).length, 0, "no configuration record was created");
+});

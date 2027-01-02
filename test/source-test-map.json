@@ -6270,6 +6270,18 @@
       ]
     },
     {
+      "source": "services/api/src/run-failure.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/run-failure.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        }
+      ]
+    },
+    {
       "source": "services/api/src/run-file-diff.ts",
       "risk": "P1",
       "owner": "api",
@@ -6302,6 +6314,23 @@
           "source": "services/api/src/reviewer-e4-runner.st.test.ts",
           "layer": "st",
           "complexity": "C2"
+        }
+      ]
+    },
+    {
+      "source": "services/api/src/runs/agent-limits.ts",
+      "risk": "P1",
+      "owner": "api",
+      "tests": [
+        {
+          "source": "services/api/src/runs/agent-limits.test.ts",
+          "layer": "ut",
+          "complexity": "C2"
+        },
+        {
+          "source": "services/api/src/runs/agent-limits.integration.test.ts",
+          "layer": "st",
+          "complexity": "C3"
         }
       ]
     },

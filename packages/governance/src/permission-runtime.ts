@@ -40,6 +40,9 @@ export interface AgentPermissionRuntime {
 
 export interface AgentPermissionRuntimeBindings {
   emitRequired(request: PermissionRequest): void;
+  /** When true this run may never wait on human input (#3168): a privilege that
+   *  would need a card is denied immediately instead of being paused on. */
+  humanInputDisabled?: boolean;
   /** Auto allowed this action without a card; the run may publish it. */
   onAutoAuthorized?(authorization: PermissionAuthorization): void;
   readAuthorization(id: string): PermissionAuthorization | undefined;
@@ -48,7 +51,7 @@ export interface AgentPermissionRuntimeBindings {
     action: PrivilegedAction,
     resource: string,
     summary: string,
-    context?: { description?: PermissionDescription; executionId?: string; toolCallId?: string },
+    context?: { description?: PermissionDescription; executionId?: string; toolCallId?: string; dryRun?: boolean },
   ): Promise<PermissionCheck>;
   beginExternalWait?: (executionId?: string) => () => void;
   waitForDecision(request: PermissionRequest, signal?: AbortSignal): Promise<PermissionRequest>;
@@ -130,6 +133,11 @@ export function createAgentPermissionRuntime(
       if (prior) throw new Error(prior);
       const check = await bindings.requestPermission(action, resource, summary, {
         ...(description ? { description } : {}), ...(executionId ? { executionId } : {}), ...(toolCallId ? { toolCallId } : {}),
+        // #3168 (review F6): a run that may not wait on a person only needs to
+        // know whether this privilege would have been auto-allowed. A dry run
+        // answers that without persisting a pending PermissionRequest, so a
+        // refusal leaves no orphan row for GET /api/permission-requests.
+        ...(bindings.humanInputDisabled ? { dryRun: true } : {}),
       });
       if (check.allowed) {
         // No reader decision happened on this path: `allowed` here is a standing
@@ -140,6 +148,17 @@ export function createAgentPermissionRuntime(
         // signal.
         if (check.authorization.source === "auto") bindings.onAutoAuthorized?.(check.authorization);
         return check.authorization;
+      }
+
+      // #3168: this run may never wait on a person. A privilege that would
+      // need a card is denied right here, without emitting the card or waiting
+      // — and the refusal sticks for the turn, like a reader's denial.
+      if (bindings.humanInputDisabled) {
+        refused.set(key, `Permission denied: ${check.request.summary}. Human input is disabled for this run; stop and tell the user what is blocked.`);
+        throw new Error(
+          `Permission denied: ${check.request.summary}. `
+          + "Human input is disabled for this run; this capability is refused for the rest of this turn — do not retry it with another tool.",
+        );
       }
 
       bindings.emitRequired(check.request);

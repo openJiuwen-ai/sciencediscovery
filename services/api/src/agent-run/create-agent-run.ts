@@ -139,6 +139,8 @@ export function configuredAgentExecutor(
     // own. A press must stay in the queue for the next run rather than be
     // written into a transcript no loop will read it from.
     deliverySupported: false,
+    // The route decides which per-run limits the backend can honor (#3168).
+    hyperbotMode: hyperbot.mode,
   };
   if (selected === "hyperbot") {
     // Hyperbot selected without connection settings: keep reporting hyperbot
@@ -151,6 +153,7 @@ export function configuredAgentExecutor(
       },
       steerSupported: false,
       deliverySupported: false,
+      hyperbotMode: undefined,
     };
   }
   const jiuwenswarm = jiuwenSwarmConfigFromEnv(env);
@@ -166,10 +169,11 @@ export function configuredAgentExecutor(
       // the channel in that mode. The collector asks the agent on every
       // collect; nothing writes a message on the strength of this flag.
       deliverySupported: true,
+      hyperbotMode: undefined,
     }
     // The native loop gets its own steer path in a follow-up; until then the
     // route must reject rather than accept a message it can never deliver.
-    : { name: "native" as const, factory: createNativeAgent, steerSupported: false, deliverySupported: true };
+    : { name: "native" as const, factory: createNativeAgent, steerSupported: false, deliverySupported: true, hyperbotMode: undefined };
 }
 
 export function createAgentRun(

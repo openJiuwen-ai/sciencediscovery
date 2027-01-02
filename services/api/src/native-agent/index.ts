@@ -95,6 +95,7 @@ import {
   buildWorkspaceSystemPrompt,
   createWorkspaceTools,
   filterTools,
+  filterToolsKeepingTaskCatalog,
   normalizeLegacyEnvironmentToolName,
   type WorkspaceAgentOptions,
   type RuntimeSkill,
@@ -419,12 +420,28 @@ export function createToolRegistry(
       }
     }
   }
-  return new NoticeToolRegistry([
+  // The registry list is what every model call is offered, so the run's
+  // toolPolicy has to apply to it as a whole, not only to the workspace tools
+  // that already applied it. Plugin contributions (`update_plan`) and the
+  // tool-output reader are appended here after that pass, and a per-run
+  // allowlist (#3168) must be able to withhold them too: "only these tools"
+  // would otherwise still offer two more.
+  const registryTools = [
     ...[...executionTools, ...plugins.contributions.flatMap((item) => item.tools)].map(withNotice),
     ...createToolOutputTools(toolOutputStore, {
       tracker: new ToolOutputReadTracker(toolOutputSettings.readPolicy),
     }),
-  ].map((tool) => hooks.deferTool?.(tool.name) ? { ...tool, deferred: true } : tool), {
+  ].map((tool) => hooks.deferTool?.(tool.name) ? { ...tool, deferred: true } : tool);
+  return new NoticeToolRegistry(
+    // Keep `task` and its compact on-demand specialist catalog paired under
+    // `compactFixedPrompt`: filtering with the raw allowlist alone would drop
+    // `list_specialists` from a `task`-only allowlist and leave the task tool
+    // pointing at a catalog that no longer exists (#3168 review).
+    filterToolsKeepingTaskCatalog(registryTools, {
+      toolPolicy: options.toolPolicy,
+      compactFixedPrompt: options.compactFixedPrompt === true,
+    }),
+    {
     batchPolicies: plugins.contributions.flatMap((item) => item.batchPolicies),
     createResultMessage: (call, content, output) => ({
       role: "tool", tool_call_id: call.id, name: call.name, content,
@@ -444,13 +461,14 @@ export function createToolRegistry(
     recordResult: hooks.recordResult,
     onProgress: hooks.onProgress,
     ...(errorGuidance ? { errorGuidance } : {}),
-    outputGuard: new ToolOutputGuard({
-      maxBytes: toolOutputSettings.maxBytes,
-      maxLines: toolOutputSettings.maxLines,
-      retentionBytes: toolOutputSettings.retentionBytes,
-      sink: toolOutputStore,
-    }),
-  });
+      outputGuard: new ToolOutputGuard({
+        maxBytes: toolOutputSettings.maxBytes,
+        maxLines: toolOutputSettings.maxLines,
+        retentionBytes: toolOutputSettings.retentionBytes,
+        sink: toolOutputStore,
+      }),
+    },
+  );
 }
 
 /**

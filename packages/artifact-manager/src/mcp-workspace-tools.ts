@@ -76,6 +76,10 @@ export interface McpWorkspaceToolOptions {
   /** Keep Reviewer searches out of the session Memory Graph. */
   suppressMemoryGraphMirror?: boolean;
   turnId: string;
+  /** #3168: when this run may not wait on a person, an artifact_download that
+   *  would need a card is denied before any card or pending PermissionRequest
+   *  is created; one the session authorizes without a card still proceeds. */
+  disableHumanInput?: boolean;
   workspacePathPrefix?: string;
   /** When set, this workspace runs inside a subagent: passed through to
    * broker.invoke so products hang off the subagent's child SubTask. Absent
@@ -289,6 +293,12 @@ export function createMcpWorkspaceTools(options: McpWorkspaceToolOptions): McpWo
       ) as McpToolResult;
       const candidate = normalized.artifacts?.find((item) => item.id === input.candidateId);
       if (!candidate) throw new Error("Artifact candidate was not returned by the selected MCP invocation");
+      // #3168: a run that may not wait on a person is refused only when the
+      // download would need a card. prepare() asks the permission authority
+      // first without persisting a pending request, so a download the session
+      // authorizes on its own (always_allow, a grant) still proceeds, while one
+      // that would raise a card is refused before any plan, request or wait
+      // exists. The result is the same "denied" shape a refused card produces.
       const creation = await options.artifactManager.prepare(options.sessionId, {
         candidateId: candidate.id,
         destination: {
@@ -299,7 +309,22 @@ export function createMcpWorkspaceTools(options: McpWorkspaceToolOptions): McpWo
           type: "workspace",
         },
         mcpInvocationId: invocation.id,
-      });
+      }, options.disableHumanInput ? { denyHumanInput: true } : {});
+      if (creation.refusedByHumanInput) {
+        return {
+          bytesDownloaded: 0,
+          candidateId: candidate.id,
+          error: {
+            code: "PERMISSION_DENIED",
+            message: "Artifact download needs human approval, and human input is disabled for this run",
+            retryable: false,
+          },
+          planId: "",
+          sourceId: candidate.sourceId,
+          sourceRecordId: candidate.sourceRecordId,
+          status: "denied",
+        };
+      }
       if (creation.permissionRequest) options.emitPermissionRequest(creation.permissionRequest);
 
       const releaseExternalWait = options.pauseExternalWait();

@@ -192,6 +192,35 @@ describe("launcher option parsing", () => {
     }
     assert.throws(() => parseInvocation(["serve", "--no-auxiliary-calls"], {}, cwd), /--no-auxiliary-calls requires the run command/);
   });
+  // #3168: per-run main-Agent limits are CLI conveniences over the run request.
+  test("parses the per-run agent limit flags and rejects bad turn bounds", () => {
+    const run = parseInvocation([
+      "run", "hi",
+      "--max-turns", "3",
+      "--allowed-tools", "web_search, read_file",
+      "--no-subagents",
+      "--no-human-input",
+    ], {}, cwd).runSettings!;
+    assert.equal(run.maxTurns, 3);
+    assert.equal(run.allowedTools, "web_search, read_file");
+    assert.equal(run.noSubagents, true);
+    assert.equal(run.noHumanInput, true);
+
+    // No flags: no limits, so a run keeps today's behavior.
+    const plain = parseInvocation(["run", "hi"], {}, cwd).runSettings!;
+    assert.equal(plain.maxTurns, undefined);
+    assert.equal(plain.allowedTools, undefined);
+    assert.equal(plain.noSubagents, undefined);
+    assert.equal(plain.noHumanInput, undefined);
+
+    for (const bad of ["0", "129", "abc", "2.5"]) {
+      assert.throws(() => parseInvocation(["run", "hi", "--max-turns", bad], {}, cwd), /--max-turns must be an integer between 1 and 128/);
+    }
+    assert.match(USAGE, /--max-turns <n>/);
+    assert.match(USAGE, /--allowed-tools <a,b>/);
+    assert.match(USAGE, /--no-subagents/);
+    assert.match(USAGE, /--no-human-input/);
+  });
 });
 
 describe("env file parsing", () => {

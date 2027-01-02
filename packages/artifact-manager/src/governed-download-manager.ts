@@ -68,7 +68,7 @@ export interface GovernedDownloadStore {
     action: PermissionAction,
     resource: string,
     summary: string,
-    context?: { description?: PermissionDescription; executionId?: string; toolCallId?: string },
+    context?: { description?: PermissionDescription; executionId?: string; toolCallId?: string; dryRun?: boolean },
   ): Promise<
     | { allowed: true; authorization: PermissionAuthorization }
     | { allowed: false; request: PermissionRequest }
@@ -87,6 +87,15 @@ export interface ArtifactPlanCreation {
   job?: ArtifactJob;
   permissionRequest?: PermissionRequest;
   plan: ArtifactPlan;
+  /**
+   * #3168: the download would have needed a permission card, and the run that
+   * asked may not wait on a person (`denyHumanInput`). No new plan was appended
+   * and no pending request was persisted. For a fresh download `plan` is the
+   * unsaved proposal; for a plan an earlier run left waiting, `plan` is that
+   * stored plan, untouched. In both cases it must not be polled or approved,
+   * and the stored plan stays answerable by a run that may wait.
+   */
+  refusedByHumanInput?: true;
 }
 
 export interface ArtifactPlanTerminal {
@@ -215,7 +224,17 @@ export class GovernedDownloadManager {
     };
   }
 
-  async prepare(sessionId: string, input: CreateArtifactPlanRequest): Promise<ArtifactPlanCreation> {
+  /**
+   * @param options `denyHumanInput` (#3168): when the download would need a
+   *  permission card, refuse it instead of creating one. A download the session
+   *  would authorize without a person (`always_allow`, an Auto allow, a standing
+   *  or one-use grant) is unaffected and proceeds exactly as before.
+   */
+  async prepare(
+    sessionId: string,
+    input: CreateArtifactPlanRequest,
+    options: { denyHumanInput?: boolean } = {},
+  ): Promise<ArtifactPlanCreation> {
     const session = this.store.assertSessionWritable(sessionId);
     const invocation = (await this.store.listMcpInvocations(sessionId))
       .find((item) => item.id === input.mcpInvocationId);
@@ -238,6 +257,14 @@ export class GovernedDownloadManager {
       const permissionRequest = existingPlan.permissionRequestId
         ? this.store.getPermissionRequest(existingPlan.permissionRequestId)
         : undefined;
+      // #3168: a plan left awaiting a decision by an earlier run would hand
+      // back its pending card here, and the tool would wait on a person this
+      // run may not wait for. Only a plan that nobody has to answer may be
+      // reused: one already approved or completed, or one whose question was
+      // settled. A plan still waiting is refused like a fresh card would be.
+      if (options.denyHumanInput && permissionRequest?.state === "pending") {
+        return { plan: existingPlan, refusedByHumanInput: true };
+      }
       return {
         ...(job ? { job } : {}),
         ...(permissionRequest?.state === "pending" ? { permissionRequest } : {}),
@@ -271,30 +298,45 @@ export class GovernedDownloadManager {
       state: "awaiting_approval",
       toolId: invocation.toolId,
     };
+    const permissionContext = {
+      description: { kind: "artifact-download" as const, name: candidate.logicalName, path: input.destination.path },
+      executionId: invocation.turnId,
+      toolCallId: invocation.toolCallId,
+    };
+    // #3168: a run that may not wait on a person is refused only when the
+    // download would actually raise a card. The question is asked once, as a
+    // dry run: an answer the session gives on its own (always_allow, Auto, a
+    // standing or one-use grant) is the decision, and its authorization is
+    // used to approve the plan, exactly as without the limit; a download that
+    // would wait is refused before any plan, request or card exists. Asking
+    // twice would not be side-effect free: the first answer already records
+    // the authorization and consumes a one-use grant, so a second question
+    // would either duplicate the record or, grant spent, raise the card the
+    // run may not wait for.
     const permission = await this.store.requestPermission(
       sessionId,
       "artifact_download",
       artifactResource(provisional),
       `Download ${candidate.logicalName} to workspace path ${input.destination.path}`,
-      {
-        description: { kind: "artifact-download", name: candidate.logicalName, path: input.destination.path },
-        executionId: invocation.turnId,
-        toolCallId: invocation.toolCallId,
-      },
+      options.denyHumanInput ? { ...permissionContext, dryRun: true } : permissionContext,
     );
-    let plan: ArtifactPlan;
-    if (permission.allowed) {
-      plan = {
-        ...provisional,
-        permissionAuthorizationId: permission.authorization.id,
-        permissionRequestId: "",
-        state: "approved",
-      };
-    } else {
-      plan = { ...provisional, permissionRequestId: permission.request.id };
+    if (!permission.allowed) {
+      if (options.denyHumanInput) {
+        // The proposal is returned unsaved (see ArtifactPlanCreation); its
+        // state stays what a card would have produced, since nothing decided it.
+        return { plan: provisional, refusedByHumanInput: true };
+      }
+      const waiting: ArtifactPlan = { ...provisional, permissionRequestId: permission.request.id };
+      await this.store.appendArtifactPlan(waiting);
+      return { permissionRequest: permission.request, plan: waiting };
     }
+    const plan: ArtifactPlan = {
+      ...provisional,
+      permissionAuthorizationId: permission.authorization.id,
+      permissionRequestId: "",
+      state: "approved",
+    };
     await this.store.appendArtifactPlan(plan);
-    if (!permission.allowed) return { permissionRequest: permission.request, plan };
     const job = await this.createJob(plan, permission.authorization.id);
     return { job, plan };
   }

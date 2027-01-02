@@ -453,3 +453,79 @@ test("an Auto authorization is reported to the run without a card", async () => 
   assert.equal(result, auto);
   assert.deepEqual(seen, [auto]);
 });
+
+/** #3168: a run with human input disabled never waits on a card. A privilege
+ *  that would ask the reader is refused at once, the card is never emitted,
+ *  and the refusal sticks for the turn. */
+test("humanInputDisabled refuses a card-requiring privilege without emitting or waiting", async () => {
+  let asked = 0;
+  let emitted = 0;
+  let waited = 0;
+  const runtime = createAgentPermissionRuntime(epoch("epoch-1"), {
+    emitRequired: () => { emitted += 1; },
+    humanInputDisabled: true,
+    readAuthorization: () => undefined,
+    readEpoch: () => epoch("epoch-1"),
+    requestPermission: async () => {
+      asked += 1;
+      return { allowed: false, request: request("permission-" + asked) };
+    },
+    waitForDecision: async () => {
+      waited += 1;
+      throw new Error("human input disabled: must not wait");
+    },
+  });
+
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+    /Human input is disabled for this run/,
+  );
+  assert.equal(asked, 1, "the capability is checked once");
+  assert.equal(emitted, 0, "no permission card is emitted");
+  assert.equal(waited, 0, "the run never pauses for a decision");
+
+  // The refusal is remembered for the turn: no second check, same refusal.
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+    /Human input is disabled for this run/,
+  );
+  assert.equal(asked, 1, "the refused capability is not re-checked");
+  assert.equal(emitted, 0);
+});
+
+test("humanInputDisabled still lets an already-allowed privilege through", async () => {
+  const allowed = authorization("authorization-1");
+  const runtime = createAgentPermissionRuntime(epoch("epoch-1"), {
+    emitRequired: () => { throw new Error("human input disabled: must not emit"); },
+    humanInputDisabled: true,
+    readAuthorization: (id) => id === allowed.id ? allowed : undefined,
+    readEpoch: () => epoch("epoch-1"),
+    requestPermission: async () => ({ allowed: true, authorization: allowed }),
+    waitForDecision: async () => { throw new Error("human input disabled: must not wait"); },
+  });
+  const result = await runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" });
+  assert.equal(result.id, "authorization-1");
+});
+
+test("humanInputDisabled asks only a dry run so a refusal leaves no pending request", async () => {
+  // #3168 review F6: the check must not persist a pending PermissionRequest for
+  // a privilege it is about to refuse anyway.
+  const seenContexts: Array<{ dryRun?: boolean }> = [];
+  const runtime = createAgentPermissionRuntime(epoch("epoch-1"), {
+    emitRequired: () => { throw new Error("human input disabled: must not emit"); },
+    humanInputDisabled: true,
+    readAuthorization: () => undefined,
+    readEpoch: () => epoch("epoch-1"),
+    requestPermission: async (_action, _resource, _summary, context) => {
+      seenContexts.push(context ?? {});
+      return { allowed: false, request: request("permission-dry") };
+    },
+    waitForDecision: async () => { throw new Error("human input disabled: must not wait"); },
+  });
+  await assert.rejects(
+    () => runtime.requirePrivilege({ action: "code", resource: "workspace-code", summary: "Run code" }),
+    /Human input is disabled for this run/,
+  );
+  assert.equal(seenContexts.length, 1);
+  assert.equal(seenContexts[0]!.dryRun, true, "the refusal asks a dry run, not a persisted pending request");
+});
