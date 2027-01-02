@@ -17,7 +17,7 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 import type { ToolTrace } from "../src/api/types.js";
-import { formatToolInput, parseToolResultSections } from "../src/app/tool-io.js";
+import { formatToolInput, parseToolResultSections, shellCommandExitCode } from "../src/app/tool-io.js";
 import { TEXT } from "../src/text.js";
 import { mergePermissionSnapshot, permissionMatchingKey, pendingPermissions } from "../src/run-stream/permission.js";
 import type { PermissionRequest } from "../src/api/types.js";
@@ -98,6 +98,196 @@ test("created files are a section of their own", () => {
 
 test("whitespace-only output yields no sections at all", () => {
   assert.deepEqual(parseToolResultSections("   \n\n", "completed"), []);
+});
+
+test("a run_shell envelope and its host paths are hidden while exit code and streams remain", () => {
+  const output = [
+    JSON.stringify({
+      executionId: "shell:1",
+      state: "completed",
+      outcome: "command-failed",
+      exitCode: 1,
+      networkPolicy: "open",
+      createdFiles: [],
+      modifiedFiles: [],
+      writable_roots: ["/Users/alice/project/workspace"],
+      recovery: { schemaVersion: 1, capability: "unknown", reason: "NOT_REPORTED" },
+      instruction: "The command ran to completion and exited non-zero. That is the command's own result, not an execution failure.",
+    }),
+    "stdout:",
+    "hello",
+    "stderr:",
+    "ModuleNotFoundError: No module named 'pptx'",
+  ].join("\n");
+  const sections = parseToolResultSections(output, "failed", "run_shell");
+  const rendered = JSON.stringify(sections);
+  assert.equal(rendered.includes("writable_roots"), false);
+  assert.equal(rendered.includes("executionId"), false);
+  assert.equal(rendered.includes("NOT_REPORTED"), false);
+  assert.equal(rendered.includes("not an execution failure"), false);
+  assert.equal(rendered.includes("/Users/alice"), false);
+  assert.deepEqual(sections.find((section) => section.id === "exit-code"), {
+    content: "1",
+    id: "exit-code",
+    label: TEXT.conversation.toolExitCode,
+  });
+  assert.deepEqual(sections.find((section) => section.id === "stderr"), {
+    content: "ModuleNotFoundError: No module named 'pptx'",
+    id: "stderr",
+    label: "stderr",
+  });
+  assert.equal(sections.some((section) => section.id === "result"), false);
+});
+
+test("a run_shell envelope with no streams still reports its exit code instead of raw metadata", () => {
+  const sections = parseToolResultSections('{"executionId":"shell:1","state":"completed","exitCode":0}', "completed", "run_shell");
+  assert.deepEqual(sections, [{
+    content: "0",
+    id: "exit-code",
+    label: TEXT.conversation.toolExitCode,
+  }]);
+});
+
+test("a run_shell network-denied envelope projects blocked hosts and guidance without internals or tokens", () => {
+  const topLevelInstruction = "The command exited 0, but the sandbox refused at least one outbound host, so its output may be incomplete. Inspect networkDeniedHosts and networkPermission before trusting the result.";
+  const permissionInstruction = "Request the complete host set before a new execution";
+  const output = [
+    JSON.stringify({
+      executionId: "shell:net",
+      state: "completed",
+      outcome: "network-denied",
+      exitCode: 0,
+      networkPolicy: "domain-allowlist",
+      networkDeniedHosts: ["blocked.example:443", "pypi.org:443"],
+      networkPermission: {
+        state: "blocked",
+        hosts: ["blocked.example:443"],
+        blockedHosts: [{ host: "blocked.example:443", reason: "not approved" }],
+        authorizationId: "one-use-secret-token",
+        instruction: permissionInstruction,
+      },
+      writable_roots: ["/Users/alice/workspace"],
+      recovery: { schemaVersion: 1, capability: "unknown", reason: "NOT_REPORTED" },
+      instruction: topLevelInstruction,
+    }),
+    "stdout:",
+    "partial",
+    "stderr:",
+  ].join("\n");
+  const sections = parseToolResultSections(output, "failed", "run_shell");
+  const rendered = JSON.stringify(sections);
+  assert.equal(rendered.includes("blocked.example:443"), true);
+  assert.equal(rendered.includes("pypi.org:443"), true);
+  assert.equal(rendered.includes("not approved"), true);
+  assert.equal(rendered.includes(permissionInstruction), true);
+  assert.equal(rendered.includes("one-use-secret-token"), false);
+  assert.equal(rendered.includes("authorizationId"), false);
+  assert.equal(rendered.includes("writable_roots"), false);
+  assert.equal(rendered.includes("/Users/alice"), false);
+  assert.equal(rendered.includes("executionId"), false);
+  assert.equal(rendered.includes("NOT_REPORTED"), false);
+  assert.equal(rendered.includes("Inspect networkDeniedHosts"), false);
+  assert.deepEqual(sections.find((section) => section.id === "blocked-hosts"), {
+    content: "blocked.example:443 (not approved)\npypi.org:443",
+    id: "blocked-hosts",
+    label: TEXT.conversation.toolBlockedHosts,
+  });
+});
+
+test("a legacy network-denied outcome without permission details still explains itself", () => {
+  const topLevelInstruction = "The command exited 0, but the sandbox refused at least one outbound host, so its output may be incomplete. Inspect networkDeniedHosts and networkPermission before trusting the result.";
+  const output = [
+    JSON.stringify({
+      executionId: "shell:legacy-net",
+      state: "completed",
+      outcome: "network-denied",
+      exitCode: 0,
+      networkDeniedHosts: ["pypi.org:443"],
+      instruction: topLevelInstruction,
+    }),
+    "stderr:",
+    "connect failed",
+  ].join("\n");
+  const sections = parseToolResultSections(output, "failed", "run_shell");
+  const rendered = JSON.stringify(sections);
+  assert.equal(rendered.includes("pypi.org:443"), true);
+  assert.equal(rendered.includes(TEXT.conversation.toolNetworkDenied), true);
+  assert.equal(rendered.includes(topLevelInstruction), false);
+  assert.equal(rendered.includes("executionId"), false);
+});
+
+test("shell exit code falls back to the result envelope when trace details are absent", () => {
+  const output = `${JSON.stringify({ state: "completed", outcome: "command-failed", exitCode: 3 })}\nstderr:\nboom`;
+  assert.equal(shellCommandExitCode("run_shell", undefined, output), 3);
+  assert.equal(shellCommandExitCode("run_python", undefined, output), undefined);
+});
+
+test("a diagnostic code is shown when the envelope carries no diagnostic instruction", () => {
+  const output = [
+    JSON.stringify({
+      executionId: "probe",
+      state: "completed",
+      outcome: "command-failed",
+      exitCode: 6,
+      diagnostic: { code: "SANDBOX_NETWORK_DISABLED" },
+      instruction: "The command ran to completion and exited non-zero.",
+    }),
+    "stderr:",
+    "curl: (6) Could not resolve host: arxiv.org",
+  ].join("\n");
+  const rendered = JSON.stringify(parseToolResultSections(output, "completed", "run_shell"));
+  assert.equal(rendered.includes("SANDBOX_NETWORK_DISABLED"), true);
+  assert.equal(rendered.includes("The command ran to completion"), false);
+});
+
+test("run_shell keeps a policy diagnostic but not the top-level model instruction", () => {
+  const instruction = "sandbox network access is disabled for this execution, so the DNS-style failure is the sandbox policy blocking outbound access, not a DNS problem.";
+  const output = [
+    JSON.stringify({
+      executionId: "probe",
+      state: "completed",
+      outcome: "command-failed",
+      exitCode: 6,
+      diagnostic: { code: "SANDBOX_NETWORK_DISABLED", instruction },
+      writable_roots: ["/Users/alice/workspace"],
+      instruction: "The command ran to completion and exited non-zero.",
+    }),
+    "stderr:",
+    "curl: (6) Could not resolve host: arxiv.org",
+  ].join("\n");
+  const sections = parseToolResultSections(output, "completed", "run_shell");
+  const rendered = JSON.stringify(sections);
+  assert.equal(rendered.includes(instruction), true);
+  assert.equal(rendered.includes("The command ran to completion"), false);
+  assert.equal(rendered.includes("writable_roots"), false);
+  assert.equal(rendered.includes("/Users/alice"), false);
+});
+
+test("other tools' JSON results stay unchanged even when they carry execution fields", () => {
+  const timer = JSON.stringify({
+    agentId: "subagent:example",
+    dueAt: 1_764_000_000_000,
+    executionId: "shell:1431",
+    id: "timer-1",
+    state: "pending",
+  });
+  const statusView = JSON.stringify({
+    executionId: "shell:1431",
+    exitCode: 0,
+    state: "completed",
+  });
+  const python = '{"executionId":"py:1","state":"completed","exitCode":0}';
+  for (const [text, toolName] of [
+    [timer, "timer_create"],
+    [statusView, "execution_status"],
+    [python, "run_python"],
+  ] as const) {
+    assert.deepEqual(parseToolResultSections(text, "completed", toolName), [{
+      content: text,
+      id: "result",
+      label: TEXT.conversation.toolOutput,
+    }]);
+  }
 });
 
 test("a pending snapshot cannot resurrect a decided request", () => {

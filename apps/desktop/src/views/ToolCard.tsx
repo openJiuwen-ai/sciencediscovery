@@ -17,7 +17,7 @@ import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import type { ApiClient } from "../api/client.js";
 import { readToolOutput } from "../api/stream.js";
 import type { SessionRunBlockedReason, ToolTrace } from "../api/types.js";
-import { formatToolInput, parseToolResultSections, type ToolDetail } from "../app/tool-io.js";
+import { formatToolInput, parseToolResultSections, shellCommandExitCode, type ToolDetail } from "../app/tool-io.js";
 import { ToolCardStore, toolCardStateKey } from "../app/tool-card-state.js";
 import { TEXT } from "../text.js";
 import { localizeToolDiagnostics } from "../tool-diagnostics.js";
@@ -25,7 +25,15 @@ import { collapseHint } from "./collapse-hint.js";
 import { ToolIoBlock } from "./ToolIoBlock.js";
 import { useToolCardStore } from "./ToolCardState.js";
 
-function statusLabel(trace: ToolTrace): string {
+/** The non-zero exit wording for a command-failed shell trace, or nothing
+ *  when the failure is a tool/infrastructure failure (#2945). */
+function commandExitLabel(trace: ToolTrace, outputText: string | undefined): string | undefined {
+  if (trace.status !== "failed") return undefined;
+  const exitCode = shellCommandExitCode(trace.name, trace.details, outputText);
+  return exitCode === undefined ? undefined : TEXT.conversation.toolExited(trace.name, exitCode);
+}
+
+function statusLabel(trace: ToolTrace, outputText: string | undefined): string {
   let args = trace.args;
   if ((args === undefined || Object.keys(args).length === 0) && trace.input) {
     try {
@@ -43,6 +51,8 @@ function statusLabel(trace: ToolTrace): string {
       : undefined;
   if (action !== undefined) return trace.status === "failed" ? TEXT.conversation.toolFailed(action) : action;
   if (trace.status === "running") return trace.name;
+  const exited = commandExitLabel(trace, outputText);
+  if (exited !== undefined) return exited;
   return trace.status === "failed" ? TEXT.conversation.toolFailed(trace.name) : TEXT.conversation.toolCompleted(trace.name);
 }
 
@@ -117,7 +127,8 @@ export function ToolCard({
   }, [client, loaded, open, runId, sessionId, stateKey, store, streamId, trace.output, trace.status]);
 
   const inputText = formatToolInput(trace);
-  const label = statusLabel(trace);
+  const outputText = trace.output ?? fetched ?? trace.summary;
+  const label = statusLabel(trace, outputText);
   // Only a call that is still running is the thing the run is parked on; a
   // finished call keeps its own result wording.
   const blockedNote = trace.status !== "running" || blockedReason === undefined
@@ -129,14 +140,15 @@ export function ToolCard({
   // body shows rather than a claim that the call is still running.
   const stateLabel = trace.status === "running"
     ? blockedNote ?? TEXT.conversation.toolRunning
-    : trace.status === "failed" ? TEXT.conversation.toolFailed(trace.name) : TEXT.conversation.toolCompleted(trace.name);
-  const outputText = trace.output ?? fetched ?? trace.summary;
+    : trace.status === "failed"
+      ? commandExitLabel(trace, outputText) ?? TEXT.conversation.toolFailed(trace.name)
+      : TEXT.conversation.toolCompleted(trace.name);
   // Section markers are wire format, so strip them first: an egress reason that
   // happens to be the first `stderr:` line is then a line of its own for the
   // line-anchored diagnostic matcher.
   const sections = outputText === undefined || outputText === ""
     ? []
-    : parseToolResultSections(outputText, trace.status)
+    : parseToolResultSections(outputText, trace.status, trace.name)
       .map((section) => ({ ...section, content: localizeToolDiagnostics(section.content) }));
 
   const renderBlock = (id: string, label: string, content: string) => (
@@ -174,7 +186,7 @@ export function ToolCard({
               ? blockedNote ?? TEXT.conversation.toolRunning
               : unreadable
                 ? TEXT.conversation.resultUnavailable
-                : streamId !== undefined
+                : outputText === undefined && streamId !== undefined
                   ? TEXT.conversation.loadingResult
                   : TEXT.conversation.noOutput}</p>
           )}

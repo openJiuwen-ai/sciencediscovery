@@ -688,7 +688,48 @@ test("progress frames are not repeated on top of the tool's result", async () =>
     outputRecord({ chunk: "line2\n", progress: true, toolCallId: "c1", type: "tool.output" }, 2),
     outputRecord({ chunk: "line1\nline2\n", toolCallId: "c1", type: "tool.output" }, 3),
   ]);
-  assert.equal(text, "line1\nline2\n\n\n---\n\nline1\nline2\n");
+  assert.equal(text, "line1\nline2\n");
+});
+
+test("a run_shell stderr streamed as progress is not repeated by the settled result", async () => {
+  const stderr = "Traceback (most recent call last):\nModuleNotFoundError: No module named 'pptx'\n";
+  const result = [
+    JSON.stringify({ executionId: "shell:1", state: "completed", outcome: "command-failed", exitCode: 1 }),
+    "stdout:",
+    "stderr:",
+    stderr,
+  ].join("\n");
+  const text = await readOutput([
+    outputRecord({ chunk: stderr, progress: true, toolCallId: "c1", type: "tool.output" }, 1),
+    outputRecord({ chunk: result, toolCallId: "c1", type: "tool.output" }, 2),
+  ]);
+  assert.equal(text, result);
+  assert.equal(text?.split("ModuleNotFoundError").length, 2, "the error appears once");
+});
+
+test("progress the settled result omits is kept beside the result", async () => {
+  const text = await readOutput([
+    outputRecord({ chunk: "step one\n", progress: true, toolCallId: "c1", type: "tool.output" }, 1),
+    outputRecord({ chunk: "step two\n", progress: true, toolCallId: "c1", type: "tool.output" }, 2),
+    outputRecord({ chunk: "final answer\n", toolCallId: "c1", type: "tool.output" }, 3),
+  ]);
+  assert.equal(text, "step one\nstep two\n\n\n---\n\nfinal answer\n");
+});
+
+test("only the progress lines missing from the result are preserved", async () => {
+  const text = await readOutput([
+    outputRecord({ chunk: "shared line\nonly in progress\n", progress: true, toolCallId: "c1", type: "tool.output" }, 1),
+    outputRecord({ chunk: "shared line\n", toolCallId: "c1", type: "tool.output" }, 2),
+  ]);
+  assert.equal(text, "only in progress\n\n---\n\nshared line\n");
+});
+
+test("a progress line that is only a substring of a result line is not swallowed", async () => {
+  const text = await readOutput([
+    outputRecord({ chunk: "1\nok\nstep 1\n", progress: true, toolCallId: "c1", type: "tool.output" }, 1),
+    outputRecord({ chunk: "step 10\nlook\n", toolCallId: "c1", type: "tool.output" }, 2),
+  ]);
+  assert.equal(text, "1\nok\nstep 1\n\n\n---\n\nstep 10\nlook\n");
 });
 
 test("a result-only substream reads as its own body", async () => {

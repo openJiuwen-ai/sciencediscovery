@@ -1197,6 +1197,13 @@ export const EN: Text = {
     listFilesAction: (path: string) => path && path !== "." ? `List files: ${path}` : "List workspace files",
     toolCompleted: (name: string) => `Called ${name}`,
     toolFailed: (name: string) => `Call failed: ${name}`,
+    /** A command that ran and exited non-zero is the command's verdict, not a
+     *  failed tool call (#2945). */
+    toolExited: (name: string, code: number) => `${name} (exit ${code})`,
+    toolExitCode: "Exit code",
+    toolBlockedHosts: "Blocked hosts",
+    /** Shown when a network-denied shell result has no permission guidance. */
+    toolNetworkDenied: "Sandbox network access blocked outbound hosts; the result may be incomplete.",
     inputTruncated: "The input was truncated by the retention policy.",
     outputTruncated: "The output was truncated by the retention policy.",
     authorized: "Approved",

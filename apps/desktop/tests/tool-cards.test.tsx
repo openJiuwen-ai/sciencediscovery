@@ -260,6 +260,135 @@ describe("a tool result's runner and egress diagnostics follow the UI language",
   });
 });
 
+describe("a run_shell command's card separates its exit from a tool failure", () => {
+  const shellEnvelope = {
+    executionId: "shell:1",
+    state: "completed",
+    outcome: "command-failed",
+    exitCode: 1,
+    networkPolicy: "open",
+    createdFiles: [],
+    modifiedFiles: [],
+    writable_roots: ["/Users/alice/project/workspace"],
+    recovery: { schemaVersion: 1, capability: "unknown", reason: "NOT_REPORTED" },
+    instruction: "The command ran to completion and exited non-zero. That is the command's own result, not an execution failure.",
+  };
+  const shellOutput = [
+    JSON.stringify(shellEnvelope),
+    "stdout:",
+    "stderr:",
+    "Traceback (most recent call last):",
+    "ModuleNotFoundError: No module named 'pptx'",
+  ].join("\n");
+  const commandFailed = trace({
+    details: { outcome: "command-failed", exitCode: 1 },
+    name: "run_shell",
+    output: shellOutput,
+    status: "failed",
+  });
+
+  it("shows the non-zero exit instead of call failed and hides the envelope and host paths", () => {
+    setLanguage("en");
+    try {
+      const html = card({ trace: commandFailed });
+      assert.match(html, /run_shell \(exit 1\)/);
+      assert.match(html, /Exit code/);
+      assert.doesNotMatch(html, /Call failed/);
+      assert.doesNotMatch(html, /writable_roots|executionId|NOT_REPORTED|not an execution failure|\/Users\/alice/);
+      assert.equal((html.match(/ModuleNotFoundError/g) ?? []).length, 1);
+    } finally {
+      setLanguage("zh-CN");
+    }
+  });
+
+  it("uses the localized exit wording in Chinese", () => {
+    setLanguage("zh-CN");
+    const html = card({ trace: commandFailed });
+    assert.match(html, /run_shell（退出码 1）/);
+    assert.match(html, /退出码/);
+    assert.doesNotMatch(html, /调用失败/);
+    assert.doesNotMatch(html, /writable_roots|executionId|NOT_REPORTED/);
+  });
+
+  it("keeps the call-failed wording for a real shell tool failure", () => {
+    setLanguage("zh-CN");
+    const html = card({
+      trace: trace({
+        details: { outcome: "infrastructure-failed" },
+        name: "run_shell",
+        output: "Shell execution timed out after 5000 ms",
+        status: "failed",
+      }),
+    });
+    assert.match(html, new RegExp(TEXT.conversation.toolFailed("run_shell")));
+    assert.doesNotMatch(html, /退出码/);
+  });
+
+  it("shows network-denied hosts and guidance without leaking internals", () => {
+    setLanguage("en");
+    try {
+      const instruction = "Request the complete host set before a new execution";
+      const topLevelInstruction = "The command exited 0, but the sandbox refused at least one outbound host, so its output may be incomplete. Inspect networkDeniedHosts and networkPermission before trusting the result.";
+      const output = [
+        JSON.stringify({
+          executionId: "shell:net",
+          state: "completed",
+          outcome: "network-denied",
+          exitCode: 0,
+          networkPolicy: "domain-allowlist",
+          networkDeniedHosts: ["blocked.example:443"],
+          networkPermission: {
+            state: "blocked",
+            hosts: ["blocked.example:443"],
+            blockedHosts: [{ host: "blocked.example:443", reason: "not approved" }],
+            authorizationId: "one-use-secret-token",
+            instruction,
+          },
+          writable_roots: ["/Users/alice/workspace"],
+          recovery: { schemaVersion: 1, capability: "unknown", reason: "NOT_REPORTED" },
+          instruction: topLevelInstruction,
+        }),
+        "stdout:",
+        "partial",
+        "stderr:",
+      ].join("\n");
+      const html = card({
+        trace: trace({
+          name: "run_shell",
+          details: { outcome: "network-denied", exitCode: 0 },
+          output,
+          status: "failed",
+        }),
+      });
+      assert.match(html, /Blocked hosts/);
+      assert.match(html, /blocked\.example:443 \(not approved\)/);
+      assert.match(html, /Request the complete host set before a new execution/);
+      assert.match(html, /partial/);
+      assert.doesNotMatch(html, /one-use-secret-token|authorizationId|writable_roots|executionId|NOT_REPORTED|Inspect networkDeniedHosts|\/Users\/alice/);
+    } finally {
+      setLanguage("zh-CN");
+    }
+  });
+
+  it("leaves another tool's JSON result exactly as it arrived", () => {
+    setLanguage("en");
+    try {
+      const output = JSON.stringify({
+        executionId: "shell:1431",
+        exitCode: 0,
+        id: "timer-1",
+        state: "completed",
+      });
+      const html = card({ trace: trace({ name: "timer_create", status: "completed", output }) });
+      assert.match(html, /executionId/);
+      assert.match(html, /shell:1431/);
+      assert.doesNotMatch(html, /Exit code/);
+    } finally {
+      setLanguage("zh-CN");
+    }
+  });
+});
+
 describe("the panel shows the block the reader pressed", () => {
   it("draws the full text with the same label and no second door", () => {
     const html = render(

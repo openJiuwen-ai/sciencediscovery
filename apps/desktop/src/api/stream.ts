@@ -420,9 +420,26 @@ export function listRunEvents(
  *
  * A tool that reports progress appends those frames to this same stream, and
  * the final result normally repeats their text. Joining every chunk would print
- * the output twice, so progress and result are kept apart — the split
- * the legacy browser client makes — and the rule separator only appears when both exist.
+ * the output twice, so progress lines the settled result already carries are
+ * dropped. Progress the result omits is still kept beside it, separated by the
+ * legacy rule, because the capture can be the only record of what it printed.
  */
+function progressNotCoveredByResult(progress: string, result: string): string {
+  const resultLines = new Set(
+    result.split("\n").map((line) => line.trim()).filter((line) => line !== ""),
+  );
+  const lines = progress.split("\n");
+  const kept = lines.filter((line) => {
+    const trimmed = line.trim();
+    // Compare whole lines, never substrings: a progress line `1` or `ok` is
+    // distinct from a result line `step 10` or `look`.
+    return trimmed === "" || !resultLines.has(trimmed);
+  });
+  if (kept.every((line) => line.trim() === "")) return "";
+  if (kept.length === lines.length) return progress;
+  return kept.join("\n").trimEnd();
+}
+
 export async function readToolOutput(
   client: ApiClient,
   sessionId: string,
@@ -445,7 +462,11 @@ export async function readToolOutput(
     .filter((event) => event.progress !== true)
     .map((event) => event.chunk)
     .join("");
-  if (progress !== "" && result !== "") return `${progress}\n\n---\n\n${result}`;
+  if (progress !== "" && result !== "") {
+    const missing = progressNotCoveredByResult(progress, result);
+    if (missing === "") return result;
+    return `${missing}\n\n---\n\n${result}`;
+  }
   return progress || result || undefined;
 }
 
