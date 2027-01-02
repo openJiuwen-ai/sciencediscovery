@@ -1118,3 +1118,65 @@ test("a no-confirm design that ends on checkpoint prose is still pushed once", a
   assert.notEqual(notice(renderer!), "confirm");
   renderer!.unmount();
 });
+
+test("a failed, cancelled or interrupted turn never starts an automatic paid turn", async () => {
+  // G-故-02: only a completed turn may be carried forward. A failed/stopped
+  // turn that happened to end on an auto card or a stall is not a checkpoint
+  // to answer, and answering it is a paid call no reader asked for.
+  for (const status of ["failed", "cancelled", "interrupted"] as const) {
+    for (const ending of [card("度量"), stalled()]) {
+      const sent: string[] = [];
+      const sendAutoContinuation = (text: string) => sent.push(text);
+      const props = (running: boolean, run = emptyRunStream()) => ({
+        checkpointMode: "auto" as const,
+        design: "design-1",
+        running,
+        run,
+        searchStarted: false,
+        sendAutoContinuation,
+        sessionId: "s",
+      });
+      let renderer: ReturnType<typeof create> | undefined;
+      await act(async () => { renderer = create(createElement(Harness, props(false))); });
+      try {
+        await mount(renderer!, props(true));
+        await mount(renderer!, props(false, { ...ended(ending), status }));
+        assert.equal(sent.length, 0, `${status} must not auto-continue`);
+        assert.equal(notice(renderer), undefined, `${status} raises no continuation notice`);
+        assert.equal(refused(renderer), undefined);
+      } finally {
+        await act(async () => { renderer!.unmount(); });
+      }
+    }
+  }
+});
+
+test("a failed turn does not spend the design's carry key or budget", async () => {
+  const sent: string[] = [];
+  const sendAutoContinuation = (text: string) => sent.push(text);
+  const props = (running: boolean, run = emptyRunStream()) => ({
+    checkpointMode: "auto" as const,
+    design: "design-1",
+    running,
+    run,
+    searchStarted: false,
+    sendAutoContinuation,
+    sessionId: "s",
+  });
+  let renderer: ReturnType<typeof create> | undefined;
+  await act(async () => { renderer = create(createElement(Harness, props(false))); });
+  try {
+    await mount(renderer!, props(true));
+    await mount(renderer!, props(false, { ...ended(card("度量", 1)), status: "failed" as const }));
+    assert.equal(sent.length, 0);
+
+    // The same step on the next completed turn is still carried: the failed
+    // turn was not an answer to it.
+    await mount(renderer!, props(true));
+    await mount(renderer!, props(false, ended(card("度量", 1))));
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0], TEXT.evolve.checkpoint.autoContinue(1, 4));
+  } finally {
+    await act(async () => { renderer!.unmount(); });
+  }
+});

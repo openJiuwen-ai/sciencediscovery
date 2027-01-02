@@ -111,7 +111,7 @@ interface ScoredCandidate {
 
 async function runDeterministicSearchTest(
   info: TestInfo,
-  options: { algorithm: "openevolve" | "puct"; caseId: string; marker: string },
+  options: { algorithm: "openevolve" | "puct"; caseId: string; marker: string; restart?: boolean },
 ): Promise<void> {
   requireInstalled(info);
   const workRoot = createPackagedTestDirectory(`m10-${options.caseId.toLowerCase()}-`);
@@ -140,7 +140,7 @@ async function runDeterministicSearchTest(
     epoch = launched.epoch;
     await waitForUrlAndLocale(client);
     const profileId = await ensureShell(client, stub);
-    const win = client.window;
+    let win = client.window;
     await expect.poll(async () => (await api(client!, "/api/evolve/status")).body?.state, {
       message: "installed evolve sidecar becomes ready",
       timeout: 120_000,
@@ -277,6 +277,56 @@ async function runDeterministicSearchTest(
     expect((await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { messages: unknown[] }).messages.length).toBe(detailBefore.messages.length);
     expect(await listEvolveRuns(client, sessionId)).toHaveLength(1);
     expect(stub.calls(), "reloaded history makes no model call").toBe(callsAtTerminal);
+    if (options.restart) {
+      // G-存-01: a succeeded real run must survive a full installed-client
+      // restart (not only a browser reload) with identical UI, API, disk and
+      // published winner artifact, and no re-execution or model call.
+      const artifactSummary = (entries: any[]) => entries
+        .map((entry) => ({
+          hash: entry.version?.content?.hash ?? null,
+          name: entry.artifact?.name ?? entry.artifact?.logicalName ?? null,
+          version: entry.version?.version ?? null,
+        }))
+        .sort((left, right) => String(left.name).localeCompare(String(right.name))
+          || Number(left.version) - Number(right.version));
+      const before = {
+        artifacts: artifactSummary(artifactEntries),
+        calls: stub.calls(),
+        disk: diskBefore,
+        events,
+        runs: await listEvolveRuns(client, sessionId),
+      };
+      await client.close();
+      client = undefined;
+      await waitForEpochFree(epoch!, 30_000).catch(() => undefined);
+      client = await launchPackagedClient({
+        skipWizard: true,
+        portEpoch: epoch!,
+        userDataDir,
+        dataDir,
+        startupTimeoutMs: 240_000,
+      });
+      win = await waitForRelaunchedShell(client);
+      await openSeededSession(win, title);
+      const restartedCard = win.locator(".evolve-run-card").filter({ hasText: `M10 ${options.caseId}` }).first();
+      await expect(restartedCard).toBeVisible({ timeout: 60_000 });
+      await restartedCard.locator(".evolve-run-open").click();
+      await expect(win.locator(".evolve-node-row")).toHaveCount(nodeCount, { timeout: 30_000 });
+      expect((await win.locator(".evolve-overview-value").nth(0).innerText()).startsWith(bestCandidate.evaluatedScore!.toFixed(4))).toBe(true);
+      await expect(win.locator(".evolve-overview-value").nth(3)).toHaveText(options.algorithm);
+      await expect(win.locator(".evolve-node-row .evolve-node-best")).toHaveCount(1);
+      await expect(win.locator(".evolve-task-stop")).toHaveCount(0);
+      const runsAfter = await listEvolveRuns(client, sessionId);
+      expect(runsAfter).toEqual(before.runs);
+      const eventsAfterRestart = await apiOk(client, `/api/evolve/runs/${encodeURIComponent(run.id)}/events`) as any[];
+      expect(eventsAfterRestart).toEqual(before.events);
+      expect(await readFile(candidateDiskFile(dataDir, run.id, bestCandidate.hash), "utf8")).toBe(before.disk);
+      const artifactsAfter = await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}/artifact-directory`) as any[];
+      expect(artifactSummary(artifactsAfter)).toEqual(before.artifacts);
+      expect(stub.calls(), "restarting the installed client performs no model call").toBe(before.calls);
+      scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
+      annotateNote(info, "Restarted the installed client on the same dataDir; UI, API, disk bytes and winner artifact stayed identical.");
+    }
     const bodyText = await win.locator("body").innerText();
     scanSecrets(bodyText, [client.apiToken, stub.apiToken]);
     scanSecrets(JSON.stringify(events), [client.apiToken, stub.apiToken]);
@@ -296,6 +346,114 @@ test.describe("packaged-m10-evolve-windows-search (windows-amd64)", { tag: tags 
   test("[windows-amd64] E2E-M10-REQ-07 real OpenEvolve search yields deterministic candidates, independent scores and a distinct algorithm view", async ({}, info) => {
     test.setTimeout(900_000);
     await runDeterministicSearchTest(info, { algorithm: "openevolve", caseId: "REQ-07", marker: "REQ07-OPENEVOLVE" });
+  });
+
+  test("[windows-amd64] E2E-M10-GAP-STORE-01 a succeeded real run survives a full installed-client restart with identical UI, API, disk and winner artifact", async ({}, info) => {
+    test.setTimeout(1_200_000);
+    await runDeterministicSearchTest(info, { algorithm: "puct", caseId: "GAP-STORE-01", marker: "GAPSTORE01", restart: true });
+  });
+});
+
+test.describe("packaged-m10-evolve-windows-search zero-score (windows-amd64)", { tag: tags }, () => {
+  test("[windows-amd64] E2E-M10-GAP-EDGE-03 a real zero-scoring candidate stays 0.0000 while a seed-won search publishes no winner", async ({}, info) => {
+    // G-边-03 + G-存-02: a candidate that was really measured at 0.0 is not
+    // failed or unevaluated; with the 0.4 baseline winning, no winner artifact
+    // is published, and the history survives reload without a model call.
+    test.setTimeout(900_000);
+    requireInstalled(info);
+    const workRoot = createPackagedTestDirectory("m10-gap-edge03-");
+    const userDataDir = join(workRoot, "userData");
+    const dataDir = join(workRoot, "data");
+    const proposal = loopbackProposal({
+      baselineText: constantCandidate(0.4, "M10_GAP_EDGE03_ROOT"),
+      checkpointMode: "auto",
+      evaluatorSource: liveEvaluatorSource(),
+      expansions: 4,
+      statement: "M10 GAP-EDGE-03 零分候选",
+      workers: 1,
+    });
+    const stub = await startScriptedStub(scriptedLiveStub({
+      mutation: () => constantCandidate(0.0, "M10_GAP_EDGE03_ZERO"),
+      proposal,
+    }));
+    let client: PackagedClientHandle | undefined;
+    let epoch: number | undefined;
+    try {
+      const launched = await launchInstalledClient({ dataDir, userDataDir });
+      client = launched.client;
+      epoch = launched.epoch;
+      await waitForUrlAndLocale(client);
+      const profileId = await ensureShell(client, stub);
+      const win = client.window;
+      await expect.poll(async () => (await api(client!, "/api/evolve/status")).body?.state, {
+        message: "installed evolve sidecar becomes ready",
+        timeout: 120_000,
+      }).toBe("ready");
+      const title = "M10 GAP-EDGE-03 零分候选";
+      const sessionId = await createUiSession(win, client, profileId, title);
+      await sendDesignViaDialog(win, { confirm: false, task: "GAP-EDGE03 零分候选任务" });
+      const run = await waitForLiveRunOrBlock(client, sessionId, info, "GAP-EDGE03 real search", 240_000);
+      const terminal = await waitForRunTerminal(client, sessionId, run.id, 360_000);
+      expect(terminal.status, "baseline beats a zero candidate and the search succeeds").toBe("succeeded");
+      expect(terminal.bestNodeIndex, "the seed is still the best node").toBe(0);
+
+      const events = await apiOk(client, `/api/evolve/runs/${encodeURIComponent(run.id)}/events`) as any[];
+      const zeroExpanded = events.find((record) => record.event?.type === "expanded"
+        && record.event?.valid === true && Number(record.event?.score) === 0);
+      expect(zeroExpanded, "a candidate was really measured at 0.0").toBeDefined();
+      const zeroNode = zeroExpanded!.event.nodeIndex as number;
+      const zeroEvaluated = events.find((record) => record.event?.type === "evaluated"
+        && record.event?.nodeIndex === zeroNode);
+      expect(Number(zeroEvaluated?.event?.gateScore ?? zeroEvaluated?.event?.reward), "the zero score is recorded, not dropped")
+        .toBe(0);
+      const zeroMerged = events.find((record) => record.event?.type === "merged" && record.event?.nodeIndex === zeroNode);
+      expect(zeroMerged?.event?.accepted).toBe(false);
+      expect(zeroMerged?.event?.category).toBe("below-threshold");
+      const expandedFailed = events.find((record) => record.event?.type === "expanded"
+        && record.event?.valid === false);
+      expect(expandedFailed, "the zero candidate is the only expanded candidate and it is valid").toBeUndefined();
+
+      // No candidate beat the seed: nothing is saved as a winner artifact.
+      const artifactEntries = await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}/artifact-directory`) as any[];
+      const evolveArtifacts = artifactEntries.filter((entry) => String(entry.artifact?.name ?? entry.artifact?.logicalName ?? "").startsWith("evolve/"));
+      expect(evolveArtifacts, "a search where the seed won publishes no winner artifact").toHaveLength(0);
+
+      const card = win.locator(".evolve-run-card").filter({ hasText: "M10 GAP-EDGE-03" }).first();
+      await expect(card).toBeVisible({ timeout: 60_000 });
+      await card.locator(".evolve-run-open").click();
+      await expect(win.locator("#evolve-panel-title")).toContainText("M10 GAP-EDGE-03");
+      const zeroRow = win.locator(".evolve-node-row").filter({ hasText: `Node #${zeroNode}` });
+      await expect(zeroRow).toContainText("0.0000", { timeout: 30_000 });
+      await expect(zeroRow).not.toHaveClass(/is-failed|is-cancelled/);
+      await expect(zeroRow.locator(".evolve-node-score")).toHaveText("0.0000");
+      const bestRow = win.locator(".evolve-node-row").filter({ has: win.locator(".evolve-node-best") });
+      await expect(bestRow).toHaveCount(1);
+      await expect(bestRow).toContainText("Node #0");
+      await zeroRow.click();
+      await expect(win.locator(".evolve-drawer-tile-value").first()).toHaveText("0.0000");
+      await expect(win.locator(".evolve-drawer")).not.toContainText("未评估");
+      await expect(win.locator(".evolve-drawer")).not.toContainText("评估失败");
+      await win.locator(".evolve-drawer-close").first().click();
+
+      const callsAtTerminal = stub.calls();
+      const eventCount = events.length;
+      await win.reload({ waitUntil: "domcontentloaded" });
+      await waitForShell(win);
+      await openSeededSession(win, title);
+      const reloadedCard = win.locator(".evolve-run-card").filter({ hasText: "M10 GAP-EDGE-03" }).first();
+      await expect(reloadedCard).toBeVisible({ timeout: 30_000 });
+      await reloadedCard.locator(".evolve-run-open").click();
+      await expect(win.locator(".evolve-node-row").filter({ hasText: `Node #${zeroNode}` })).toContainText("0.0000", { timeout: 30_000 });
+      expect((await apiOk(client, `/api/evolve/runs/${encodeURIComponent(run.id)}/events`) as any[]).length).toBe(eventCount);
+      const artifactsAfter = await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}/artifact-directory`) as any[];
+      expect(artifactsAfter.filter((entry) => String(entry.artifact?.name ?? entry.artifact?.logicalName ?? "").startsWith("evolve/"))).toHaveLength(0);
+      expect(stub.calls(), "reloaded history makes no model call").toBe(callsAtTerminal);
+      scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
+      annotateNote(info, "Zero-scoring candidate kept 0.0000 distinct from failed/unevaluated; seed won and no winner artifact was published.");
+    } finally {
+      await closeClient(client, stub, workRoot).catch(() => undefined);
+      if (epoch !== undefined) await waitForEpochFree(epoch, 30_000).catch(() => undefined);
+    }
   });
 });
 

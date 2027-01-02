@@ -1,0 +1,82 @@
+diff --git a/services/api/src/evolution/orchestrator.test.ts b/services/api/src/evolution/orchestrator.test.ts
+index 21eaeafe4..e0eadd3df 100644
+--- a/services/api/src/evolution/orchestrator.test.ts
++++ b/services/api/src/evolution/orchestrator.test.ts
+@@ -2242,3 +2242,21 @@ test("two sessions run concurrently against one sidecar and stopping one leaves
+   assert.deepEqual(stops, [runA.id, runB.id]);
+   assert.equal(requests.length, 2);
+ });
++
++// --- issue #3162 strict candidates -----------------------------------------
++
++test("a corrupt run record does not stop adoption of other orphaned runs", async () => {
++  const sidecar = await startFakeSidecar({ events: [] });
++  cleanup(() => sidecar.close());
++  const { orchestrator, store } = await harness(sidecar.url, "issue-3162-adopt");
++  const orphan = await store.createRun({ goal: goal(), sessionId: "s1" });
++  await store.patchRun(orphan.id, { status: "running" });
++  const bad = await store.createRun({ goal: goal(), sessionId: "s1" });
++  await writeFile(resolve(store.runDirectory(bad.id), "run.json"), "{ broken", "utf8");
++
++  assert.equal(await orchestrator.adoptOrphanedRuns(), 1);
++  assert.deepEqual(sidecar.stopIds(), [orphan.id]);
++  const settled = await store.readRun(orphan.id);
++  assert.equal(settled?.status, "failed");
++  assert.equal(settled?.failure?.code, "service_restart");
++});
+diff --git a/services/api/src/evolution/routes.test.ts b/services/api/src/evolution/routes.test.ts
+index 37a961d65..03e3ed0da 100644
+--- a/services/api/src/evolution/routes.test.ts
++++ b/services/api/src/evolution/routes.test.ts
+@@ -617,3 +617,22 @@ test("a corrupt run.json reads as a clean 404 on its own routes while the server
+     await rm(store.runDirectory(broken.id), { force: true, recursive: true });
+   }
+ });
++
++// --- issue #3162 strict candidates -----------------------------------------
++
++test("a corrupt run record does not make the run list return 500", async () => {
++  const { origin, store } = await startApi();
++  const healthy = await store.createRun({ goal: goal(), sessionId: "s-healthy" });
++  const bad = await store.createRun({ goal: goal(), sessionId: "s-healthy" });
++  await writeFile(resolve(store.runDirectory(bad.id), "run.json"), "{ broken", "utf8");
++  try {
++    for (const path of [`/api/evolve/runs?sessionId=s-healthy`, "/api/evolve/runs"]) {
++      const response = await fetch(`${origin}${path}`, { headers: auth });
++      assert.equal(response.status, 200, `${path} should stay readable`);
++      const listed = await response.json() as EvolveRun[];
++      assert.deepEqual(listed.map((run) => run.id), [healthy.id]);
++    }
++  } finally {
++    await rm(store.runDirectory(bad.id), { force: true, recursive: true });
++  }
++});
+diff --git a/services/api/src/evolution/store.test.ts b/services/api/src/evolution/store.test.ts
+index 0e2bd8af9..a336786af 100644
+--- a/services/api/src/evolution/store.test.ts
++++ b/services/api/src/evolution/store.test.ts
+@@ -374,3 +374,24 @@ test("the session sidebar listing skips a corrupt run record and keeps the healt
+     await rm(dataDir, { force: true, recursive: true });
+   }
+ });
++
++// --- issue #3162 strict candidates -----------------------------------------
++
++test("a corrupt run record is skipped by the run list instead of failing it", async () => {
++  const dataDir = temporaryDataDir("issue-3162-list-corrupt");
++  const store = new EvolutionStore(dataDir);
++  try {
++    await store.initialize();
++    await store.createRun({ goal: goal(), id: "run-good-a", sessionId: "s1" });
++    const bad = await store.createRun({ goal: goal(), id: "run-bad", sessionId: "s1" });
++    await store.createRun({ goal: goal(), id: "run-good-b", sessionId: "s2" });
++    await writeFile(resolve(store.runDirectory(bad.id), "run.json"), "{ broken", "utf8");
++
++    const scoped = await store.listRuns("s1");
++    assert.deepEqual(scoped.map((run) => run.id).sort(), ["run-good-a"]);
++    const all = await store.listRuns();
++    assert.deepEqual(all.map((run) => run.id).sort(), ["run-good-a", "run-good-b"]);
++  } finally {
++    await rm(dataDir, { force: true, recursive: true });
++  }
++});

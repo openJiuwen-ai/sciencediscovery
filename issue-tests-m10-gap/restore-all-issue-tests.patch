@@ -1,0 +1,139 @@
+diff --git a/services/api/src/evolution/orchestrator.test.ts b/services/api/src/evolution/orchestrator.test.ts
+index 21eaeaf..72b0c1f 100644
+--- a/services/api/src/evolution/orchestrator.test.ts
++++ b/services/api/src/evolution/orchestrator.test.ts
+@@ -2242,3 +2242,37 @@ test("two sessions run concurrently against one sidecar and stopping one leaves
+   assert.deepEqual(stops, [runA.id, runB.id]);
+   assert.equal(requests.length, 2);
+ });
++
++// --- issue #3162 strict candidates -----------------------------------------
++
++test("a corrupt run record does not stop adoption of other orphaned runs", async () => {
++  const sidecar = await startFakeSidecar({ events: [] });
++  cleanup(() => sidecar.close());
++  const { orchestrator, store } = await harness(sidecar.url, "issue-3162-adopt");
++  const orphan = await store.createRun({ goal: goal(), sessionId: "s1" });
++  await store.patchRun(orphan.id, { status: "running" });
++  const bad = await store.createRun({ goal: goal(), sessionId: "s1" });
++  await writeFile(resolve(store.runDirectory(bad.id), "run.json"), "{ broken", "utf8");
++
++  assert.equal(await orchestrator.adoptOrphanedRuns(), 1);
++  assert.deepEqual(sidecar.stopIds(), [orphan.id]);
++  const settled = await store.readRun(orphan.id);
++  assert.equal(settled?.status, "failed");
++  assert.equal(settled?.failure?.code, "service_restart");
++});
++
++// --- issue #3164 strict candidates -----------------------------------------
++
++test("an adopted OpenEvolve run does not promise a resume the engine refuses", async () => {
++  const sidecar = await startFakeSidecar({ events: [] });
++  cleanup(() => sidecar.close());
++  const { orchestrator, store } = await harness(sidecar.url, "issue-3164-adopt-openevolve");
++  const run = await store.createRun({ goal: { ...goal(), algorithm: "openevolve" }, sessionId: "s1" });
++  await store.patchRun(run.id, { status: "running" });
++  await orchestrator.adoptOrphanedRuns();
++
++  const adopted = await store.readRun(run.id);
++  assert.equal(adopted?.status, "failed");
++  assert.equal(adopted?.failure?.code, "service_restart");
++  assert.doesNotMatch(adopted?.error ?? "", /it can be resumed/);
++});
+diff --git a/services/api/src/evolution/routes.test.ts b/services/api/src/evolution/routes.test.ts
+index 37a961d..03e3ed0 100644
+--- a/services/api/src/evolution/routes.test.ts
++++ b/services/api/src/evolution/routes.test.ts
+@@ -617,3 +617,22 @@ test("a corrupt run.json reads as a clean 404 on its own routes while the server
+     await rm(store.runDirectory(broken.id), { force: true, recursive: true });
+   }
+ });
++
++// --- issue #3162 strict candidates -----------------------------------------
++
++test("a corrupt run record does not make the run list return 500", async () => {
++  const { origin, store } = await startApi();
++  const healthy = await store.createRun({ goal: goal(), sessionId: "s-healthy" });
++  const bad = await store.createRun({ goal: goal(), sessionId: "s-healthy" });
++  await writeFile(resolve(store.runDirectory(bad.id), "run.json"), "{ broken", "utf8");
++  try {
++    for (const path of [`/api/evolve/runs?sessionId=s-healthy`, "/api/evolve/runs"]) {
++      const response = await fetch(`${origin}${path}`, { headers: auth });
++      assert.equal(response.status, 200, `${path} should stay readable`);
++      const listed = await response.json() as EvolveRun[];
++      assert.deepEqual(listed.map((run) => run.id), [healthy.id]);
++    }
++  } finally {
++    await rm(store.runDirectory(bad.id), { force: true, recursive: true });
++  }
++});
+diff --git a/services/api/src/evolution/store.test.ts b/services/api/src/evolution/store.test.ts
+index 0e2bd8a..7973570 100644
+--- a/services/api/src/evolution/store.test.ts
++++ b/services/api/src/evolution/store.test.ts
+@@ -374,3 +374,65 @@ test("the session sidebar listing skips a corrupt run record and keeps the healt
+     await rm(dataDir, { force: true, recursive: true });
+   }
+ });
++
++// --- issue #3162 strict candidates -----------------------------------------
++
++test("a corrupt run record is skipped by the run list instead of failing it", async () => {
++  const dataDir = temporaryDataDir("issue-3162-list-corrupt");
++  const store = new EvolutionStore(dataDir);
++  try {
++    await store.initialize();
++    await store.createRun({ goal: goal(), id: "run-good-a", sessionId: "s1" });
++    const bad = await store.createRun({ goal: goal(), id: "run-bad", sessionId: "s1" });
++    await store.createRun({ goal: goal(), id: "run-good-b", sessionId: "s2" });
++    await writeFile(resolve(store.runDirectory(bad.id), "run.json"), "{ broken", "utf8");
++
++    const scoped = await store.listRuns("s1");
++    assert.deepEqual(scoped.map((run) => run.id).sort(), ["run-good-a"]);
++    const all = await store.listRuns();
++    assert.deepEqual(all.map((run) => run.id).sort(), ["run-good-a", "run-good-b"]);
++  } finally {
++    await rm(dataDir, { force: true, recursive: true });
++  }
++});
++
++// --- issue #3163 strict candidates -----------------------------------------
++
++test("appending after a torn events tail keeps the new event readable", async () => {
++  const dataDir = temporaryDataDir("issue-3163-torn-append");
++  const store = new EvolutionStore(dataDir);
++  try {
++    await store.initialize();
++    const run = await store.createRun({ goal: goal(), sessionId: "s1" });
++    await store.appendEvents(run.id, makeEventRecords([LOG], 1));
++    await appendFile(store.eventLogPath(run.id), '{"sequence":2,"createdAt":"2026-0', "utf8");
++    const appended = await store.appendEvents(run.id, makeEventRecords([LOG], 2));
++    assert.equal(appended.applied.length, 1);
++    assert.deepEqual((await store.readEvents(run.id)).map((record) => record.sequence), [1, 2]);
++    assert.equal((await store.readRun(run.id))?.lastSeq, 2);
++  } finally {
++    await rm(dataDir, { force: true, recursive: true });
++  }
++});
++
++test("a stale watermark does not duplicate an already-written event", async () => {
++  const dataDir = temporaryDataDir("issue-3163-stale-watermark");
++  const store = new EvolutionStore(dataDir);
++  try {
++    await store.initialize();
++    const run = await store.createRun({ goal: goal(), sessionId: "s1" });
++    await store.appendEvents(run.id, makeEventRecords([LOG], 1));
++    // Crash window: the event reached the log, the watermark update did not.
++    await appendFile(
++      store.eventLogPath(run.id),
++      `${JSON.stringify({ createdAt: "2026-08-19T00:00:00.000Z", event: LOG, sequence: 2 })}\n`,
++      "utf8",
++    );
++    await store.appendEvents(run.id, makeEventRecords([LOG], 2));
++    const sequences = (await store.readEvents(run.id)).map((record) => record.sequence);
++    assert.deepEqual(sequences, [1, 2], "the already-written sequence must not be appended twice");
++    assert.equal((await store.readRun(run.id))?.lastSeq, 2);
++  } finally {
++    await rm(dataDir, { force: true, recursive: true });
++  }
++});

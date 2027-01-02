@@ -1071,3 +1071,39 @@ for (const scenario of ["unknown", "ambiguous", "credentials"] as const) {
     assert.equal(probed, false);
   });
 }
+
+test("a preflight refusal creates no run and correcting the proposal starts exactly one", async () => {
+  // G-边-06: the user/agent must see why the design was refused and nothing
+  // dirty may exist; the same proposal with the problem fixed must succeed.
+  let probed = 0;
+  let started = 0;
+  const { deps: refusedDeps } = deps({
+    activeRuns: async () => [],
+    model: () => ({ hasApiToken: false, id: "m1", name: "M" }),
+    orchestrator: {
+      probe: async () => { probed += 1; return { baseline: 0.4, flat: false, label: "probe", worsened: 0.1 }; },
+      sandboxCapability: async () => ({ available: true, backend: "bwrap" }),
+      start: async () => { started += 1; return { id: "run-bad", status: "running" }; },
+    } as never,
+  });
+  const refused = await startProposedRun(proposal(), refusedDeps);
+  assert.equal(refused.run, undefined);
+  assert.match(refused.refusedBecause ?? "", /has no API token/);
+  assert.match(refused.refusedBecause ?? "", /save an API token/);
+  assert.equal(probed, 0, "preflight refuses before the probe spends anything");
+  assert.equal(started, 0, "no run is created for a refused proposal");
+
+  const { deps: fixedDeps } = deps({
+    activeRuns: async () => [],
+    orchestrator: {
+      probe: async () => { probed += 1; return { baseline: 0.4, flat: false, label: "probe", worsened: 0.1 }; },
+      sandboxCapability: async () => ({ available: true, backend: "bwrap" }),
+      start: async () => { started += 1; return { id: "run-good", status: "running" }; },
+    } as never,
+  });
+  const accepted = await startProposedRun(proposal(), fixedDeps);
+  assert.equal(accepted.refusedBecause, undefined);
+  assert.equal(accepted.run?.id, "run-good");
+  assert.equal(probed, 1);
+  assert.equal(started, 1, "a corrected proposal creates one run");
+});

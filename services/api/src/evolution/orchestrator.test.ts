@@ -54,6 +54,7 @@ import {
 } from "./orchestrator.js";
 import type { EvolveSandboxCapability } from "./sandbox.js";
 import { EvolveSidecarClient, STOP_TIMEOUT_MS } from "./sidecar.js";
+import { CandidateSources } from "./candidates.js";
 import { EvolutionStore } from "./store.js";
 
 function temporaryDataDir(name: string): string {
@@ -333,7 +334,7 @@ async function harness(sidecarUrl: string, name: string, options: {
     { ...options },
   );
   cleanup(() => rm(dataDir, { force: true, recursive: true }));
-  return { orchestrator, store };
+  return { orchestrator, store, dataDir };
 }
 
 test("test-gated Evolution stages the committed Workspace while an execution is writing", async () => {
@@ -1917,4 +1918,334 @@ test("a dataset-backed probe stages its shards and removes the staging directory
   const datasetDir = String(sent.dataset_dir ?? "");
   assert.ok(datasetDir.length > 0, "a dataset-backed probe must hand the sidecar staged shards");
   await assert.rejects(access(datasetDir), "the staged shards must be removed after the probe");
+});
+
+// --- M10 phase-6 gap cases ------------------------------------------------
+
+function openEvolveGoal(expansions = 2, budget: Partial<EvolveGoal["budget"]> = {}): EvolveGoal {
+  return { ...goal(expansions, budget), algorithm: "openevolve" };
+}
+
+test("an OpenEvolve run stops through the sidecar and settles from its terminal event", async () => {
+  // G-态-01: stop/budget/adopt used to be exercised only on PUCT.
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "openevolve", scorecardHash: "sha256:card", type: "search_started" },
+      { baselineScore: 0.4, nodeIndex: 0, type: "seeded" },
+      { depth: 1, island: 1, nodeIndex: 1, parentIndex: 0, score: 0.7, type: "expanded", valid: true },
+    ],
+    holdUntilStop: true,
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "openevolve-stop");
+  const run = await orchestrator.start({ goal: openEvolveGoal(4), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "running", "the OpenEvolve run to start");
+  await orchestrator.stop(run.id);
+  await waitFor(async () => (await store.readRun(run.id))?.status === "stopped", "the OpenEvolve run to stop");
+
+  assert.equal(sidecar.requests()[0]!.algorithm, "openevolve");
+  assert.equal(sidecar.stops()[0]?.cause, "user");
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "stopped");
+  const events = await store.readEvents(run.id);
+  assert.deepEqual(events.map((record) => record.event.type), ["search_started", "seeded", "expanded", "search_finished"]);
+});
+
+test("an OpenEvolve run that exceeds its token budget settles budget_exhausted and stops the sidecar", async () => {
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "openevolve", scorecardHash: "sha256:card", type: "search_started" },
+      { cents: 1, tokens: 5_000, type: "cost" },
+    ],
+    holdUntilStop: true,
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "openevolve-budget");
+  const run = await orchestrator.start({ goal: openEvolveGoal(6, { maxTokens: 4_000 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "budget_exhausted", "the OpenEvolve token gate");
+
+  assert.equal(sidecar.requests()[0]!.algorithm, "openevolve");
+  assert.deepEqual(sidecar.stops(), [{ cause: "budget", reason: "token budget reached (4000)" }]);
+  const settled = await store.readRun(run.id);
+  assert.match(settled?.error ?? "", /token budget reached/);
+  assert.ok(settled?.lastSeq && settled.lastSeq > 0);
+});
+
+test("an OpenEvolve run left running by a previous process is stopped at adopt and keeps its history", async () => {
+  const sidecar = await startFakeSidecar({ events: [] });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "openevolve-orphan");
+  const run = await store.createRun({ goal: openEvolveGoal(), sessionId: "s1" });
+  await store.patchRun(run.id, { status: "running", candidates: 1 });
+  await store.appendEvents(run.id, [
+    { createdAt: "2026-08-19T00:00:00.000Z", event: { algorithm: "openevolve", scorecardHash: "sha256:card", type: "search_started" }, sequence: 1 },
+    { createdAt: "2026-08-19T00:00:01.000Z", event: { baselineScore: 0.4, nodeIndex: 0, type: "seeded" }, sequence: 2 },
+    { createdAt: "2026-08-19T00:00:02.000Z", event: { depth: 1, island: 1, nodeIndex: 1, parentIndex: 0, score: 0.7, type: "expanded", valid: true }, sequence: 3 },
+  ]);
+
+  assert.equal(await orchestrator.adoptOrphanedRuns(), 1);
+  assert.deepEqual(sidecar.stopIds(), [run.id]);
+  assert.equal(sidecar.stops()[0]?.cause, "disconnect");
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "failed");
+  assert.equal(settled?.failure?.code, "service_restart");
+  assert.match(settled?.error ?? "", /control plane restarted/);
+  assert.equal(settled?.candidates, 1);
+  assert.deepEqual((await store.readEvents(run.id)).map((record) => record.sequence), [1, 2, 3]);
+});
+
+test("an API restart while the sidecar stays alive stops the orphan and preserves candidates and events", async () => {
+  // G-故-01: the #1616 topology — only the control plane restarts; the sidecar
+  // still runs the old search. Adoption must stop it and leave history intact.
+  const sidecar = await startFakeSidecar({ events: [] });
+  cleanup(() => sidecar.close());
+  const dir = temporaryDataDir("evolve-api-restart-live-sidecar");
+  cleanup(() => rm(dir, { force: true, recursive: true }));
+  const candidateSource = "print('cand')\n";
+  const { createHash } = await import("node:crypto");
+  const candidateHash = `sha256:${createHash("sha256").update(candidateSource, "utf8").digest("hex")}`;
+  const firstStore = new EvolutionStore(dir);
+  await firstStore.initialize();
+  const run = await firstStore.createRun({ goal: goal(), sessionId: "s1" });
+  await firstStore.patchRun(run.id, { status: "running", candidates: 1 });
+  await firstStore.appendEvents(run.id, [
+    { createdAt: "2026-08-19T00:00:00.000Z", event: { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" }, sequence: 1 },
+    { createdAt: "2026-08-19T00:00:01.000Z", event: { baselineScore: 0.4, codeHash: "sha256:seed", nodeIndex: 0, type: "seeded" }, sequence: 2 },
+    { createdAt: "2026-08-19T00:00:02.000Z", event: { codeHash: candidateHash, depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.7, type: "expanded", valid: true }, sequence: 3 },
+  ]);
+  const candidates = new CandidateSources(dir);
+  assert.equal(await candidates.write(run.id, candidateHash, candidateSource), true);
+
+  // A fresh process: new store and orchestrator over the same data dir.
+  const restartedStore = new EvolutionStore(dir);
+  const restarted = new EvolveOrchestrator(
+    restartedStore,
+    new EvolveSidecarClient({ internalToken: "test", url: sidecar.url }),
+    null,
+  );
+  assert.equal(await restarted.adoptOrphanedRuns(), 1);
+  assert.deepEqual(sidecar.calls(), ["stop"], "only the surviving search is told to stop; nothing starts again");
+  assert.deepEqual(sidecar.stopIds(), [run.id]);
+  assert.equal(sidecar.stops()[0]?.cause, "disconnect");
+
+  const settled = await restartedStore.readRun(run.id);
+  assert.equal(settled?.status, "failed");
+  assert.equal(settled?.failure?.code, "service_restart");
+  assert.equal(settled?.candidates, 1);
+  assert.deepEqual((await restartedStore.readEvents(run.id)).map((record) => record.sequence), [1, 2, 3]);
+  assert.equal(await new CandidateSources(dir).read(run.id, candidateHash), candidateSource,
+    "adoption preserves the candidate source bytes");
+  assert.equal(await restarted.adoptOrphanedRuns(), 0, "a settled orphan is not stopped twice");
+  assert.deepEqual(sidecar.calls(), ["stop"]);
+});
+
+test("a succeeded run survives an API restart byte-for-byte and is never driven again", async () => {
+  // G-存-01 (API/disk layer; the Windows UI restart is still pending).
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { baselineScore: 0.4, codeHash: "sha256:seed", nodeIndex: 0, type: "seeded" },
+      { codeHash: "sha256:winner", depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.83, type: "expanded", valid: true },
+      { criteria: { f1: 0.83 }, gateScore: 0.83, nodeIndex: 1, reward: 0.83, type: "evaluated" },
+      { accepted: true, nodeIndex: 1, reason: "became the best node", type: "merged" },
+      FINISHED("succeeded", 1),
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const published: string[] = [];
+  const { orchestrator, store, dataDir } = await harness(sidecar.url, "evolve-succeeded-restart", {
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+  });
+  const run = await orchestrator.start({ goal: goal(), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to succeed");
+  await waitFor(() => published.length === 1, "the winner to publish");
+  const candidates = new CandidateSources(dataDir);
+  assert.equal(await candidates.write(run.id, "sha256:winner", "print('winner')\n"), false);
+  const winnerSource = "def solve():\n    return 'winner'\n";
+  const { createHash } = await import("node:crypto");
+  const hash = `sha256:${createHash("sha256").update(winnerSource, "utf8").digest("hex")}`;
+  assert.equal(await candidates.write(run.id, hash, winnerSource), true);
+
+  const beforeRun = await store.readRun(run.id);
+  const beforeEvents = await store.readEvents(run.id);
+  const beforeSource = await candidates.read(run.id, hash);
+
+  const otherSidecar = await startFakeSidecar({ events: [FINISHED("succeeded", 1)] });
+  cleanup(() => otherSidecar.close());
+  const restartedStore = new EvolutionStore(dataDir);
+  const restarted = new EvolveOrchestrator(
+    restartedStore,
+    new EvolveSidecarClient({ internalToken: "test", url: otherSidecar.url }),
+    null,
+    undefined,
+    null,
+    { publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); } },
+  );
+  assert.equal(await restarted.adoptOrphanedRuns(), 0, "a succeeded run is not adopted or restarted");
+  assert.equal(otherSidecar.calls().length, 0, "the restarted control plane touches no search");
+  assert.deepEqual(await restartedStore.readRun(run.id), beforeRun);
+  assert.deepEqual(await restartedStore.readEvents(run.id), beforeEvents);
+  assert.equal(await new CandidateSources(dataDir).read(run.id, hash), beforeSource);
+  assert.equal(published.length, 1, "a restart does not republish the winner");
+});
+
+test("a winner publication failure is logged and does not rewrite the succeeded run", async () => {
+  // G-故-04: failed publication must not be silent at the control plane, and
+  // must not turn a completed search into a failed one.
+  const logDir = temporaryDataDir("publish-failure-log");
+  cleanup(() => rm(logDir, { force: true, recursive: true }));
+  configureApiLogging(logDir);
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { baselineScore: 0.5, nodeIndex: 0, type: "seeded" },
+      { codeHash: "sha256:winner", depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.83, type: "expanded", valid: true },
+      FINISHED("succeeded", 1),
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "publish-failure-log", {
+    publishResult: async () => { throw new Error("artifact store unavailable"); },
+  });
+  const run = await orchestrator.start({ goal: goal(), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
+  const log = await waitForLog(logDir, new RegExp(`event=evolve_publish_result_failed .*runId=${run.id}`));
+  assert.match(log, /artifact store unavailable/);
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "succeeded");
+  assert.equal(settled?.failure, undefined);
+  assert.equal(settled?.error, undefined);
+});
+
+test("a real search where every candidate scores zero keeps the seed as best and publishes nothing", async () => {
+  // G-存-02 + G-边-03: zero is a real measurement, lower than the baseline;
+  // the seed wins and no misleading winner artifact is published.
+  const logDir = temporaryDataDir("publish-zero-seed-won");
+  cleanup(() => rm(logDir, { force: true, recursive: true }));
+  configureApiLogging(logDir);
+  const sidecar = await startFakeSidecar({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { baselineScore: 0.4, codeHash: "sha256:seed", nodeIndex: 0, type: "seeded" },
+      { codeHash: "sha256:zero", depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.0, type: "expanded", valid: true },
+      { criteria: { f1: 0.0 }, gateScore: 0.0, nodeIndex: 1, reward: 0.0, type: "evaluated" },
+      { accepted: false, nodeIndex: 1, reason: "did not beat the best node", type: "merged" },
+      FINISHED("succeeded", 0),
+    ],
+  });
+  cleanup(() => sidecar.close());
+  const published: string[] = [];
+  const { orchestrator, store } = await harness(sidecar.url, "publish-zero-seed-won", {
+    publishResult: async ({ winnerCodeHash }) => { published.push(winnerCodeHash); },
+  });
+  const run = await orchestrator.start({ goal: goal(), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to finish");
+  await waitForLog(logDir, new RegExp(`event=evolve_publish_skipped bestNodeIndex=0 reason=seed_won runId=${run.id}`));
+  assert.deepEqual(published, []);
+  const settled = await store.readRun(run.id);
+  assert.equal(settled?.status, "succeeded");
+  assert.equal(settled?.bestNodeIndex, 0);
+  const zero = (await store.readEvents(run.id)).find((record) => record.event.type === "expanded" && record.event.nodeIndex === 1);
+  assert.equal(zero?.event.type, "expanded");
+  if (zero?.event.type === "expanded") {
+    assert.equal(zero.event.score, 0);
+    assert.equal(zero.event.valid, true);
+  }
+});
+
+test("the run's worker count reaches the sidecar for a multi-worker search", async () => {
+  // G-并-02: the sidecar engine tests cover parallel workers; this pins the
+  // control-plane hop so the planned worker count cannot silently collapse to 1.
+  const sidecar = await startFakeSidecar({ events: [EXPANDED, FINISHED("succeeded", 1)] });
+  cleanup(() => sidecar.close());
+  const { orchestrator, store } = await harness(sidecar.url, "multi-worker-request");
+  const run = await orchestrator.start({ goal: goal(8, { workers: 2 }), sessionId: "s1" });
+  await waitFor(async () => (await store.readRun(run.id))?.status === "succeeded", "the run to settle");
+  assert.equal(sidecar.requests()[0]!.workers, 2);
+});
+
+test("two sessions run concurrently against one sidecar and stopping one leaves the other intact", async () => {
+  // G-并-03 (API/sidecar layer; Windows installation evidence still pending).
+  const active = new Map<string, { stopped: boolean }>();
+  const requests: Array<Record<string, unknown>> = [];
+  const stops: string[] = [];
+  const server: Server = createServer(async (request, response) => {
+    if (request.method === "POST" && request.url === "/runs") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk as Buffer);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf-8")) as { search_id: string; algorithm?: string };
+      requests.push(body as unknown as Record<string, unknown>);
+      const state = { stopped: false };
+      active.set(body.search_id, state);
+      response.writeHead(200, { "content-type": "application/x-ndjson" });
+      let sequence = 0;
+      const write = (event: unknown) => {
+        sequence += 1;
+        if (!response.destroyed) {
+          response.write(`${JSON.stringify({ createdAt: new Date().toISOString(), event, sequence })}\n`);
+        }
+      };
+      write({ algorithm: body.algorithm ?? "puct", scorecardHash: "sha256:card", type: "search_started" });
+      write({ baselineScore: 0.4, nodeIndex: 0, type: "seeded" });
+      write({ depth: 1, nodeIndex: 1, parentIndex: 0, score: 0.6, type: "expanded", valid: true });
+      const timer = setInterval(() => {
+        if (!state.stopped) return;
+        clearInterval(timer);
+        if (response.destroyed || response.writableEnded) return;
+        write({ bestNodeIndex: 1, candidates: 2, status: "stopped", type: "search_finished" });
+        response.end();
+      }, 5);
+      response.on("close", () => clearInterval(timer));
+      return;
+    }
+    const stop = request.url?.match(/^\/runs\/([^/]+)\/stop$/u);
+    if (request.method === "POST" && stop) {
+      const id = decodeURIComponent(stop[1]!);
+      stops.push(id);
+      for await (const _chunk of request) { /* drain */ }
+      const state = active.get(id);
+      if (state) state.stopped = true;
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ stopped: Boolean(state) }));
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  cleanup(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((closed) => server.close(() => closed()));
+  });
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  const url = `http://127.0.0.1:${port}`;
+  const { orchestrator, store } = await harness(url, "concurrent-sessions");
+
+  const runA = await orchestrator.start({ goal: goal(2), sessionId: "sA" });
+  const runB = await orchestrator.start({ goal: goal(2), sessionId: "sB" });
+  await waitFor(async () => {
+    const a = await store.readRun(runA.id);
+    const b = await store.readRun(runB.id);
+    return a?.status === "running" && b?.status === "running";
+  }, "both sessions' searches to run");
+  await waitFor(async () =>
+    (await store.readEvents(runA.id)).some((record) => record.event.type === "expanded")
+    && (await store.readEvents(runB.id)).some((record) => record.event.type === "expanded"),
+  "both trees to have an expansion");
+
+  await orchestrator.stop(runA.id);
+  await waitFor(async () => (await store.readRun(runA.id))?.status === "stopped", "run A to stop");
+  assert.equal((await store.readRun(runB.id))?.status, "running", "stopping A must not stop B");
+  assert.deepEqual(stops, [runA.id]);
+  assert.deepEqual((await store.readEvents(runA.id)).map((record) => record.event.type),
+    ["search_started", "seeded", "expanded", "search_finished"]);
+  assert.deepEqual((await store.readEvents(runB.id)).map((record) => record.event.type),
+    ["search_started", "seeded", "expanded"]);
+  assert.deepEqual((await store.listRuns("sA")).map((run) => run.id), [runA.id]);
+  assert.deepEqual((await store.listRuns("sB")).map((run) => run.id), [runB.id]);
+
+  await orchestrator.stop(runB.id);
+  await waitFor(async () => (await store.readRun(runB.id))?.status === "stopped", "run B to stop");
+  assert.deepEqual(stops, [runA.id, runB.id]);
+  assert.equal(requests.length, 2);
 });

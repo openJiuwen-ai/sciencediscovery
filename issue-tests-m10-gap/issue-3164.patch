@@ -1,0 +1,24 @@
+diff --git a/services/api/src/evolution/orchestrator.test.ts b/services/api/src/evolution/orchestrator.test.ts
+index 21eaeafe4..1a04778ce 100644
+--- a/services/api/src/evolution/orchestrator.test.ts
++++ b/services/api/src/evolution/orchestrator.test.ts
+@@ -2242,3 +2242,19 @@ test("two sessions run concurrently against one sidecar and stopping one leaves
+   assert.deepEqual(stops, [runA.id, runB.id]);
+   assert.equal(requests.length, 2);
+ });
++
++// --- issue #3164 strict candidates -----------------------------------------
++
++test("an adopted OpenEvolve run does not promise a resume the engine refuses", async () => {
++  const sidecar = await startFakeSidecar({ events: [] });
++  cleanup(() => sidecar.close());
++  const { orchestrator, store } = await harness(sidecar.url, "issue-3164-adopt-openevolve");
++  const run = await store.createRun({ goal: { ...goal(), algorithm: "openevolve" }, sessionId: "s1" });
++  await store.patchRun(run.id, { status: "running" });
++  await orchestrator.adoptOrphanedRuns();
++
++  const adopted = await store.readRun(run.id);
++  assert.equal(adopted?.status, "failed");
++  assert.equal(adopted?.failure?.code, "service_restart");
++  assert.doesNotMatch(adopted?.error ?? "", /it can be resumed/);
++});
