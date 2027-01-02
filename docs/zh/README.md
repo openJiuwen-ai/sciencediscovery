@@ -36,6 +36,7 @@
 - [CLI](reference/cli.md) — `serve`、`run`、`extract`、`update`、`version` 的命令与行为。
 - [执行与工作区](reference/execution-workspaces.md)
 - [预置科研能力](reference/builtin-research-capabilities.md)
+- [科研证据包](reference/research-package.md)
 - [配置、端口与存储](reference/configuration.md)
 - [REST API](reference/rest-api.md)
 - [运行时行为](reference/runtime-behavior.md)

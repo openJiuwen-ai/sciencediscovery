@@ -10,6 +10,7 @@
 - [整体运行时架构](architecture.md) — Hyperbot、JiuwenSwarm 与 native executor、adapter、API、Runner 和 sidecar 拓扑。
 - [仓库布局](repository-layout.md) — services/packages ownership、依赖边界和代码入口。
 - [控制面](control-plane.md) — `services/api` 的权威状态、Run 生命周期与 executor seam。
+- [会话标题自动生成](session-titles.md) — 语言预算、完整摘要、安全回退和侧栏溢出处理。
 
 ## Agent Runtime
 
