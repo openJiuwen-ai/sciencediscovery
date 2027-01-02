@@ -1667,6 +1667,80 @@ test("a press bubble leaves the moment the server's own row reaches the transcri
   close();
 });
 
+test("a failed Evolve readiness run retires its pending bubble once the persisted question arrives", async () => {
+  const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
+  let liveWire: { push: (lateEvent: unknown) => void; close: () => void } | undefined;
+  const backend = queueBackend({
+    runs: [queuedRun("q1", evolveContent, 1)],
+    streams: [() => {
+      const opened = liveSse([{ run: queuedRun("live", "answering", 1), type: "run.queued" }]);
+      liveWire = opened.wire;
+      return opened.response;
+    }],
+  });
+  const harness = mount(backend.client);
+  const close = await harness.open({ wait: false });
+  await sendAndSettle(harness.workspace.actions, "answering");
+  assert.equal(harness.workspace.state.running, true, "the answer is streaming");
+
+  await act(async () => {
+    await harness.workspace.actions.sendQueuedRunNow("q1");
+  });
+  assert.deepEqual(
+    harness.workspace.state.pendingDeliveries.map((entry) => entry.runId),
+    ["q1"],
+    "the press drew its bubble while the queued question had not been written",
+  );
+
+  // The scheduler refuses the queued evolve design before dispatch: the server
+  // records the failed run plus the persisted user message it names, so the
+  // bubble can hand over to the real transcript row and Retry can anchor there.
+  const persisted = {
+    content: evolveContent,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    id: "m1",
+    kind: "message",
+    role: "user",
+  };
+  const failed = {
+    ...(queuedRun("q1", evolveContent, 2) as object),
+    error: "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.",
+    finishedAt: "2026-01-01T00:01:00.000Z",
+    status: "failed",
+    userMessageId: "m1",
+  };
+  backend.runs = [
+    { ...(queuedRun("live", "answering", 1) as object), assistantMessageId: "m2", status: "completed", userMessageId: "m0" },
+    failed,
+  ];
+  steerRequest(backend, (path) => (/^\/api\/sessions\/[^/]+$/.test(path)
+    ? Promise.resolve({ ...(detail([]) as object), messages: [persisted] })
+    : undefined));
+  await act(async () => {
+    endWire(liveWire, "live", "answering", 1);
+    for (let round = 0; round < 10; round += 1) await tick();
+  });
+
+  assert.deepEqual(
+    harness.workspace.state.pendingDeliveries,
+    [],
+    "the failed run's persisted question retires the optimistic bubble",
+  );
+  const record = harness.workspace.state.runRecords.find((run) => run.id === "q1");
+  assert.equal(record?.status, "failed", "the run record is the failed readiness run");
+  assert.equal(record?.userMessageId, "m1", "the failed run anchors to the persisted question");
+  assert.deepEqual(
+    harness.workspace.state.detail?.messages.map((message) => message.id),
+    ["m1"],
+    "the question is in the transcript exactly once",
+  );
+  closeWires();
+  await act(async () => {
+    await tick();
+  });
+  close();
+});
+
 // ── a Session reopened with no press bubble in memory ──────────────────────
 //
 // The pressed row's bubble is the only thing that says a delivered sentence

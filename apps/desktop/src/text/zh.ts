@@ -703,6 +703,8 @@ export const ZH = {
     /** Beside the disabled send button while the draft is only an Idea Tree
      *  command: the command without a task cannot start a research (#1631). */
     ideaTreeTaskMissing: "请先补充研究任务再发送：只有研究思路树命令无法开始研究。",
+    /** 演化运行时未就绪时显示在保留的设计草稿旁。 */
+    evolveRuntimeNotReady: "演化运行时尚未就绪。设计草稿已保留，请准备好运行时后再发送。",
     send: "发送",
     sendNoModel: "请先选择一个模型再发送",
     sendBusy: "正在发送，请稍候",
@@ -3771,6 +3773,7 @@ export const ZH = {
       unauthorized: "模型鉴权失败",
       "content-policy": "内容可能包含敏感信息",
       "context-window-exceeded": "超出模型上下文窗口",
+      "evolve-unavailable": "演化运行时尚未就绪",
       "invalid-tool-call": "工具调用无效",
       "model-credential-missing": "模型还没有配置 API Key",
       "hyperbot-unconfigured": "Hyperbot 还未配置",
@@ -3802,6 +3805,7 @@ export const ZH = {
     unauthorized: "模型服务拒绝了当前凭据，运行已停止。建议在系统设置的模型注册表中检查 API Key 及访问权限后重试。如果使用的是华为账号积分模型，请先在账号页重新登录。",
     "content-policy": "模型服务的内容安全审核拒绝了本次请求（错误码 403）：请求中的图片或内容可能包含敏感信息，运行已停止。请修改或移除相关内容后重新发送。",
     "context-window-exceeded": "对话内容超出当前模型的上下文窗口，运行已停止。建议新建会话，或切换到上下文窗口更大的模型。",
+    "evolve-unavailable": "演化运行时尚未就绪，这条排队的设计任务没有启动。请准备好演化运行时后再重试本轮。",
     "invalid-tool-call": "模型生成的工具调用参数无法解析，该调用未执行，运行已停止。建议重试；若反复出现，可更换模型。",
     "model-credential-missing": "这个模型在设置里没有保存 API Key，运行无法开始。到 设置 › 模型 补上后重试。",
     "hyperbot-unconfigured": "当前版本运行在 Hyperbot 后端上，但连接信息还不完整，消息无法运行。请打开 设置 › Hyperbot 连接，补全缺少的项后重新发送。",

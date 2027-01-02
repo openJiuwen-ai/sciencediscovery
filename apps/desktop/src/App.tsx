@@ -2177,6 +2177,7 @@ export function App({ initialToken }: Props) {
     onSelectProject: (projectId) => actions.selectProject(projectId),
     onSelectSpecialist: (specialistId) => void actions.selectSpecialist(specialistId),
     onSend: sendMessage,
+    onCheckEvolveReady: async () => (await evolve.refreshStatus())?.state === "ready",
     onDraftChange: reportDraft,
     // An `onlyIfEmpty` seed the composer refused never landed (F35): the
     // keystroke outran the shell's report, and the sentence the seed carried

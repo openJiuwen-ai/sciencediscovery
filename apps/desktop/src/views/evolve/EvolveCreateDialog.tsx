@@ -79,7 +79,7 @@ export interface EvolveCreateDialogProps {
    *  填入输入框 spend a design turn on a runtime that cannot execute it. One
    *  cheap read on open; while the form stays open the hook's own slow poll
    *  keeps it current. */
-  onRefreshStatus?: () => Promise<void>;
+  onRefreshStatus?: () => Promise<unknown>;
   /** The command with the task after it, plus the confirmed parameters when
    *  the panel was used. It is placed in the composer, never sent here. */
   onSend: (command: string, direction?: EvolveDirectionInput) => void;

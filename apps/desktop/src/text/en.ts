@@ -694,6 +694,9 @@ export const EN: Text = {
     /** Beside the disabled send button while the draft is only an Idea Tree
      *  command: the command without a task cannot start a research (#1631). */
     ideaTreeTaskMissing: "Add the research task to send: a bare Idea Tree command cannot start a research.",
+    /** Shown beside a preserved design draft when the send was refused because
+     *  the evolve runtime is not ready. */
+    evolveRuntimeNotReady: "The evolution runtime is not ready yet. Your design draft is kept; prepare the runtime, then try again.",
     send: "Send",
     sendNoModel: "Choose a model before sending",
     sendBusy: "Sending, one moment",
@@ -3719,6 +3722,7 @@ export const EN: Text = {
       unauthorized: "Model authentication failed",
       "content-policy": "Content may contain sensitive information",
       "context-window-exceeded": "Model context window exceeded",
+      "evolve-unavailable": "Evolve runtime not ready",
       "invalid-tool-call": "Invalid tool call",
       "model-credential-missing": "Model has no API key",
       "hyperbot-unconfigured": "Hyperbot is not configured",
@@ -3750,6 +3754,7 @@ export const EN: Text = {
     unauthorized: "The model service rejected the credentials and the run has stopped. Check the API key and access permissions in System settings' model registry, then retry. If you use the HUAWEI ID credits model, sign in again from the account page first.",
     "content-policy": "The model service's content safety review rejected this request (error code 403): the request may contain sensitive information. The run has stopped. Edit or remove the content and send it again.",
     "context-window-exceeded": "This conversation is too long for the model's context window, so the run stopped. Start a new conversation, or switch to a model with a larger context window.",
+    "evolve-unavailable": "The Evolve runtime is not ready, so this queued design did not start. Prepare the Evolve runtime, then retry this turn.",
     "invalid-tool-call": "The model's tool call arguments could not be parsed. That call was not executed and the run has stopped. Retry; if this persists, switch models.",
     "model-credential-missing": "This model has no saved API key, so the run cannot start. Add one in Settings › Models and try again.",
     "hyperbot-unconfigured": "This build runs on Hyperbot, but its connection is incomplete, so the message could not run. Open Settings › Hyperbot connection, fill in the missing fields and send the message again.",

@@ -23,7 +23,7 @@ import { ProvenanceRecorder } from "@sciencediscovery/provenance";
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 import { ApiStatusError } from "../http/api-status-error.js";
 import { isRunnableQueuedRun, SessionStore, SessionStoreHttpError, type SessionStore as SteerStore } from "../store.js";
-import { deliverSessionRunBySteer, isSteerReplayable, RECOVERY_INTERRUPTION_REASON, recoverSessionRuns, rejectUndeliveredSteers, replayableMessages, steerManifestMessages, steerSessionRun } from "./index.js";
+import { deliverSessionRunBySteer, isSteerReplayable, RECOVERY_INTERRUPTION_REASON, recoverSessionRuns, rejectUndeliveredSteers, replayableMessages, steerManifestMessages, steerSessionRun, type EvolveRuntimeFactory } from "./index.js";
 import { getSteerInbox, MAX_STEER_CHARS_PER_RUN, registerSteerInbox, releaseSteerInbox, SteerInbox, type SteerEntry } from "./steer.js";
 
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "os:macos", "arch:amd64", "arch:arm64"] });
@@ -643,6 +643,261 @@ async function recoverAfterRestart(root: string): Promise<SessionStore> {
   await recoverSessionRuns(store);
   return store;
 }
+
+test("steer delivery of a queued evolve design fails the row with the readiness error without steering the active turn", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "evolve-unready");
+  const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
+  const artifact = await fixture.store.createArtifactVersion({
+    content: { hash: "a".repeat(64), size: 10 },
+    kind: "figure",
+    logicalName: "plot.svg",
+    mediaType: "image/svg+xml",
+    sessionId: fixture.session.id,
+  });
+  const annotation = await fixture.store.createArtifactAnnotation(fixture.session.id, artifact.version.id, {
+    note: "Keep the label readable", x: 0.4, y: 0.6,
+  });
+  const reference = {
+    id: "/tmp/notes.txt", kind: "local_path" as const, label: "notes.txt", path: "/tmp/notes.txt", pathKind: "file" as const,
+  };
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.target.id, {
+    annotationIds: [annotation.id],
+    clientOrigin: "auto_continue",
+    prompt: evolveContent,
+    references: [reference],
+  });
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox(fixture.active.id, inbox);
+  try {
+    const evolve: EvolveRuntimeFactory = Object.assign(() => undefined, { ensureReady: async () => false });
+    const delivered = await deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id, evolve);
+    assert.equal(delivered.status, "failed");
+    assert.equal(delivered.error,
+      "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
+    assert.equal(delivered.prompt, evolveContent, "the queued prompt remains on the failed record for retry");
+    assert.equal(delivered.consumedByRunId, undefined, "the active turn did not consume the design");
+    assert.ok(delivered.userMessageId, "the failed run names its persisted user question");
+    assert.equal(delivered.deliveryMessageId, undefined);
+    assert.equal(delivered.sendNowRequestedAt, undefined);
+    const messages = await fixture.store.readMessages(fixture.session.id);
+    assert.equal(messages.length, 1, "the refused question is persisted once as a user message");
+    assert.equal(messages[0]?.id, delivered.userMessageId);
+    assert.equal(messages[0]?.role, "user");
+    assert.equal(messages[0]?.kind, "auto_continue_notice", "the queued client origin is preserved on the persisted row");
+    assert.equal(messages[0]?.content, evolveContent);
+    assert.deepEqual(messages[0]?.references, [reference], "composer references survive the refusal");
+    assert.equal(messages[0]?.annotations?.[0]?.id, annotation.id, "the pending annotation attaches to the persisted row");
+    assert.equal(messages[0]?.annotations?.[0]?.status, "attached");
+    assert.equal(fixture.store.listArtifactAnnotations(fixture.session.id, artifact.version.id)[0]?.attachedMessageId,
+      delivered.userMessageId);
+    assert.equal(inbox.pending().length, 0, "nothing was queued into the active steering inbox");
+    const events = await fixture.store.listSessionRunEvents(fixture.session.id, fixture.target.id);
+    assert.ok(events.some((record) => record.event.type === "run.failed" && record.event.errorCode === "evolve-unavailable"));
+    assert.ok(events.some((record) => record.event.type === "run.status"
+      && record.event.status === "failed" && record.event.reason === delivered.error
+      && record.event.run?.userMessageId === delivered.userMessageId));
+    assert.ok(!events.some((record) => record.event.type === "run.steer.applied"));
+    const retried = await deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id, evolve);
+    assert.equal(retried.status, "failed");
+    assert.equal(retried.userMessageId, delivered.userMessageId, "a retried refusal keeps the same message anchor");
+    assert.equal((await fixture.store.readMessages(fixture.session.id)).length, 1, "a retry does not duplicate the question");
+  } finally {
+    releaseSteerInbox(fixture.active.id);
+    fixture.store.close();
+  }
+});
+
+test("a refused evolve run whose message write fails after annotation attach rolls back and still emits terminal events", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "evolve-write-fails");
+  const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
+  const artifact = await fixture.store.createArtifactVersion({
+    content: { hash: "b".repeat(64), size: 10 },
+    kind: "figure",
+    logicalName: "plot.svg",
+    mediaType: "image/svg+xml",
+    sessionId: fixture.session.id,
+  });
+  const annotation = await fixture.store.createArtifactAnnotation(fixture.session.id, artifact.version.id, {
+    note: "Keep the label readable", x: 0.4, y: 0.6,
+  });
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.target.id, {
+    annotationIds: [annotation.id],
+    prompt: evolveContent,
+  });
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox(fixture.active.id, inbox);
+  const originalAppend = fixture.store.appendMessage.bind(fixture.store);
+  try {
+    fixture.store.appendMessage = async (...args) => {
+      const messageId = args[10];
+      const annotationIds = args[5];
+      if (messageId !== undefined && annotationIds?.length) {
+        await fixture.store.attachArtifactAnnotations(fixture.session.id, annotationIds, messageId);
+      }
+      throw new Error("simulated transcript write failure");
+    };
+    const evolve: EvolveRuntimeFactory = Object.assign(() => undefined, { ensureReady: async () => false });
+    const delivered = await deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id, evolve);
+    assert.equal(delivered.status, "failed");
+    assert.equal(delivered.error,
+      "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
+    assert.equal(delivered.prompt, evolveContent, "the prompt remains on the failed record");
+    assert.equal(delivered.userMessageId, undefined, "no dangling message anchor remains after the failed write");
+    assert.equal((await fixture.store.readMessages(fixture.session.id)).length, 0, "no transcript row was written");
+    const annotationAfter = fixture.store.listArtifactAnnotations(fixture.session.id, artifact.version.id)[0];
+    assert.equal(annotationAfter?.status, "pending", "the annotation attached before the failure returns to pending");
+    assert.equal(annotationAfter?.attachedMessageId, undefined, "and no longer points at the missing message");
+    assert.equal(inbox.pending().length, 0, "nothing was pushed into the active steering inbox");
+    const events = await fixture.store.listSessionRunEvents(fixture.session.id, fixture.target.id);
+    assert.ok(events.some((record) => record.event.type === "run.failed" && record.event.errorCode === "evolve-unavailable"));
+    const statusRecord = events.find((record) => record.event.type === "run.status" && record.event.status === "failed");
+    assert.ok(statusRecord, "the terminal run.status event was still published");
+    assert.equal(statusRecord.event.type === "run.status" ? statusRecord.event.run?.userMessageId : "unexpected", undefined);
+    assert.ok(!events.some((record) => record.event.type === "run.steer.applied"));
+  } finally {
+    fixture.store.appendMessage = originalAppend;
+    releaseSteerInbox(fixture.active.id);
+    fixture.store.close();
+  }
+});
+
+test("a refused evolve run keeps its anchor and annotations when append throws after writing the row", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "evolve-post-write-failure");
+  const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
+  const artifact = await fixture.store.createArtifactVersion({
+    content: { hash: "c".repeat(64), size: 10 },
+    kind: "figure",
+    logicalName: "plot.svg",
+    mediaType: "image/svg+xml",
+    sessionId: fixture.session.id,
+  });
+  const annotation = await fixture.store.createArtifactAnnotation(fixture.session.id, artifact.version.id, {
+    note: "Keep the label readable", x: 0.4, y: 0.6,
+  });
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.target.id, {
+    annotationIds: [annotation.id],
+    prompt: evolveContent,
+  });
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox(fixture.active.id, inbox);
+  const internal = fixture.store as unknown as { saveCatalog: (...args: unknown[]) => Promise<void> };
+  const originalSaveCatalog = internal.saveCatalog.bind(fixture.store);
+  let saveCalls = 0;
+  internal.saveCatalog = async (...args: unknown[]) => {
+    saveCalls += 1;
+    // Call 1 is attachArtifactAnnotations; call 2 is appendMessage's post-push
+    // catalog save, which fails with the transcript row already written.
+    if (saveCalls === 2) throw new Error("simulated catalog save failure after message write");
+    await originalSaveCatalog(...args);
+  };
+  try {
+    const evolve: EvolveRuntimeFactory = Object.assign(() => undefined, { ensureReady: async () => false });
+    const delivered = await deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id, evolve);
+    assert.equal(delivered.status, "failed");
+    assert.equal(delivered.error,
+      "Evolve is not initialized or unavailable. Select Init Evolve or check the configured service.");
+    assert.equal(delivered.prompt, evolveContent);
+    assert.ok(delivered.userMessageId, "the written row remains anchored on the failed record");
+    const messages = await fixture.store.readMessages(fixture.session.id);
+    assert.equal(messages.length, 1, "the written row is kept, not duplicated or removed");
+    assert.equal(messages[0]?.id, delivered.userMessageId);
+    assert.equal(messages[0]?.content, evolveContent);
+    assert.equal(messages[0]?.annotations?.[0]?.id, annotation.id);
+    const annotationAfter = fixture.store.listArtifactAnnotations(fixture.session.id, artifact.version.id)[0];
+    assert.equal(annotationAfter?.status, "attached", "the annotation stays attached to the kept row");
+    assert.equal(annotationAfter?.attachedMessageId, delivered.userMessageId);
+    const events = await fixture.store.listSessionRunEvents(fixture.session.id, fixture.target.id);
+    assert.ok(events.some((record) => record.event.type === "run.failed" && record.event.errorCode === "evolve-unavailable"));
+    const statusRecord = events.find((record) => record.event.type === "run.status" && record.event.status === "failed");
+    assert.ok(statusRecord, "the terminal run.status event was published");
+    assert.equal(statusRecord.event.type === "run.status" ? statusRecord.event.run?.userMessageId : "unexpected",
+      delivered.userMessageId);
+    assert.equal(inbox.pending().length, 0, "nothing was pushed into the active steering inbox");
+  } finally {
+    Reflect.deleteProperty(fixture.store, "saveCatalog");
+    releaseSteerInbox(fixture.active.id);
+    fixture.store.close();
+  }
+});
+
+test("a refused evolve run cleans up its just-written row and annotations when the run leaves the queue during the write", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "evolve-leaves-queue");
+  const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
+  const artifact = await fixture.store.createArtifactVersion({
+    content: { hash: "d".repeat(64), size: 10 },
+    kind: "figure",
+    logicalName: "plot.svg",
+    mediaType: "image/svg+xml",
+    sessionId: fixture.session.id,
+  });
+  const annotation = await fixture.store.createArtifactAnnotation(fixture.session.id, artifact.version.id, {
+    note: "Keep the label readable", x: 0.4, y: 0.6,
+  });
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.target.id, {
+    annotationIds: [annotation.id],
+    prompt: evolveContent,
+  });
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox(fixture.active.id, inbox);
+  const originalAppend = fixture.store.appendMessage.bind(fixture.store);
+  try {
+    fixture.store.appendMessage = async (...args) => {
+      const message = await originalAppend(...args);
+      // The scheduler or a cancel takes the row while the refusal is writing.
+      await fixture.store.updateSessionRunStatus(fixture.session.id, fixture.target.id, "cancelled", {
+        finishedAt: new Date().toISOString(),
+      });
+      return message;
+    };
+    const evolve: EvolveRuntimeFactory = Object.assign(() => undefined, { ensureReady: async () => false });
+    const delivered = await deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id, evolve);
+    assert.equal(delivered.status, "cancelled", "the run that left the queue keeps its own state");
+    const messages = await fixture.store.readMessages(fixture.session.id);
+    assert.equal(messages.length, 0, "the just-written refusal row is removed");
+    const annotationAfter = fixture.store.listArtifactAnnotations(fixture.session.id, artifact.version.id)[0];
+    assert.equal(annotationAfter?.status, "pending", "its attached annotation is released");
+    assert.equal(annotationAfter?.attachedMessageId, undefined);
+    const events = await fixture.store.listSessionRunEvents(fixture.session.id, fixture.target.id);
+    assert.ok(!events.some((record) => record.event.type === "run.failed" || record.event.type === "run.status"),
+      "the refusal does not publish a terminal event for a run another owner took");
+    assert.equal(inbox.pending().length, 0);
+  } finally {
+    fixture.store.appendMessage = originalAppend;
+    releaseSteerInbox(fixture.active.id);
+    fixture.store.close();
+  }
+});
+
+test("a refused evolve run exposes its failed status only after the question write completes", async (context) => {
+  const fixture = await steerRecoveryFixture(context, "evolve-no-half-terminal");
+  const evolveContent = "/evolve-design --algorithm puct 让压缩比更高";
+  await fixture.store.updateSessionRun(fixture.session.id, fixture.target.id, { prompt: evolveContent });
+  const inbox = new SteerInbox(() => {});
+  registerSteerInbox(fixture.active.id, inbox);
+  const originalAppend = fixture.store.appendMessage.bind(fixture.store);
+  let observedQueuedDuringWrite = false;
+  try {
+    fixture.store.appendMessage = async (...args) => {
+      const during = await fixture.store.getSessionRun(fixture.session.id, fixture.target.id);
+      assert.equal(during?.status, "queued", "the run must not expose failed status while its message is still being written");
+      assert.equal(during?.userMessageId, undefined, "and no anchor is visible before the message exists");
+      observedQueuedDuringWrite = true;
+      return await originalAppend(...args);
+    };
+    const evolve: EvolveRuntimeFactory = Object.assign(() => undefined, { ensureReady: async () => false });
+    const delivered = await deliverSessionRunBySteer(fixture.store, fixture.session.id, fixture.target.id, evolve);
+    assert.equal(observedQueuedDuringWrite, true);
+    assert.equal(delivered.status, "failed");
+    assert.ok(delivered.userMessageId, "the failed snapshot appears together with its matching anchor");
+    const messages = await fixture.store.readMessages(fixture.session.id);
+    assert.equal(messages.length, 1);
+    assert.equal(messages[0]?.id, delivered.userMessageId);
+  } finally {
+    fixture.store.appendMessage = originalAppend;
+    releaseSteerInbox(fixture.active.id);
+    fixture.store.close();
+  }
+});
 
 test("restart recovery requeues a steer-claimed row when the process died before writing the steer", async (context) => {
   const fixture = await steerRecoveryFixture(context, "claim-before-message");

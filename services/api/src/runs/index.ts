@@ -40,7 +40,7 @@ import { nativeApprovedRunConnectorIds, nativeConfigurationChoiceRecord, nativeR
 import { configurationFramework } from "../configuration/framework.js";
 import { activateLiveConnector } from "../configuration/live-connector-activation.js";
 import { configurationConnectorInstructions } from "../configuration/connector-directory.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { Type } from "typebox";
 import type { AgentTool } from "@sciencediscovery/tools";
 import { effectivePermissionWaitMs, isEvidenceSessionReadOnly, isProvisionalSessionTitle, neverAutoApproves, PermissionWaitExpiredError, specialistCapabilityAccess } from "@sciencediscovery/schema";
@@ -54,7 +54,8 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
 
-import type { EvolveToolRuntime } from "@sciencediscovery/evolve";
+import { isEvolveCommand, type EvolveToolRuntime } from "@sciencediscovery/evolve";
+import { EVOLVE_NOT_READY_MESSAGE } from "../evolution/availability.js";
 import { RefStore, VersionStore, type TrajectoryStep } from "@sciencediscovery/cas";
 import { agentHeadName } from "../native-agent/versioning.js";
 import { shortErrorMessage } from "@sciencediscovery/operational-logging";
@@ -1119,7 +1120,222 @@ export function artifactDeclarationBindingOptions(input: {
  * makes that omission a compile error while still letting a deployment without
  * the evolve sidecar pass `undefined` and offer nothing.
  */
-export type EvolveRuntimeFactory = (context: EvolveTurnContext) => EvolveToolRuntime | undefined;
+export type EvolveRuntimeFactory = ((context: EvolveTurnContext) => EvolveToolRuntime | undefined) & {
+  /** Re-read the runtime's availability for queue dispatch gates, so a queued
+   *  design command cannot start a paid model turn after the runtime falls over. */
+  ensureReady?: () => Promise<boolean>;
+};
+
+/** Why a queued evolve command may not start right now, or `undefined` when
+ *  the runtime is ready or the prompt is not an evolve command. */
+async function evolveDispatchRefusal(
+  evolve: EvolveRuntimeFactory | undefined,
+  content: string | undefined,
+): Promise<string | undefined> {
+  if (typeof content !== "string" || !isEvolveCommand(content)) return undefined;
+  if (evolve === undefined) return EVOLVE_NOT_READY_MESSAGE;
+  // A hand-built factory in an embedding/test without the readiness hook keeps
+  // the old behavior; the API's platform factory always attaches it.
+  if (evolve.ensureReady === undefined) return undefined;
+  try {
+    return await evolve.ensureReady() ? undefined : EVOLVE_NOT_READY_MESSAGE;
+  } catch {
+    return EVOLVE_NOT_READY_MESSAGE;
+  }
+}
+
+const queuedEvolveRefusals = new Map<string, Promise<SessionRun | undefined>>();
+
+/** Deterministic message id for a refused queued run, so a retry or a
+ *  post-write failure cannot create a second copy of the same question. */
+function queuedRefusalMessageId(sessionId: string, runId: string): string {
+  const digest = createHash("sha256").update(`queued-evolve-refusal:${sessionId}:${runId}`).digest("hex");
+  return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-5${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
+}
+
+async function readSessionMessage(
+  store: SessionStore,
+  sessionId: string,
+  messageId: string,
+): Promise<ChatMessage | undefined> {
+  try {
+    return (await store.readMessages(sessionId)).find((message) => message.id === messageId);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Fail a queued run before execution with a recorded reason.
+ *
+ *  The question is persisted first under an idempotent deterministic/claimed
+ *  id (references, annotations and client-origin kind, as a normal execution
+ *  would), and only then does one atomic queued->failed transition make the
+ *  failed record observable with the matching anchor — or without an anchor
+ *  when persistence truly failed and its annotations were released. If the
+ *  message write throws after the row already landed (for example a catalog
+ *  save failure), the row is treated as persisted and its anchor/annotations
+ *  are kept. A single-flight map per run keeps scheduler, collector and steer
+ *  refusal paths from writing the same question twice, and a run that leaves
+ *  `queued` during the write has its just-written row/annotations cleaned up.
+ *  Terminal events are always published for the refusal owner so SSE closes;
+ *  no model turn starts. */
+function failQueuedRunBeforeExecution(
+  store: SessionStore,
+  sessionId: string,
+  queuedRun: SessionRun,
+  message: string,
+): Promise<SessionRun | undefined> {
+  const key = `${sessionId}\n${queuedRun.id}`;
+  const inFlight = queuedEvolveRefusals.get(key);
+  if (inFlight !== undefined) return inFlight;
+  const work = (async (): Promise<SessionRun | undefined> => {
+    const current = await store.getSessionRun(sessionId, queuedRun.id);
+    if (current === undefined || current.status !== "queued" || current.consumedByRunId !== undefined) return undefined;
+    const content = current.automaticWake || current.configurationContinuation || current.configurationResume
+      ? ""
+      : current.prompt.trim();
+    const kind: ChatMessage["kind"] = current.configurationContinuation || current.configurationResume
+      ? "configuration_notice"
+      : current.notificationDelivery !== undefined && content === ""
+        ? "wake_notice"
+        : current.clientOrigin === undefined ? "message" : "auto_continue_notice";
+    const messageId = current.userMessageId ?? current.deliveryMessageId ?? queuedRefusalMessageId(sessionId, current.id);
+    let persisted = await readSessionMessage(store, sessionId, messageId);
+    let writtenByUs = false;
+    if (persisted === undefined) {
+      try {
+        persisted = await store.appendMessage(sessionId, "user", content, undefined,
+          current.references, current.annotationIds, kind, undefined, undefined, undefined, messageId);
+        writtenByUs = true;
+      } catch (error) {
+        persisted = await readSessionMessage(store, sessionId, messageId);
+        if (persisted !== undefined) {
+          writtenByUs = true;
+          runLog.warn("queued_failure_message_persist_recovered", {
+            errorMessage: shortErrorMessage(runFailureMessage(error)),
+            messageId,
+            runId: current.id,
+            sessionId,
+          });
+        } else {
+          runLog.warn("queued_failure_message_persist_failed", {
+            errorMessage: shortErrorMessage(runFailureMessage(error)),
+            messageId,
+            runId: current.id,
+            sessionId,
+          });
+        }
+      }
+    }
+
+    let failed: SessionRun | undefined;
+    if (persisted === undefined) {
+      // Truly unpersisted: release anything attached to the would-be message
+      // id before publishing the anchor-less failed record.
+      try {
+        if (current.annotationIds.length > 0) {
+          await store.releaseArtifactAnnotations(sessionId, current.annotationIds, messageId);
+          runLog.warn("queued_failure_annotations_released", { messageId, runId: current.id, sessionId });
+        }
+      } catch (releaseError) {
+        runLog.warn("queued_failure_annotations_release_failed", {
+          errorMessage: shortErrorMessage(runFailureMessage(releaseError)),
+          messageId,
+          runId: current.id,
+          sessionId,
+        });
+      }
+      failed = await store.failQueuedSessionRun(sessionId, current.id, message);
+      if (failed === undefined) {
+        // The run left `queued` while persistence was failing; its cancel/start
+        // owner publishes the terminal state, and annotations were released.
+        return undefined;
+      }
+    } else {
+      failed = await store.failQueuedSessionRun(sessionId, current.id, message, messageId);
+      if (failed === undefined) {
+        // The run left `queued` while we were persisting its question; remove
+        // only the row/annotations this refusal wrote, never a pre-existing one.
+        if (writtenByUs) {
+          try {
+            if (current.annotationIds.length > 0) {
+              await store.releaseArtifactAnnotations(sessionId, current.annotationIds, messageId);
+              runLog.warn("queued_failure_annotations_released", { messageId, runId: current.id, sessionId });
+            }
+          } catch (releaseError) {
+            runLog.warn("queued_failure_annotations_release_failed", {
+              errorMessage: shortErrorMessage(runFailureMessage(releaseError)),
+              messageId,
+              runId: current.id,
+              sessionId,
+            });
+          }
+          try {
+            await store.removeQueuedFailureMessage(sessionId, messageId);
+          } catch (removeError) {
+            runLog.warn("queued_failure_message_cleanup_failed", {
+              errorMessage: shortErrorMessage(runFailureMessage(removeError)),
+              messageId,
+              runId: current.id,
+              sessionId,
+            });
+          }
+        }
+        return undefined;
+      }
+    }
+
+    endChatTiming(failed.id);
+    runLog.warn("run_failed_before_execution", { errorMessage: message, runId: failed.id, sessionId });
+    let files: WorkspaceFile[] | undefined;
+    try {
+      files = await terminalWorkspaceFiles(store, sessionId);
+    } catch (error) {
+      runLog.warn("run_failure_files_listing_failed", {
+        errorMessage: shortErrorMessage(runFailureMessage(error)),
+        runId: failed.id,
+        sessionId,
+      });
+    }
+    try {
+      await publishRunEvent(store, sessionId, failed.id, {
+        error: message,
+        errorCode: "evolve-unavailable",
+        ...(files === undefined ? {} : { files }),
+        type: "run.failed",
+      });
+    } catch (error) {
+      runLog.warn("run_failure_event_publish_failed", {
+        errorMessage: shortErrorMessage(runFailureMessage(error)),
+        runId: failed.id,
+        sessionId,
+        type: "run.failed",
+      });
+    }
+    try {
+      await publishRunEvent(store, sessionId, failed.id, {
+        reason: message,
+        run: failed,
+        status: failed.status,
+        type: "run.status",
+      });
+    } catch (error) {
+      runLog.warn("run_failure_event_publish_failed", {
+        errorMessage: shortErrorMessage(runFailureMessage(error)),
+        runId: failed.id,
+        sessionId,
+        type: "run.status",
+      });
+    }
+    return failed;
+  })();
+  queuedEvolveRefusals.set(key, work);
+  work.then(
+    () => { if (queuedEvolveRefusals.get(key) === work) queuedEvolveRefusals.delete(key); },
+    () => { if (queuedEvolveRefusals.get(key) === work) queuedEvolveRefusals.delete(key); },
+  );
+  return work;
+}
 
 /** What the capability needs from the turn that is running it. */
 export interface EvolveTurnContext {
@@ -2232,6 +2448,11 @@ async function executeAgentRun(
           // leaves the sentence recoverable rather than lost or doubled.
           const claimed = await store.claimSessionRunDelivery(sessionId, entry.id);
           if (claimed === undefined || claimed.deliveryMessageId === undefined) continue;
+          const evolveRefusal = await evolveDispatchRefusal(evolve, entry.prompt);
+          if (evolveRefusal !== undefined) {
+            await failQueuedRunBeforeExecution(store, sessionId, claimed, evolveRefusal);
+            continue;
+          }
           // A queued message consumed by the running answer never starts its own
           // run, so this is its only chance to register composer local context
           // on the Session. Validate the references again (the targets may have
@@ -5337,6 +5558,7 @@ export async function deliverSessionRunBySteer(
   store: SessionStore,
   sessionId: string,
   runId: string,
+  evolve?: EvolveRuntimeFactory,
 ): Promise<SessionRun> {
   const key = `${sessionId}\n${runId}`;
   const inFlight = queuedSteerDeliveries.get(key);
@@ -5347,6 +5569,14 @@ export async function deliverSessionRunBySteer(
     if (!target) throw new ApiStatusError(404, "Run not found");
     if (target.status !== "queued" || target.userMessageId !== undefined || target.consumedByRunId !== undefined) {
       return target;
+    }
+    const evolveRefusal = await evolveDispatchRefusal(evolve, target.prompt);
+    if (evolveRefusal !== undefined) {
+      const failed = await failQueuedRunBeforeExecution(store, sessionId, target, evolveRefusal);
+      if (failed !== undefined) return failed;
+      const current = await store.getSessionRun(sessionId, runId);
+      if (!current) throw new ApiStatusError(404, "Run not found");
+      return current;
     }
     const runs = await store.listSessionRuns(sessionId);
     // A blocked turn is still alive and waiting on a decision, not a steer
@@ -6007,6 +6237,12 @@ export function scheduleSessionRuns(
         const canWake = store.notifications.canWake(sessionId);
         const next = runs.find((run) => isRunnableQueuedRun(run, canWake));
         if (!next) return;
+        const evolveRefusal = await evolveDispatchRefusal(evolve, queuedRunMessage(next).content);
+        if (evolveRefusal !== undefined) {
+          await failQueuedRunBeforeExecution(store, sessionId, next, evolveRefusal);
+          currentRun = undefined;
+          continue;
+        }
         currentRun = next;
         // [SD-PERF] api run-schedule enter (see the comment block above):
         // fired on every queued run — closed by sdPerfScheduleClose() on
