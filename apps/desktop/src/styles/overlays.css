@@ -1,0 +1,961 @@
+/* Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* 1679:2377 */
+.settings-empty {
+  padding: 28px 12px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+}
+.settings-category[hidden] { display: none; }
+
+/* ===== tour overlay ===== */
+.tour-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1500;
+  pointer-events: none;
+}
+.tour-overlay[hidden] { display: none; }
+/* Transparent on purpose: the dimming is the spotlight's own shadow, which
+   leaves the element it frames at full brightness instead of tinting it with
+   everything else. This layer is here to take the clicks, so a press outside
+   the card neither reaches the page nor dismisses the guide. */
+.tour-backdrop {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+}
+/* The one case with no element to frame — the panel in a window too narrow
+   for it — has no shadow to dim with, so the backdrop does it. */
+.tour-overlay.is-bare .tour-backdrop { background: rgba(11, 18, 32, .55); }
+.tour-spotlight {
+  position: absolute;
+  border: 2px solid var(--primary);
+  border-radius: 12px;
+  /* The huge spread is the page-wide dim, with the element left out of it; the
+     ring is drawn on top of its own shadow. */
+  box-shadow:
+    0 0 0 4px rgba(37, 99, 235, .25),
+    0 0 0 9999px rgba(11, 18, 32, .55);
+  transition: all .3s cubic-bezier(.2,.8,.2,1);
+  pointer-events: none;
+}
+.tour-card {
+  position: absolute;
+  /* A fixed width, not a max: the card's own height decides where it lands,
+     and a card that reflowed to its text would move as the step changed. */
+  width: 336px;
+  max-width: calc(100vw - 32px);
+  padding: 18px 20px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: var(--shadow-3);
+  pointer-events: auto;
+  transition: all .3s cubic-bezier(.2,.8,.2,1);
+}
+/* The first frame, before the card has been measured. It is in the document
+   and announced; it is only not yet where it belongs. */
+.tour-card.is-measuring { visibility: hidden; }
+/* The card is focused so a screen reader reads it, not to show a focus ring
+   on a box that cannot be typed into. */
+.tour-card:focus { outline: none; }
+.tour-step {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.tour-card h3 {
+  margin-top: 10px;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -.01em;
+  color: var(--text-strong);
+}
+.tour-card p {
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.tour-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+/* Smaller than the dialog pair the card borrows: three buttons and a sentence
+   in a 336px box, where a 38px-tall row would out-weigh the text. */
+.tour-actions .primary-button,
+.tour-actions .secondary-button {
+  min-height: 32px;
+  padding: 6px 14px;
+  font-size: 12px;
+}
+
+.new-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--insight-soft);
+  color: var(--insight-strong);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
+
+/* ===== modal ===== */
+/* Above the settings surface (`.config-backdrop`, 1200): a confirmation
+   opened from inside 设置 would otherwise render behind it and look like a
+   button that did nothing. Toasts stay above both. */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1300;
+  display: grid;
+  place-items: center;
+  background: rgba(15, 18, 24, .55);
+  backdrop-filter: blur(4px);
+  animation: fadeIn .15s ease;
+}
+/* #2427 CF-V1: the scrim behind the plain confirmation dims the page without
+   blurring it. Scoped to that variant, so the other panels keep their frosted
+   backdrop. */
+.modal-backdrop.confirm-backdrop { backdrop-filter: none; }
+@keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+.modal-panel-narrow { max-width: 420px; }
+.modal-panel {
+  width: min(560px, calc(100vw - 40px));
+  max-height: calc(100vh - 60px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: var(--shadow-3);
+  animation: modalIn .2s cubic-bezier(.2,.8,.2,1);
+  overflow: hidden;
+}
+@keyframes modalIn {
+  from { opacity: 0; transform: translateY(12px) scale(.97); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+.modal-header {
+  position: relative;
+  padding: 22px 28px 16px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.modal-header h2 {
+  margin-top: 6px;
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -.02em;
+  color: var(--text-strong);
+}
+.modal-header p {
+  margin-top: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.modal-eyebrow {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  text-transform: uppercase;
+}
+.modal-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: var(--text-faint);
+  font-size: 18px;
+}
+.modal-close:hover { background: var(--surface-hover); color: var(--text-heading); }
+.modal-body { padding: 20px 28px; overflow-y: auto; }
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 16px 28px 22px;
+  border-top: 1px solid var(--border-soft);
+  background: var(--surface-subtle);
+}
+
+/* The confirmation is read beside 设置, so it borrows that page's type. The
+   display stack has no Chinese Windows face, which left this title in a serif
+   fallback while the rest of the app renders in Microsoft YaHei. */
+.confirm-dialog { font-family: var(--font-sans); }
+
+/* #2427 draws one confirmation — 开放网络 — as a single decision: a ~400px
+   panel holding the title, the consequence and the two answers, with no chip,
+   no × and no rules over a scrim that only dims. It is a variant (the caller
+   passes `variant: "plain"`) rather than the shared default: this shell is the
+   gate in front of every irreversible action, and the other questions keep
+   their chip, × and rules. The chip still needs the caller's `eyebrow: ""`;
+   the paddings below are sized to the two-line Chinese question (~173px). */
+.confirm-dialog-plain { width: min(400px, calc(100vw - 40px)); }
+.confirm-dialog-plain .modal-header { padding: 22px 24px 0; border-bottom: 0; }
+.confirm-dialog-plain .modal-body { padding: 6px 24px 0; }
+.confirm-dialog-plain .modal-footer { padding: 12px 24px 20px; border-top: 0; background: transparent; }
+.confirm-dialog .modal-header h2 {
+  margin-top: 0;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  letter-spacing: -.01em;
+}
+
+/* Both answers are one decision each: equal footprints keep the destructive
+   one from reading as the only button. */
+.confirm-footer .secondary-button,
+.confirm-footer .primary-button { min-width: 84px; }
+
+/* A consequence worth stopping at leads with a warning triangle; the body text
+   still starts at the same left edge as the title. */
+.modal-body-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.modal-body-warning svg {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warning);
+}
+
+/* form */
+.form-field {
+  display: block;
+  margin-bottom: 16px;
+}
+.form-field > span,
+.form-field > legend {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 650;
+}
+.form-field > small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+/* The one small line that is a refusal rather than a hint. */
+.form-field > small.form-field-problem { color: var(--danger); }
+.form-field input[aria-invalid="true"] { border-color: var(--danger); }
+.form-field input[type="text"],
+.form-field select {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+}
+.form-field select {
+  appearance: none;
+  background-image: url("data:image/svg+xml;charset=US-ASCII,%3Csvg width='10' height='6' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23667085' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  padding-right: 30px;
+}
+
+.skills-row { display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* External Project folder: the chosen path, its picker, and the note that says
+   whose files these are. The path wraps instead of widening the dialog. */
+.project-folder-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.project-folder-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 13px;
+}
+.project-folder-path.is-empty { color: var(--muted); }
+.project-folder-row > .secondary-button { flex: none; }
+.form-field > small.form-field-hint { margin-top: 6px; line-height: 1.5; }
+.skill-pill {
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.skill-pill.active {
+  border-color: var(--discovery-soft);
+  background: var(--discovery-soft);
+  color: var(--discovery-strong);
+}
+
+/* buttons */
+.primary-button,
+.secondary-button {
+  min-height: 38px;
+  padding: 8px 18px;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 650;
+}
+.primary-button {
+  background: var(--primary);
+  color: #fff;
+  border: 1px solid var(--primary-strong);
+  box-shadow: 0 4px 12px rgba(37, 99, 235, .25);
+}
+.primary-button:hover { background: var(--primary-strong); }
+.secondary-button {
+  background: var(--surface);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-strong);
+}
+.secondary-button:hover { background: var(--surface-soft); }
+
+/* settings categories (legacy) */
+.settings-categories {
+  display: grid;
+  gap: 8px;
+}
+.settings-category {
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  text-align: left;
+  transition: border-color .12s ease, background .12s ease;
+}
+.settings-category:hover { border-color: var(--primary-border-soft); background: var(--primary-soft); }
+.cat-icon {
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  font-size: 18px;
+}
+.settings-category strong {
+  display: block;
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 650;
+}
+.settings-category small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.settings-category .arrow {
+  color: var(--text-faint);
+  font-size: 16px;
+}
+
+/* settings aipoch-style 2-column */
+.settings-panel {
+  width: min(1080px, calc(100vw - 40px));
+  height: min(720px, calc(100vh - 60px));
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  /* minmax(0, 1fr), not auto: an auto row takes its content's min-content height as a floor,
+     so a tall page pushed the row past the panel and the body's own overflow never engaged.
+     The 0 minimum is what lets the row shrink and hand the scrolling to .settings-content-body. */
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+}
+.settings-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 18px 12px;
+  border-right: 1px solid var(--border);
+  background: var(--surface-subtle);
+  overflow-y: auto;
+}
+.settings-nav-section { display: flex; flex-direction: column; }
+.settings-nav-heading {
+  padding: 12px 12px 6px;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+.settings-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 550;
+  text-align: left;
+  transition: background .12s ease, color .12s ease;
+}
+.settings-nav-item:hover { background: var(--surface-hover); color: var(--text-strong); }
+.settings-nav-item.active {
+  background: var(--primary-softer);
+  color: var(--primary-strong);
+  font-weight: 650;
+}
+.settings-nav-item::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  border-radius: 4px;
+  background: var(--surface-soft);
+}
+.settings-nav-item[data-section="general"]::before { background: var(--primary-soft); }
+.settings-nav-item[data-section="model"]::before { background: var(--discovery-soft); }
+.settings-nav-item[data-section="skills"]::before { background: #fce7f3; }
+.settings-nav-item[data-section="network"]::before { background: var(--insight-soft); }
+.settings-nav-item[data-section="runtime"]::before { background: var(--surface-soft); }
+
+.settings-content {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  /* Same reason as the panel row: a flex item defaults to min-height auto and refuses to
+     shrink below its content, which would push the scroll container out of the panel. */
+  min-height: 0;
+}
+.settings-content-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  flex: 0 0 auto;
+}
+.settings-history { display: flex; gap: 2px; }
+.history-btn {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-s);
+  color: var(--text-secondary);
+  font-size: 16px;
+  font-weight: 700;
+}
+.history-btn:hover { background: var(--surface-hover); color: var(--text-strong); }
+.settings-breadcrumb {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-strong);
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -.005em;
+}
+.settings-actions { display: flex; gap: 4px; }
+.settings-actions .icon-button { width: 28px; height: 28px; font-size: 14px; }
+
+.settings-content-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px 28px 40px;
+}
+.settings-section {
+  padding-bottom: 28px;
+  margin-bottom: 28px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.settings-section:last-child { border-bottom: 0; margin-bottom: 0; }
+.settings-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  color: var(--text-strong);
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -.005em;
+}
+.settings-section .settings-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.settings-section .settings-row .row-title {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.settings-section .settings-row .row-title strong { color: var(--text-heading); font-size: 13px; font-weight: 650; }
+.settings-section .settings-row .row-title small { color: var(--muted); font-size: 11px; }
+/* The mark that replaced the always-visible explanation (#1638). It sits on the
+   label's baseline so the title still reads as one line, and it is a button —
+   hover and focus are the same affordance, not two different mechanisms. */
+.settings-row .row-hint {
+  display: inline-flex;
+  margin-left: 6px;
+  position: relative;
+  vertical-align: middle;
+}
+.settings-row .row-hint-affordance {
+  align-items: center;
+  background: none;
+  border: 1px solid var(--border-strong);
+  border-radius: 50%;
+  color: var(--muted);
+  cursor: help;
+  display: inline-flex;
+  font-size: 10px;
+  font-weight: 700;
+  height: 15px;
+  justify-content: center;
+  line-height: 1;
+  padding: 0;
+  position: relative;
+  width: 15px;
+  /* Above the text's strip, which now covers the mark's own 15px: the mark
+     keeps its hover colour, its pointer cursor and its own clicks. */
+  z-index: 31;
+}
+.settings-row .row-hint-affordance:hover,
+.settings-row .row-hint-affordance:focus-visible {
+  border-color: var(--primary);
+  color: var(--text-heading);
+  outline: none;
+}
+/* Over the page instead of in the flow: opening it must not move the rows
+   below, which is exactly the jump the always-visible hint used to cost. */
+/* A mark near the bottom of a scrollable pane opened its text outside the
+   clipped area, so pressing it showed nothing. It flips up instead. */
+.settings-row .row-hint-text.is-above {
+  bottom: calc(100% + 6px);
+  top: auto;
+}
+/* The pointer has to be able to travel from the mark onto the open text - to
+   read it, select a URL out of it, copy it - so the mark, the 6px gap and the
+   text are one hover region. The strip hangs off the text, spans its width and
+   reaches back across the whole 15px mark on the mark's own side only: a strip
+   that merely met the button left an uncovered band beside the mark, where a
+   pointer leaving the round button diagonally was over neither, and one that
+   ran past the text's far side covered the row below it (#1646 review:
+   WCAG 2.2 SC 1.4.13 wants hover content hoverable).
+   It stops at the text's border - only the gap and the mark, never the
+   sentence's own box - because a strip over that box takes the press that
+   starts a drag-selection, and being able to select the sentence is the whole
+   reason the pointer is allowed to reach it (#1646 review F5). 23px is the
+   6px gap plus the 15px mark, reaching 1px past the mark's far edge. */
+.settings-row .row-hint-text::before {
+  content: "";
+  bottom: 100%;
+  height: 23px;
+  left: -2px;
+  position: absolute;
+  right: 0;
+}
+.settings-row .row-hint-text.is-above::before {
+  bottom: auto;
+  top: 100%;
+}
+.settings-row .row-hint-text {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  box-shadow: var(--shadow-3);
+  color: var(--text-secondary);
+  font-size: 11px;
+  left: 0;
+  line-height: 1.55;
+  max-width: min(360px, 60vw);
+  padding: 6px 8px;
+  position: absolute;
+  top: calc(100% + 6px);
+  width: max-content;
+  z-index: 30;
+}
+.settings-section .settings-row .row-control {
+  display: flex;
+  justify-content: flex-end;
+}
+.settings-section .seg-pills {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-l);
+  background: var(--surface-subtle);
+  padding: 2px;
+}
+.settings-section .seg-pills button {
+  padding: 5px 14px;
+  border-radius: 12px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.settings-section .seg-pills button:hover { color: var(--text-strong); }
+.settings-section .seg-pills button.active {
+  background: var(--surface);
+  color: var(--text-strong);
+  box-shadow: var(--shadow-1);
+}
+.settings-section .about-card {
+  display: grid;
+  grid-template-columns: 36px 1fr auto;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+}
+.settings-section .about-card .brand-mark {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--primary) 0%, var(--primary-strong) 100%);
+  color: #fff;
+  font-size: 14px;
+}
+.settings-section .about-card strong {
+  display: block;
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 700;
+}
+.settings-section .about-card small { color: var(--muted); font-size: 12px; }
+.settings-section .about-card .about-actions {
+  display: flex;
+  gap: 8px;
+}
+.settings-section .about-card .about-actions button {
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.settings-section .about-card .about-actions .btn-ghost {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-secondary);
+}
+.settings-section .about-card .about-actions .btn-primary {
+  background: var(--discovery);
+  color: #fff;
+  border: 1px solid var(--discovery-strong);
+}
+.settings-section .info-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+.settings-section .info-link:hover { color: var(--primary-strong); }
+.settings-section .info-link .arrow { color: var(--text-faint); }
+.settings-section .info-link strong { font-weight: 600; }
+.settings-section .info-link .help-icon {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--surface-soft);
+  color: var(--text-faint);
+  font-size: 12px;
+  font-weight: 700;
+}
+.settings-section .settings-help {
+  margin-bottom: 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.settings-section select,
+.settings-section input[type="text"] {
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+.settings-section .scale-select {
+  appearance: none;
+  background-image: url("data:image/svg+xml;charset=US-ASCII,%3Csvg width='10' height='6' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M1 1l4 4 4-4' stroke='%23667085' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  padding-right: 30px;
+}
+
+/* ===== toast ===== */
+.toast-viewport {
+  position: fixed;
+  z-index: 2000;
+  bottom: 24px;
+  right: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+/* #1828: a batch failure reports one toast per file, and an uncapped column
+   grew up over the composer. Three rows are shown, the rest fold, and what is
+   left scrolls inside a height the component keeps below the composer. The
+   cap is on the list rather than the viewport, so the fold control stays put
+   above the rows instead of scrolling with them. */
+.toast-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(60vh, 420px);
+  padding: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.toast-scroll::-webkit-scrollbar { width: 6px; }
+.toast-scroll::-webkit-scrollbar-thumb { border-radius: 3px; background: #d4d4d4; }
+.toast-scroll::-webkit-scrollbar-track { background: transparent; }
+/* The stack belongs to the chat column: with the workspace panel open it stops
+   at the panel's left edge instead of covering the panel's content (#1828). */
+.app-shell.panel-open .toast-viewport { right: calc(var(--panel-width, 360px) + 16px); }
+/* One wrapper per row, so a folded row can be `hidden` without unmounting it:
+   its #1803 countdown belongs to the row, and a remount would restart it. */
+.toast-row-slot {
+  display: flex;
+  flex-direction: column;
+}
+.toast-row-slot[hidden] { display: none; }
+/* The fold's entry point: how many older notifications are behind it, and the
+   way back once they are open. It sticks to the top so "收起" stays reachable
+   when the expanded stack has scrolled to its newest row. */
+.toast-more {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  align-self: stretch;
+  padding: 6px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+}
+.toast-more:hover { background: var(--primary-soft); color: var(--primary-strong); }
+.toast-more:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  min-width: 240px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  box-shadow: var(--shadow-2);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity .2s ease, transform .2s ease;
+}
+.toast.visible { opacity: 1; transform: translateY(0); }
+.toast-success { border-left: 3px solid var(--success); }
+.toast-info { border-left: 3px solid var(--primary); }
+.toast-error { border-left: 3px solid var(--danger); }
+.toast-icon {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  font-size: 12px;
+}
+.toast-success .toast-icon { background: var(--success-soft); color: var(--success); }
+.toast-info .toast-icon { background: var(--primary-soft); color: var(--primary); }
+.toast-error .toast-icon { background: var(--danger-soft); color: var(--danger); }
+/* The one command a notice can offer — 打开所在位置 after a save. */
+.toast-action {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.toast-action:hover { background: var(--surface-hover); }
+/* How many identical messages this row stands for (#1828). */
+.toast-count {
+  flex: 0 0 auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+
+/* 3960:3984 */
+/* ===== settings bits ===== */
+.skill-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.artifacts-pathbar {
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-s);
+  background: var(--surface-subtle);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-faint);
+  word-break: break-all;
+}
+
+/* A toggle row that sits on one line with its own label. */
+.field-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+
+
+/* ===== the window as a drop target ===== */
+/* Above the shell, below the two scrims that `useFileDrop` treats as a dialog
+   (`.modal-backdrop` 1300, `.config-backdrop` 1200). A drag belongs to the
+   surface under the pointer, and over a dialog that surface is the dialog:
+   `useFileDrop` raises no overlay there, so this only has to stay under those
+   two for the moment a dialog opens during a drag. The 搜索 palette is the
+   exception — its panel declares `aria-modal="true"` and raises nothing, but
+   its dimmed surround `.search-overlay` (60) declares nothing, so there the
+   window still owns the drag and this card does paint over the palette. It has
+   to cover the three columns, because all three accept a drop. */
+.drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, .72);
+  backdrop-filter: blur(1.5px);
+  pointer-events: none;
+}
+.drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  min-width: 260px;
+  max-width: 420px;
+  padding: 22px 26px;
+  border: 1.5px dashed var(--primary-border-soft);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: var(--shadow-3);
+  text-align: center;
+}
+.drop-card.is-blocked { border-color: var(--border-strong); }
+.drop-mark { font-size: 22px; color: var(--primary-strong); }
+.drop-card.is-blocked .drop-mark { color: var(--muted); }
+.drop-title { color: var(--text-heading); font-size: 14px; font-weight: 600; }
+.drop-body { color: var(--muted); font-size: 12px; line-height: 1.6; }
+
+/* ===== jiuwenswarm readiness banner ===== */
+/* Bottom-right card while the shell-managed agent cluster is still starting:
+   explains the disabled composer without covering any layout. */
+.jw-banner {
+  position: fixed;
+  right: 1rem;
+  bottom: 1rem;
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  max-width: 280px;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: var(--shadow-3);
+}
+.jw-banner .spinner {
+  flex: none;
+  margin-top: 3px;
+}
+.jw-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+.jw-banner-body strong {
+  color: var(--text-heading);
+  font-weight: 600;
+}
+.jw-banner-body span {
+  color: var(--muted);
+}

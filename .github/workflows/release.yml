@@ -1,0 +1,564 @@
+# Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Manual runs validate the selected branch with the L5 release gate.
+# Pushing a version tag also creates a draft after the gate passes.
+#
+# The gate is the merge gate, called from ci.yml rather than restated, so what
+# ships is checked by the same UT, ST, mocked E2E, both native binary builds
+# with their four-entry smoke gate, and the Docker deployment contract. Only
+# then does `publish` create the draft Release and its assets: it needs the
+# shared gate and all external ST groups to pass. A person with write access
+# reviews and publishes the draft from the Releases page.
+#
+# A Release run can also do the two things a version needs before anyone can
+# download it:
+#   push-to-gitcode  mirror the packaged binaries to gitcode.com, into a release
+#                    tagged with the version (never the `daily` table a Nightly
+#                    maintains, and never under a date-shaped name). A dispatch
+#                    starts with it off and ticks it to upload; a version tag
+#                    push turns it on by itself because releasing the tag
+#                    includes mirroring it.
+#   sign-macos       Developer ID sign, notarize and staple the DMG (~35-45 min,
+#                    needs the SD_MAC_* secrets), which otherwise ships ad-hoc
+#                    signed and publishes as `-mac-arm64-unsigned.dmg`. It stays
+#                    off on a tag push: notarizing is still an act someone asks
+#                    for on a dispatch.
+#
+# A run with push-to-gitcode on is then archived to Huawei Cloud OBS by
+# `publish-obs`, behind the same switch: the four packages the gate built go to
+# release/<version>/, and the release notes get a download table that points
+# there. A version tag push creates the GitHub draft Release and its note, and a
+# signed version-tag dispatch (see above) publishes that GitHub release and its
+# note too; `publish-obs` waits for `publish` whenever it ran, and adds its
+# table to that GitHub note on both paths. A dispatch whose `publish` was skipped
+# never creates or edits the GitHub Release Note: it passes an empty github-tag
+# and only updates the GitCode note. A dispatch that did not tick
+# push-to-gitcode uploads nothing and touches no note.
+#
+# What a tag push's draft Release carries for macOS is the first-install DMG
+# under its honest `-mac-arm64-unsigned.dmg` name and the supported uninstaller
+# (`uninstall-mac.command`). It never carries `latest-mac.yml`/the zip/the
+# blockmap: that ad-hoc build is not a feed Squirrel.Mac can install, so
+# advertising it would offer every installed mac client an update that fails
+# verification. The update feed is published only by a Release dispatch AT the
+# version tag with `sign-macos` ticked — the gate then builds signed and the
+# same publish job stages the DMG, zip, blockmap, latest-mac.yml and uninstaller.
+# Publishing stays fail-closed in both modes: a missing or mismatched macOS
+# artifact fails the whole publish (Linux and macOS ship together or not at all).
+#
+# The binaries are not rebuilt for publication. They are the artifacts the
+# gate already smoke-tested, downloaded and checked against the SHA256SUMS the
+# build wrote — republishing from a fresh build would ship bytes nothing
+# exercised.
+
+name: Release
+
+on:
+  push:
+    tags:
+      # The tags this project already uses are bare versions — 0.1.1, 0.2.0 —
+      # and `v`-prefixed ones are accepted because they are the common habit
+      # and a release should not silently not happen. `+` means one or more of
+      # the preceding character in a GitHub filter pattern, and the trailing
+      # `*` admits a prerelease suffix such as 1.0.0-rc1.
+      - "[0-9]+.[0-9]+.[0-9]+*"
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+  workflow_dispatch:
+    inputs:
+      backend:
+        description: "Agent test backend for manual validation. Release packages use Hyperbot."
+        type: choice
+        options: [hyperbot, jiuwenswarm, legacy]
+        default: hyperbot
+      e2e-model:
+        description: "Optional generator model for this Real E2E run"
+        type: string
+      max-parallel:
+        description: "Real E2E workers (allowed: 1, 2, 4, 8)"
+        type: choice
+        options: ['1', '2', '4', '8']
+        default: '8'
+      # Both are OFF by default on a dispatch, and a version-tag push carries no
+      # inputs. A dispatch that wants them ticks them on. A version tag push turns
+      # push-to-gitcode on by itself — releasing the tag includes mirroring it to
+      # GitCode and archiving it to OBS — while sign-macos stays off there because
+      # notarization costs ~35-45 minutes and needs the SD_MAC_* secrets. The tag
+      # a publish writes is the version itself, never a date, so this workflow
+      # can only ever touch a versioned GitCode release — the `daily` table a
+      # Nightly fills is a different tag with a different name and body.
+      push-to-gitcode:
+        description: "Upload the packaged binaries to GitCode and OBS (a version tag push always does; off by default for a dispatch)"
+        type: boolean
+        default: false
+      # The signed chain needs the repo's Developer ID and notary secrets and
+      # adds ~35-45 min of codesign, notarization wait and stapling to the macOS
+      # job, which is why it only runs when asked. On a dispatch AT a version
+      # tag it also unlocks the publish job's signed mode: the draft Release
+      # then carries the signed DMG plus the macOS update feed (zip, blockmap,
+      # latest-mac.yml) installed clients can actually upgrade to. A tag push
+      # carries no inputs, so it never signs and never publishes a feed.
+      sign-macos:
+        description: "Sign, notarize and staple the macOS DMG (needs SD_MAC_* secrets, ~35-45 min longer; off by default; on a version tag it also publishes the signed macOS update feed)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Resolve the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      prerelease: ${{ steps.resolve.outputs.prerelease }}
+      # What this run does beyond building, decided once here instead of in each
+      # job's `if:` and `with:`, so there is one place that says what a release
+      # run ships. A dispatch starts both off and its inputs turn them on; a
+      # version tag push turns push-to-gitcode on and leaves sign-macos off.
+      publish: ${{ steps.decide.outputs.publish }}
+      sign_macos: ${{ steps.decide.outputs.sign_macos }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          persist-credentials: false
+      - id: resolve
+        shell: bash
+        # The tag names the release; the version names the files inside it.
+        # They differ only by a `v`, which existing artifacts do not carry:
+        # 0.2.0's assets are ScienceDiscovery-0.2.0-linux-<arch>, so stripping
+        # it keeps a v-tagged release consistent with every earlier one.
+        #
+        # A hyphen is semver's prerelease marker (1.0.0-rc1), and marking those
+        # as prereleases is what keeps them off "Latest" for everyone who lands
+        # on the releases page.
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" && "${GITHUB_REF_TYPE:-}" != "tag" ]]; then
+            version="$(node --input-type=module <<'NODE'
+          import { readFileSync } from 'node:fs';
+          import { SEMVER, VERSION_FILE, versionOf } from './.ci/release-version.mjs';
+
+          const version = versionOf(readFileSync(VERSION_FILE, 'utf8'));
+          if (typeof version !== 'string' || !SEMVER.test(version)) {
+            console.error(`::error::${VERSION_FILE} must contain a SemVer version`);
+            process.exit(1);
+          }
+          console.log(version);
+          NODE
+            )"
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          if [[ "${version}" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Release gate for version ${version} on ${GITHUB_REF}."
+
+      - id: decide
+        # A plain dispatch leaves both off unless it ticks them. A version tag
+        # push turns push-to-gitcode on — mirroring and archiving are part of
+        # releasing the tagged version — but leaves sign-macos off, since
+        # notarizing is still an act somebody asks for.
+        env:
+          INPUT_PUBLISH: ${{ inputs['push-to-gitcode'] }}
+          INPUT_SIGN: ${{ inputs['sign-macos'] }}
+        run: |
+          set -euo pipefail
+          publish="${INPUT_PUBLISH:-false}"
+          sign_macos="${INPUT_SIGN:-false}"
+          # GitHub renders a boolean input as `true`/`false`, but the empty
+          # string above is what a push event supplies. Anything else is a
+          # caller bug worth failing on rather than coercing: a typo must not
+          # silently publish under a version the gate never built.
+          for flag in "${publish}" "${sign_macos}"; do
+            case "${flag}" in
+              true|false) ;;
+              *) echo "::error::expected a boolean input, got '${flag}'"; exit 1 ;;
+            esac
+          done
+          # A real version tag is a release request: mirror and archive it
+          # without asking. sign-macos stays input-only.
+          if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            publish=true
+          fi
+          echo "publish=${publish}" >> "$GITHUB_OUTPUT"
+          echo "sign_macos=${sign_macos}" >> "$GITHUB_OUTPUT"
+          echo "event ${GITHUB_EVENT_NAME}: push-to-gitcode=${publish} sign-macos=${sign_macos}"
+
+  gate:
+    name: Gate
+    needs: version
+    uses: ./.github/workflows/ci.yml
+    # ci.yml's windows-desktop/macos-desktop jobs declare job-level
+    # `actions: read` (T3.2 two-strike perf trend chain). A reusable
+    # workflow's job permissions cannot exceed what the caller grants;
+    # the workflow-level `contents: read` above lacks it, which failed
+    # every workflow_call into ci.yml at startup. Job-scoped grant.
+    permissions:
+      actions: read
+      contents: read
+    secrets: inherit
+    with:
+      # L5 contains L4 plus the existing eligible release cases; quality calibration is deferred.
+      # Failure leaves the existing tag without creating a draft Release or its assets.
+      profile: release
+      skip-coverage: ${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+      release-version: ${{ needs.version.outputs.version }}
+      backend: ${{ inputs.backend || 'hyperbot' }}
+      e2e-model: ${{ inputs.e2e-model || '' }}
+      max-parallel: ${{ fromJSON(inputs.max-parallel || '8') }}
+      # Only the desktop installer job reads this, and ci.yml clamps it to a
+      # profile that builds one — release is such a profile, so a dispatch that
+      # asked for signing gets the signed chain and everything else stays as it
+      # was. A workflow_call boolean rejects a raw `needs.*.outputs.*` string, so
+      # compare it: the expression, not the output, is the boolean.
+      macos-signed: ${{ needs.version.outputs.sign_macos == 'true' }}
+
+  st-external:
+    name: External ST
+    needs: version
+    uses: ./.github/workflows/external-st.yml
+    secrets:
+      RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN }}
+
+  # The GitCode mirror of this version. It runs on a version tag push, or on a
+  # dispatch that ticked push-to-gitcode, and only after both halves of the gate
+  # — the build, and the external ST that says its binaries are usable — because a public download page cannot
+  # take a binary back. The tag is the version itself, never a date: the files
+  # are named ScienceDiscovery-<version>-<platform> and land on a release called
+  # "v<version> Release Note", so this job cannot touch the `daily` table a
+  # Nightly maintains (different tag, different name, different body). The
+  # upload itself is publish-gitcode.yml, shared with Nightly and Package.
+  publish-gitcode:
+    name: Upload packages to GitCode
+    needs: [version, gate, st-external]
+    if: ${{ needs.version.outputs.publish == 'true' && needs.gate.result == 'success' && needs.st-external.result == 'success' }}
+    uses: ./.github/workflows/publish-gitcode.yml
+    permissions:
+      contents: read
+    secrets:
+      # One token, passed explicitly: the model and signing credentials this
+      # workflow also inherits have no business in a publishing job.
+      GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+    with:
+      gitcode-repo: openJiuwen/sciencediscovery
+      # The version, not a date. `require-unified-version` below then refuses
+      # the upload unless every artifact records that same version, which is
+      # what makes the name trustworthy.
+      gitcode-tag: ${{ needs.version.outputs.version }}
+      gitcode-version: ${{ needs.version.outputs.version }}
+      # GitCode is a separate repository with its own commit history: GitHub
+      # commit shas do not exist there, and naming one makes the release create
+      # call fail with HTTP 400 ("<sha> is not exist"). Point the release at the
+      # GitCode branch the mirror lives on; the tag and the version-stamped
+      # bytes are what identify what was released.
+      gitcode-target: main
+      # The release profile packages Hyperbot (the Linux binary carries the
+      # -hyperbot suffix the uploader checks this input against); the dispatch's
+      # `backend` input only selects the E2E backend.
+      package-backend: hyperbot
+      # A release build stamps one version into every platform, so unlike a
+      # Nightly it can — and must — prove that before renaming anything.
+      require-unified-version: true
+      # An unsigned DMG publishes as mac-arm64-unsigned.dmg, which is the honest
+      # name for a build that skipped the notarization chain.
+      macos-dmg-unsigned: ${{ needs.version.outputs.sign_macos != 'true' }}
+
+  publish:
+    name: Publish the release
+    needs: [version, gate, st-external]
+    # A tag push publishes its draft. A Release dispatch publishes at its tag
+    # only when it ticked sign-macos — the signed macOS build is the only one
+    # whose update feed Squirrel.Mac can install. A dispatch on a branch never
+    # publishes: no tag names the version it would create.
+    if: ${{ (github.event_name == 'push' && github.ref_type == 'tag') || (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && needs.version.outputs.sign_macos == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # The only elevated permission in these pipelines, and only in the job
+      # that creates the release. The gate itself stays read-only.
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # `gh` names its target repository by reading the git remote of the
+      # working directory. The checkout below is shallow and exists only to
+      # bring in the notes script — every figure that script reports comes from
+      # the API, not from local history — so stating the repository here is
+      # what keeps `gh` from depending on how that checkout was configured.
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ needs.version.outputs.prerelease }}
+      # "true" only when the release gate built the signed macOS chain (a
+      # Release dispatch at the tag with sign-macos ticked); a tag push is
+      # always "false". Decides between staging the update feed and staging
+      # only the `-unsigned.dmg` + uninstaller.
+      SIGN_MACOS: ${{ needs.version.outputs.sign_macos }}
+    steps:
+      # Shallow on purpose: only scripts/release-notes.mjs is needed, and it
+      # reads the release's history from the API rather than from this
+      # checkout, so there is nothing for a full clone to supply.
+      - uses: actions/checkout@v4
+
+      # Deliberately not merged into one directory: each architecture's
+      # artifact carries its own SHA256SUMS and VERSION, and merging would let
+      # one silently overwrite the other's.
+      - name: Download the gate's binaries
+        uses: actions/download-artifact@v4
+        with:
+          pattern: binary-release-*
+          path: artifacts
+
+      # The macOS installer artifact is package-macos-arm64-<sha> (ci.yml,
+      # "Upload the macOS installer"): DMG, zip, latest-mac.yml, zip.blockmap.
+      # The uninstaller rides in its own package-macos-uninstaller-<sha>
+      # artifact (ci.yml, "Upload the macOS uninstaller"), uploaded in every
+      # mode — it is a release asset, not signed-mode evidence.
+      - name: Download the macOS installer
+        uses: actions/download-artifact@v4
+        with:
+          pattern: package-macos-arm64-*
+          path: mac-artifacts
+
+      - name: Download the macOS uninstaller
+        uses: actions/download-artifact@v4
+        with:
+          pattern: package-macos-uninstaller-*
+          path: mac-uninstaller
+
+      - name: Verify and assemble the release files
+        run: |
+          set -euo pipefail
+          mkdir -p release
+
+          found=0
+          for directory in artifacts/binary-release-*; do
+            [[ -d "$directory" ]] || continue
+            # The build wrote these sums next to the binary it had just
+            # smoke-tested. Checking them here proves the bytes about to be
+            # published are those bytes and not a truncated upload.
+            ( cd "$directory" && sha256sum --check SHA256SUMS )
+            cp "$directory"/ScienceDiscovery-*-linux-* release/
+            cat "$directory/SHA256SUMS" >> release/SHA256SUMS
+            found=$((found + 1))
+          done
+
+          # Both architectures are gated, so both are expected. Publishing one
+          # would quietly ship a half release.
+          if [[ "$found" -ne 2 ]]; then
+            echo "::error::expected two architecture artifacts, found ${found}"
+            exit 1
+          fi
+
+          # The file names carry the version, so a mismatch here means the gate
+          # built something other than what this tag claims to release.
+          for binary in release/ScienceDiscovery-*-linux-*; do
+            case "$(basename "$binary")" in
+              "ScienceDiscovery-${VERSION}-hyperbot-linux-"*) ;;
+              *) echo "::error::$(basename "$binary") is not version ${VERSION}"; exit 1 ;;
+            esac
+          done
+
+          sort -k2 -o release/SHA256SUMS release/SHA256SUMS
+          ( cd release && sha256sum --check SHA256SUMS )
+          ls -lh release
+
+      - name: Verify the macOS release assets
+        # Two modes, decided by SIGN_MACOS (the gate's signing mode):
+        #
+        #   signed (true) — a Release dispatch at the tag with sign-macos
+        #     ticked. macOS auto-upgrade reads latest-mac.yml from this release
+        #     and fetches the zip it names (plus `${zip}.blockmap` for a
+        #     differential download). All four update assets must be present,
+        #     stamped with the tag's version, the manifest must list the zip,
+        #     and a 25.x-named blockmap beside the 26.x one is refused. The
+        #     DMG rides along for first installs.
+        #
+        #   unsigned (false) — a tag push. The gate built ad-hoc, which
+        #     Squirrel.Mac cannot install as an update, so the feed is NOT
+        #     published. Only the first-install DMG (staged under its honest
+        #     `-mac-arm64-unsigned.dmg` name) and the uninstaller are staged.
+        #
+        # The uninstaller (`uninstall-mac.command`, build-mac.sh 5f F4) ships
+        # WITH every release in both modes. Fail-closed: any missing or
+        # mismatched macOS artifact fails the publish before anything is staged.
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          directories=(mac-artifacts/package-macos-arm64-*)
+          if [[ "${#directories[@]}" -ne 1 || ! -d "${directories[0]}" ]]; then
+            echo "::error::expected one macOS installer artifact (package-macos-arm64-<sha>), found ${#directories[@]}"
+            exit 1
+          fi
+          mac_dir="${directories[0]}"
+          uninstallers=(mac-uninstaller/package-macos-uninstaller-*)
+          if [[ "${#uninstallers[@]}" -ne 1 || ! -d "${uninstallers[0]}" ]]; then
+            echo "::error::expected one macOS uninstaller artifact (package-macos-uninstaller-<sha>), found ${#uninstallers[@]}"
+            exit 1
+          fi
+          uninstaller_dir="${uninstallers[0]}"
+          uninstaller="uninstall-mac.command"
+          if [[ ! -s "${uninstaller_dir}/${uninstaller}" ]]; then
+            echo "::error::missing macOS release asset: ${uninstaller} (in ${uninstaller_dir})"
+            exit 1
+          fi
+          if [[ "${SIGN_MACOS:-false}" == "true" ]]; then
+            dmg="ScienceDiscovery-${VERSION}-mac-arm64.dmg"
+            zip="ScienceDiscovery-${VERSION}-mac-arm64.zip"
+            blockmap="${zip}.blockmap"
+            latest="latest-mac.yml"
+            for asset in "$dmg" "$zip" "$blockmap" "$latest"; do
+              if [[ ! -s "${mac_dir}/${asset}" ]]; then
+                echo "::error::missing macOS release asset: ${asset} (in ${mac_dir})"
+                exit 1
+              fi
+            done
+            # electron-builder 26.x appends .blockmap to the FULL zip name; a
+            # 25.x-named file (…-mac-arm64.blockmap) is unreachable by the
+            # updater (it fetches ${zipUrl.pathname}.blockmap) and means a stale
+            # same-version file from an older build sits beside this release.
+            if [[ -e "${mac_dir}/${zip%.zip}.blockmap" ]]; then
+              echo "::error::found a legacy-named blockmap (${zip%.zip}.blockmap) beside ${blockmap}; the updater fetches the 26.x name, so a 25.x file is stale and must not ship"
+              exit 1
+            fi
+            yml_version="$(sed -n 's/^version: *//p' "${mac_dir}/${latest}" | head -1)"
+            if [[ "$yml_version" != "$VERSION" ]]; then
+              echo "::error::latest-mac.yml version '${yml_version}' != this release's ${VERSION}"
+              exit 1
+            fi
+            if ! grep -q "url: ${zip}" "${mac_dir}/${latest}"; then
+              echo "::error::latest-mac.yml does not list this release's zip '${zip}'"
+              exit 1
+            fi
+            mkdir -p release
+            cp "${mac_dir}/${dmg}" "${mac_dir}/${zip}" "${mac_dir}/${blockmap}" "${mac_dir}/${latest}" \
+              "${uninstaller_dir}/${uninstaller}" release/
+            ( cd release && sha256sum "$dmg" "$zip" "$blockmap" "$latest" "$uninstaller" >> SHA256SUMS
+              sort -k2 -o SHA256SUMS SHA256SUMS
+              sha256sum --check SHA256SUMS )
+            echo "macOS update feed: ${dmg}, ${zip}, ${blockmap}, ${latest}, ${uninstaller} (version ${VERSION})"
+          else
+            dmg="ScienceDiscovery-${VERSION}-mac-arm64.dmg"
+            unsigned_dmg="ScienceDiscovery-${VERSION}-mac-arm64-unsigned.dmg"
+            if [[ ! -s "${mac_dir}/${dmg}" ]]; then
+              echo "::error::missing macOS release asset: ${dmg} (in ${mac_dir})"
+              exit 1
+            fi
+            mkdir -p release
+            # An ad-hoc build publishes under a name that says so; it never
+            # takes the signed-looking name a notarized Package build owns.
+            cp "${mac_dir}/${dmg}" "release/${unsigned_dmg}"
+            cp "${uninstaller_dir}/${uninstaller}" release/
+            ( cd release && sha256sum "$unsigned_dmg" "$uninstaller" >> SHA256SUMS
+              sort -k2 -o SHA256SUMS SHA256SUMS
+              sha256sum --check SHA256SUMS )
+            echo "macOS release assets: ${unsigned_dmg}, ${uninstaller} (ad-hoc build, version ${VERSION})"
+            echo "macOS update feed not published: this build is ad-hoc; Squirrel.Mac only installs updates signed like the running app"
+          fi
+          ls -lh release
+
+      # What's Changed, New Contributors and the compare link, with the counts
+      # this release is worth measuring by on top. Written to a file so the
+      # publishing step below stays about publishing.
+      - name: Compose the release notes
+        run: node scripts/release-notes.mjs --repo "${GH_REPO}" --tag "${TAG}" --output release-notes.md
+
+      - name: Publish
+        # Idempotent on purpose: the gate ahead of this job runs for the better
+        # part of an hour, so a re-run after a failed upload must not be
+        # blocked by the release the first attempt already created.
+        run: |
+          set -euo pipefail
+          files=(
+            release/ScienceDiscovery-*-linux-*
+            release/SHA256SUMS
+            release/uninstall-mac.command
+          )
+          if [[ "${SIGN_MACOS:-false}" == "true" ]]; then
+            files+=(
+              release/ScienceDiscovery-*-mac-arm64.dmg
+              release/ScienceDiscovery-*-mac-arm64.zip
+              release/ScienceDiscovery-*-mac-arm64.zip.blockmap
+              release/latest-mac.yml
+            )
+          else
+            files+=(release/ScienceDiscovery-*-mac-arm64-unsigned.dmg)
+          fi
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} exists; replacing its assets."
+            gh release upload "${TAG}" "${files[@]}" --clobber
+          else
+            arguments=(
+              --title "ScienceDiscovery v${VERSION} Release Note"
+              --notes-file release-notes.md
+            )
+            if [[ "${PRERELEASE}" == "true" ]]; then
+              arguments+=(--prerelease)
+            fi
+            gh release create "${TAG}" --draft "${arguments[@]}" "${files[@]}"
+          fi
+
+          {
+            echo "### Release ${TAG}"
+            echo
+            echo "$(gh release view "${TAG}" --json url --jq .url)"
+            echo
+            echo '```'
+            cat release/SHA256SUMS
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The archive the nightly keeps for a date, for a version: the four packages
+  # the gate built go to OBS under release/<version>/, and the release notes on
+  # GitHub and GitCode get a download table that points there. It follows the
+  # same switch as the GitCode mirror and runs after it: a release that mirrors
+  # is a release that archives, and the GitCode release has to exist before its
+  # note can carry the table. Whenever `publish` ran — a version tag push, or a
+  # signed version-tag dispatch — it waits for `publish`, which created or
+  # replaced the GitHub Release and its note, and then also adds the OBS table
+  # to that GitHub note. A dispatch that did not run `publish` (it was skipped)
+  # passes an empty github-tag, so only the GitCode note is updated.
+  publish-obs:
+    name: Archive the release to OBS
+    needs: [version, gate, st-external, publish-gitcode, publish]
+    if: ${{ always() && needs.version.outputs.publish == 'true' && needs.gate.result == 'success' && needs.st-external.result == 'success' && needs.publish-gitcode.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
+    uses: ./.github/workflows/publish-obs.yml
+    permissions:
+      # Editing the body of the draft Release.
+      contents: write
+    secrets:
+      OBS_ACCESS_KEY_ID: ${{ secrets.OBS_ACCESS_KEY_ID }}
+      OBS_SECRET_ACCESS_KEY: ${{ secrets.OBS_SECRET_ACCESS_KEY }}
+      GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+    with:
+      kind: release
+      # The version the gate stamped into every artifact, which the job verifies
+      # before anything is uploaded.
+      build-label: ${{ needs.version.outputs.version }}
+      gitcode-repo: openJiuwen/sciencediscovery
+      gitcode-tag: ${{ needs.version.outputs.version }}
+      # `publish` ran whenever there is a GitHub Release Note to edit: a version
+      # tag push, or a signed version-tag dispatch. Only a successful `publish`
+      # has one (a skipped `publish` never touched GitHub), so it is the job's
+      # own result that decides whether publish-obs edits the GitHub side.
+      github-tag: ${{ needs.publish.result == 'success' && needs.version.outputs.version || '' }}
+      # The name follows the run's signing decision, exactly as it does on GitCode.
+      macos-dmg-unsigned: ${{ needs.version.outputs.sign_macos != 'true' }}

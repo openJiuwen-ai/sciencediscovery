@@ -1,0 +1,268 @@
+diff --git a/apps/desktop/e2e/m07-gap-issue-04-final-read.spec.ts b/apps/desktop/e2e/m07-gap-issue-04-final-read.spec.ts
+new file mode 100644
+index 000000000..c31190bd2
+--- /dev/null
++++ b/apps/desktop/e2e/m07-gap-issue-04-final-read.spec.ts
+@@ -0,0 +1,114 @@
++// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++/**
++ * E2E-META
++ * Purpose: Strict gap candidate (G-M07-04): after a run ends, a failed final trajectory re-read must be retried automatically so the last recorded rows still appear.
++ * Steps:
++ *   1. Open a running Session's trajectory and wait for the initial ledger.
++ *   2. Release run completion while the final trajectory index read fails once; keep the next read able to return the final record.
++ *   3. Assert the board eventually shows the final record without a manual refresh.
++ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
++ * Type: mocked
++ * LLM: none
++ * WebSearch: none
++ * PaperSources: none
++ * MCP: none
++ * OtherExternal: none
++ * Credentials: fixture access token only
++ * CostSideEffects: isolated browser state only
++ */
++
++import { expect, test, type JsonRecord } from "@playwright/test";
++
++import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSessionWithTranscript } from "./fixtures.js";
++
++const TIME = (offsetSeconds: number) => new Date(Date.UTC(2026, 11, 4, 10, 0, offsetSeconds)).toISOString();
++const SESSION = "s-gap04-final";
++const TITLE = "终读失败重试";
++
++function frame(final: boolean): JsonRecord {
++  const main = `main:${SESSION}`;
++  return {
++    agents: [{ id: main, label: "Main" }],
++    capturedAt: TIME(final ? 20 : 10),
++    entries: [
++      { agentId: main, contextId: "context:main", eventType: "context.captured", id: "main-in", kind: "input", label: "context.captured", timestamp: TIME(0), turn: 1 },
++      {
++        agentId: main, contextId: "context:main", eventType: "model.completed", id: "main-out", kind: "output",
++        label: "model.completed", preview: "初始回答", timestamp: TIME(2), turn: 1,
++      },
++      ...(final
++        ? [{
++          agentId: main, contextId: "context:main", eventType: "model.completed", id: "main-final", kind: "output",
++          label: "model.completed", preview: "最终补读记录", timestamp: TIME(8), turn: 1,
++        }]
++        : []),
++    ],
++    schemaVersion: 1,
++    sessionId: SESSION,
++    warnings: [],
++  };
++}
++
++test("G-M07-04 a final trajectory re-read that fails once is retried automatically", async ({ page }) => {
++  test.setTimeout(60_000);
++  await page.setViewportSize({ height: 900, width: 1280 });
++  await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [TOKEN_STORAGE_KEY, TOKEN] as const);
++  const runEntry = {
++    events: [] as JsonRecord[],
++    run: { createdAt: TIME(0), id: "run-live", prompt: "终读任务", queueOrder: 0, sessionId: SESSION, status: "running" } as JsonRecord,
++  };
++  const mock = await installMockApi(page, {
++    hold: { method: "GET", path: /\/api\/sessions\/[^/]+\/runs\/[^/]+\/events$/u },
++    runsBySession: { [SESSION]: [runEntry] },
++    sessions: [makeSessionWithTranscript({ id: SESSION, title: TITLE })],
++    trajectoryRequestsBySession: {
++      [SESSION]: [{
++        id: "context:main", agentId: `main:${SESSION}`, first: true, turn: 1, messageCount: 1, systemPrompt: "主提示",
++        rows: [{ kind: "user", position: 0, text: "主问题" }], toolCount: 0,
++      }],
++    },
++  });
++  let finalPhase = false;
++  let failNext = false;
++  let trajectoryReads = 0;
++  await page.route((url) => url.pathname === `/api/sessions/${SESSION}/trajectory`, async (route) => {
++    trajectoryReads += 1;
++    if (!finalPhase) {
++      await route.fulfill({ contentType: "application/json", status: 200, body: JSON.stringify(frame(false)) });
++      return;
++    }
++    if (failNext) {
++      failNext = false;
++      await route.fulfill({ contentType: "application/json", status: 500, body: JSON.stringify({ error: "final read failed" }) });
++      return;
++    }
++    await route.fulfill({ contentType: "application/json", status: 200, body: JSON.stringify(frame(true)) });
++  });
++  await page.goto("/");
++  await expect(page.locator("#composer-textarea")).toBeVisible();
++  await page.locator(".view-toggle").getByRole("button", { name: "轨迹" }).click();
++  const board = page.locator(".trajectory");
++  await expect(board).toContainText("初始回答");
++  await expect(board).not.toContainText("最终补读记录");
++
++  finalPhase = true;
++  failNext = true;
++  runEntry.events = [{ run: { ...runEntry.run, status: "completed" }, status: "completed", type: "run.status" }];
++  runEntry.run = { ...runEntry.run, status: "completed" };
++  mock.release();
++  await expect.poll(() => trajectoryReads, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
++  await expect(board).toContainText("最终补读记录", { timeout: 12_000 });
++});
+diff --git a/apps/desktop/e2e/m07-gap-issue-05-live-detail.spec.ts b/apps/desktop/e2e/m07-gap-issue-05-live-detail.spec.ts
+new file mode 100644
+index 000000000..122b50f8a
+--- /dev/null
++++ b/apps/desktop/e2e/m07-gap-issue-05-live-detail.spec.ts
+@@ -0,0 +1,142 @@
++// Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
++//
++// Licensed under the Apache License, Version 2.0 (the "License");
++// you may not use this file except in compliance with the License.
++// You may obtain a copy of the License at
++//
++// http://www.apache.org/licenses/LICENSE-2.0
++//
++// Unless required by applicable law or agreed to in writing, software
++// distributed under the License is distributed on an "AS IS" BASIS,
++// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++// See the License for the specific language governing permissions and
++// limitations under the License.
++
++/**
++ * E2E-META
++ * Purpose: Strict gap candidate (G-M07-05): when a live tick refreshes a selected row but that detail read fails, the inspector must retry or surface the failure instead of silently keeping stale detail.
++ * Steps:
++ *   1. Open a running Session trajectory, select a running tool row and read its initial detail in the inspector.
++ *   2. Let the next tick complete that row while the detail refresh fails once; then let another tick arrive with updated detail available.
++ *   3. Assert the inspector converges to the updated detail or offers a retry.
++ * Environment: Isolated Desktop Vite app with deterministic local API mocks.
++ * Type: mocked
++ * LLM: none
++ * WebSearch: none
++ * PaperSources: none
++ * MCP: none
++ * OtherExternal: none
++ * Credentials: fixture access token only
++ * CostSideEffects: isolated browser state only
++ */
++
++import { expect, test, type JsonRecord } from "@playwright/test";
++
++import { TOKEN, TOKEN_STORAGE_KEY, installMockApi, makeSessionWithTranscript } from "./fixtures.js";
++
++const TIME = (offsetSeconds: number) => new Date(Date.UTC(2026, 11, 4, 10, 0, offsetSeconds)).toISOString();
++const SESSION = "s-gap05-detail";
++const TITLE = "直播详情失败";
++
++function frame(phase: number): JsonRecord {
++  const main = `main:${SESSION}`;
++  const running = {
++    agentId: main, contextId: "context:main", eventType: "tool.started", id: "live-tool", kind: "tool",
++    label: "live_tool", preview: "live_tool running", status: "running", timestamp: TIME(1), turn: 1,
++  };
++  const completed = {
++    ...running, eventType: "tool.completed", endTime: TIME(4), resultPreview: "live result", status: "completed",
++  };
++  return {
++    agents: [{ id: main, label: "Main" }],
++    capturedAt: TIME(phase * 10),
++    entries: [
++      { agentId: main, contextId: "context:main", eventType: "context.captured", id: "main-in", kind: "input", label: "context.captured", timestamp: TIME(0), turn: 1 },
++      phase >= 2 ? completed : running,
++      ...(phase >= 3
++        ? [{
++          agentId: main, contextId: "context:main", eventType: "tool.started", id: "other-tool", kind: "tool",
++          label: "other_tool", preview: "other_tool running", timestamp: TIME(6), turn: 1,
++        }]
++        : []),
++    ],
++    schemaVersion: 1,
++    sessionId: SESSION,
++    warnings: [],
++  };
++}
++
++test("G-M07-05 a live selected-row detail refresh failure does not leave the inspector stale", async ({ page }) => {
++  test.setTimeout(60_000);
++  await page.setViewportSize({ height: 900, width: 1280 });
++  await page.addInitScript(([key, value]) => localStorage.setItem(key, value), [TOKEN_STORAGE_KEY, TOKEN] as const);
++  const runEntry = {
++    events: [] as JsonRecord[],
++    run: { createdAt: TIME(0), id: "run-live", prompt: "详情任务", queueOrder: 0, sessionId: SESSION, status: "running" } as JsonRecord,
++  };
++  const mock = await installMockApi(page, {
++    hold: { method: "GET", path: /\/api\/sessions\/[^/]+\/runs\/[^/]+\/events$/u },
++    runsBySession: { [SESSION]: [runEntry] },
++    sessions: [makeSessionWithTranscript({ id: SESSION, title: TITLE })],
++    trajectoryRequestsBySession: {
++      [SESSION]: [{
++        id: "context:main", agentId: `main:${SESSION}`, first: true, turn: 1, messageCount: 1, systemPrompt: "主提示",
++        rows: [{ kind: "user", position: 0, text: "主问题" }], toolCount: 1,
++      }],
++    },
++  });
++  let phase = 1;
++  await page.route((url) => url.pathname === `/api/sessions/${SESSION}/trajectory`, async (route) => {
++    await route.fulfill({ contentType: "application/json", status: 200, body: JSON.stringify(frame(phase)) });
++  });
++  let detailCalls = 0;
++  await page.route((url) => url.pathname === `/api/sessions/${SESSION}/trajectory/detail`, async (route) => {
++    detailCalls += 1;
++    if (detailCalls === 1) {
++      await route.fulfill({
++        contentType: "application/json", status: 200,
++        body: JSON.stringify({
++          context: { input: {} },
++          entry: { id: "live-tool" },
++          value: { trace: { output: "初始详情" } },
++        }),
++      });
++      return;
++    }
++    if (detailCalls === 2) {
++      await route.fulfill({ contentType: "application/json", status: 500, body: JSON.stringify({ error: "detail refresh failed" }) });
++      return;
++    }
++    await route.fulfill({
++      contentType: "application/json", status: 200,
++      body: JSON.stringify({
++        context: { input: {} },
++        entry: { id: "live-tool" },
++        value: { trace: { output: "最终详情" } },
++      }),
++    });
++  });
++  await page.goto("/");
++  await expect(page.locator("#composer-textarea")).toBeVisible();
++  await page.locator(".view-toggle").getByRole("button", { name: "轨迹" }).click();
++  const board = page.locator(".trajectory");
++  await expect(board).toContainText("live_tool running");
++  await board.locator(".trajectory-row[data-kind='tool']").filter({ hasText: "live_tool running" }).click();
++  const inspector = board.locator(".trajectory-inspector");
++  await expect(inspector).toBeVisible();
++  await inspector.getByRole("tab", { name: "原始 JSON" }).click();
++  await expect(inspector).toContainText("初始详情");
++
++  // Tick 2 completes the row; the live detail refresh is made to fail once.
++  phase = 2;
++  await expect(board).toContainText("live result", { timeout: 12_000 });
++  await expect.poll(() => detailCalls, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
++  // Tick 3 arrives with updated detail available; the inspector must recover.
++  phase = 3;
++  await expect(board).toContainText("other_tool running", { timeout: 12_000 });
++  await expect.poll(async () => {
++    const text = await inspector.innerText();
++    if (text.includes("最终详情")) return true;
++    return await inspector.getByRole("button", { name: "重试" }).count() > 0;
++  }, { timeout: 12_000 }).toBe(true);
++});

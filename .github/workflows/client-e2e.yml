@@ -1,0 +1,173 @@
+name: Client E2E
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        default: daily
+      allow-self-hosted:
+        description: "Whether the caller confirmed self-hosted pools are online"
+        type: boolean
+        default: false
+      ut-runner:
+        description: "Optional runner JSON resolved by caller policy"
+        type: string
+        default: ""
+      light-runner:
+        description: "Optional light runner JSON resolved by caller policy"
+        type: string
+        default: ""
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  policy:
+    name: Select CI policy
+    # The router runs on this fork's self-hosted light pool; the platform scales
+    # the pool on demand, so a queued policy job brings a runner up. A pool that
+    # is unavailable therefore holds the pipeline in Queued instead of falling back.
+    runs-on: [Linux, X64, sciencediscovery-light]
+    timeout-minutes: 10
+    outputs:
+      profile: ${{ steps.policy.outputs.profile }}
+      backend: ${{ steps.policy.outputs.backend }}
+      mocked: ${{ steps.policy.outputs.mocked }}
+      web_ui_st_specs: ${{ steps.policy.outputs.web_ui_st_specs }}
+      desktop_specs: ${{ steps.policy.outputs.desktop_specs }}
+      desktop_ui_st: ${{ steps.policy.outputs.desktop_ui_st }}
+      desktop_system: ${{ steps.policy.outputs.desktop_system }}
+      st_paths: ${{ steps.policy.outputs.st_paths }}
+      st_suites: ${{ steps.policy.outputs.st_suites }}
+      real: ${{ steps.policy.outputs.real }}
+      test_layers: ${{ steps.policy.outputs.test_layers }}
+      binary: ${{ steps.policy.outputs.binary }}
+      distribution: ${{ steps.policy.outputs.distribution }}
+      windows_desktop: ${{ steps.policy.outputs.windows_desktop }}
+      macos_desktop: ${{ steps.policy.outputs.macos_desktop }}
+      package_platform: ${{ steps.policy.outputs.package_platform }}
+      macos_signed: ${{ steps.policy.outputs.macos_signed }}
+      docs_only: ${{ steps.policy.outputs.docs_only }}
+      self_hosted_merge_queue: ${{ steps.policy.outputs.self_hosted_merge_queue }}
+      self_hosted_pr: ${{ steps.policy.outputs.self_hosted_pr }}
+      # Either of the two above: the job runs on a self-hosted runner and uses
+      # its local /ci-cache instead of the remote GitHub Actions caches.
+      self_hosted: ${{ steps.policy.outputs.self_hosted }}
+      ut_runner: ${{ steps.policy.outputs.ut_runner }}
+      light_runner: ${{ steps.policy.outputs.light_runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - id: policy
+        env:
+          CI_REQUESTED_PROFILE: ${{ inputs.profile || 'daily' }}
+          CI_REQUESTED_PACKAGE_PLATFORM: linux-windows
+          CI_REQUESTED_MACOS_SIGN: "false"
+          CI_REQUESTED_BACKEND: jiuwenswarm
+          CI_SELF_HOSTED_MERGE_QUEUE: ${{ vars.CI_SELF_HOSTED_MERGE_QUEUE }}
+          CI_SELF_HOSTED_MANUAL: ${{ vars.CI_SELF_HOSTED_MANUAL }}
+          CI_RUNNER_ARCH: ${{ runner.arch }}
+          # Dispatch/call always have a profile input, even if explicitly empty.
+          # A called workflow retains its caller's event_name (for example push).
+          CI_DIFF_ENABLED: "false"
+        run: node .ci/tier-policy.mjs
+
+  l1:
+    name: Client static preflight
+    needs: policy
+    runs-on: ${{ fromJSON(inputs['light-runner'] || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - run: node test/check-e2e-meta.mjs
+
+  desktop-stack:
+    name: Desktop Stack Mock L2
+    needs: [policy, l1]
+    if: ${{ success() && needs.policy.outputs.test_layers == 'true' && needs.policy.outputs.docs_only != 'true' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) }}
+    runs-on: ${{ fromJSON(inputs['ut-runner'] || '"ubuntu-latest"') }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - uses: astral-sh/setup-uv@v6
+      - name: Use local JiuwenSwarm cache
+        if: ${{ inputs['allow-self-hosted'] == true }}
+        env:
+          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+        run: bash .ci/use-local-swarm-cache.sh
+      - name: Install desktop stack system dependencies
+        run: |
+          if ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y bubblewrap
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+          bwrap --ro-bind / / --dev /dev true
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build workspace
+        run: pnpm build
+      - name: Sync E2E manifests
+        run: node test/sync-e2e.mjs --write
+      - name: Install E2E Playwright dependencies
+        run: npm ci --prefix .e2e
+      - name: Link E2E dependencies
+        run: node test/sync-e2e.mjs --link
+      - name: Verify Desktop Stack test collection
+        env:
+          CI_DESKTOP_STACK_SCOPE: client
+        run: node .ci/check-playwright-collection.mjs apps/desktop/e2e-stack/playwright.config.ts
+      - name: Install Playwright Chromium
+        env:
+          SELF_HOSTED: ${{ inputs['allow-self-hosted'] == true }}
+        run: |
+          # Self-hosted runner images already carry Chromium's system libraries
+          # and grant no sudo; they only need the pinned browser.
+          if [ "$SELF_HOSTED" = "true" ]; then
+            .e2e/node_modules/.bin/playwright install chromium
+          else
+            .e2e/node_modules/.bin/playwright install --with-deps chromium
+          fi
+      - name: Run isolated JiuwenSwarm Desktop Stack
+        env:
+          CI_E2E_BACKEND: jiuwenswarm
+          CI_DESKTOP_STACK_SCOPE: client
+          CI_RESULTS_DIR: ${{ github.workspace }}/.ci-results
+        run: bash .ci/run-desktop-research.sh --mocked node .ci/run-desktop-e2e.mjs stack
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: client-desktop-stack-results
+          path: .ci-results
+          include-hidden-files: true
+
+  client-gate:
+    name: Client E2E result
+    needs: [policy, l1, desktop-stack]
+    if: always()
+    runs-on: ${{ fromJSON(inputs['light-runner'] || '"ubuntu-latest"') }}
+    steps:
+      - name: Require every client suite
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" >> "$GITHUB_STEP_SUMMARY"
+          node --input-type=module <<'NODE'
+          const jobs = JSON.parse(process.env.RESULTS);
+          const expected = { policy: "success", l1: "success", "desktop-stack": "success" };
+          for (const [job, result] of Object.entries(expected)) {
+            if (jobs[job]?.result === result) continue;
+            console.error(job + ": expected " + result + ", got " + jobs[job]?.result);
+            process.exitCode = 1;
+          }
+          NODE

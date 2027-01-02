@@ -1,0 +1,82 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "metadata": {
+    "component": {
+      "type": "application",
+      "name": "ScienceDiscovery vendored Hyperbot dependencies",
+      "bom-ref": "sciencediscovery:vendored-hyperbot"
+    }
+  },
+  "components": [
+    {
+      "type": "library",
+      "group": "@hyperbot",
+      "name": "contracts",
+      "version": "0.0.3",
+      "bom-ref": "pkg:npm/%40hyperbot/contracts@0.0.3",
+      "purl": "pkg:npm/%40hyperbot/contracts@0.0.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "9865659044e5ae034bf924997973d40d896b4f2ccac20a13b0c4db1f5559287d"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/5aef38978702cf4734ef9796348bede68d79457d/packages/contracts"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "group": "@hyperbot",
+      "name": "sdk",
+      "version": "0.0.3",
+      "bom-ref": "pkg:npm/%40hyperbot/sdk@0.0.3",
+      "purl": "pkg:npm/%40hyperbot/sdk@0.0.3",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "eaadd98c3226c23638bfec2df629f728586f9298dbeaf6524e05276b3821edb6"
+        }
+      ],
+      "externalReferences": [
+        {
+          "type": "vcs",
+          "url": "https://github.com/ThinkFlowLab/hyperbot/tree/5aef38978702cf4734ef9796348bede68d79457d/packages/sdk"
+        }
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "sciencediscovery:vendored-hyperbot",
+      "dependsOn": ["pkg:npm/%40hyperbot/contracts@0.0.3", "pkg:npm/%40hyperbot/sdk@0.0.3"]
+    },
+    {
+      "ref": "pkg:npm/%40hyperbot/contracts@0.0.3",
+      "dependsOn": []
+    },
+    {
+      "ref": "pkg:npm/%40hyperbot/sdk@0.0.3",
+      "dependsOn": ["pkg:npm/%40hyperbot/contracts@0.0.3"]
+    }
+  ]
+}

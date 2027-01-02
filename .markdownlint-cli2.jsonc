@@ -1,0 +1,24 @@
+{
+  "globs": [
+    "AGENTS.md",
+    "README.md",
+    "README_zh.md",
+    "CONTRIBUTING.md",
+    ".github/PULL_REQUEST_TEMPLATE.md",
+    "docs/**/*.md",
+    "skills/**/*.md"
+  ],
+  "ignores": [
+    "**/node_modules/**"
+  ],
+  "config": {
+    "default": false,
+    "MD001": true,
+    "MD012": {
+      "maximum": 1
+    },
+    "MD031": true,
+    "MD040": true,
+    "MD045": true
+  }
+}

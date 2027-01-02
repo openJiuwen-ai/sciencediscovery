@@ -1,0 +1,257 @@
+# Packaging config (electron-builder): NSIS (win32) + DMG/zip (darwin, macOS
+# adaptation D4 §2). Per-user install without UAC, an assisted first-run
+# wizard, frozen artifact names. The backend payload tree rides extraResources
+# as plain files (no physical split), so unchanged big pieces keep their
+# blockmap blocks and differential updates never re-download them.
+#
+# Linux desktop (AppImage/dir) is intentionally absent — Package ships a
+# single-file binary instead. First/warm/chat for Linux need a linux target
+# here plus assemble-backend + perf-smoke-linux.sh (skeleton only today).
+# Do not invent sessions metrics from the single-file binary.
+appId: cn.sciencediscovery.desktop
+productName: ScienceDiscovery
+copyright: Apache-2.0
+
+directories:
+  output: release
+  buildResources: build
+
+# SIZEOPT W4: trim Electron locales to en-US + zh-CN after packing
+afterPack: scripts/after-pack-trim-locales.cjs
+
+# Only the shell code goes into the asar; the backend payload is plain files
+# under resources/ (staged by scripts/assemble-backend.mjs — on darwin build
+# it with `--platform darwin-arm64` first, or the payload layout is win32's).
+files:
+  - dist/**
+  - package.json
+
+extraResources:
+  - from: build/resources
+    to: .
+  - from: build/extra
+    to: .
+    # to: . (not "resources") so build/extra files land at $INSTDIR\resources\
+    # top level — installer.nsh stages $INSTDIR\resources\uninstall_helper.ps1
+    # into $PLUGINSDIR as the rd /s /q → ps1 → robocopy fallback chain.
+  # [W39-L3] The install-time frozen-verify probe rides as a PLAIN file at
+  # $INSTDIR\resources\frozen-verify-probe.cjs: installer.nsh launches the
+  # packaged exe in ELECTRON_RUN_AS_NODE mode with this file as the entry
+  # script. Deliberately NOT inside the asar — entry-script loading through
+  # Electron's asar fs shim is version-fragile, and a probe that fails to
+  # load silently would waste the whole L3 install-window win. dist/ is a
+  # build output (build.mjs runs before electron-builder in `dist`), so
+  # this file is present whenever the installer is built.
+  - from: dist/frozen-verify-probe.cjs
+    to: .
+
+asarUnpack: []
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: false
+  allowToChangeInstallationDirectory: true
+  runAfterFinish: true
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: ScienceDiscovery
+  artifactName: ScienceDiscovery-${version}-win-x64-setup.${ext}
+  # Installer presentation tweaks (progress bar behavior) live in
+  # build/installer.nsh.
+  include: build/installer.nsh
+
+# --- macOS (D4 §1/§2) -------------------------------------------------------
+# v1 ships arm64 only (D3 §4 per-arch plan C; darwin-x64 awaits real demand,
+# then Rosetta plan B). zip is the electron-updater carrier — on darwin the
+# updater only consumes zip, the DMG never rides the update flow.
+# NOTE: zip has no dedicated config section (schema rejects a top-level
+# `zip:` key); both targets take their names from mac.artifactName's
+# ${arch} substitution, which resolves to arm64 here.
+mac:
+  target:
+    - target: dmg
+      arch: [arm64]
+    - target: zip
+      arch: [arm64]
+  icon: build/icon.icns
+  category: public.app-category.productivity
+  # Acceptance item ⑦ (issue #1165): floor = macOS 14.0 (Sonoma). Electron 37
+  # upstream supports the last 3 macOS majors (15/14/13); our only real test
+  # machine runs 14.8.9 and macOS 13 has fallen outside that window (no test
+  # coverage, no Gatekeeper data). Pinning the Info.plist LSMinimumSystemVersion
+  # here makes Gatekeeper enforce the floor at install/first-run time instead
+  # of relying on documentation.
+  minimumSystemVersion: 14.0.0
+  # Notarization prerequisites (D4 §3); B4-1 wires the Developer ID identity,
+  # until then builds sign ad-hoc for local smoke only.
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  artifactName: ScienceDiscovery-${version}-mac-${arch}.${ext}
+  # [F1-fix] electron-builder's MacPackager signs AND notarizes+staples
+  # inside signApp(), BEFORE the afterSign hook fires — a hook that
+  # rewrites the manifest and re-seals the bundle would invalidate the
+  # ticket it just earned (the re-seal changes the outer CDHash; an old
+  # staple does not describe the new bundle). Notarization therefore
+  # lives INSIDE scripts/after-sign-refreeze.cjs (after its re-snapshot +
+  # re-seal, before electron-builder builds the DMG/zip carriers), so the
+  # carriers embed the notarized app AND the app-update.yml that
+  # PublishManager writes in afterPack (which requires dmg/zip targets —
+  # the reason the build is single-stage).
+  notarize: false
+  # [mac-desktop] W23 — .pyc files are Python bytecode (DATA files), but
+  # isbinaryfile@4's magic sniff classifies them as Mach-O binaries, so the
+  # signer walks ~40k .pyc files one-by-one with a --timestamp round-trip to
+  # Apple per file: the 2026-11-13 signed build spent 47+ minutes inside
+  # lark_oapi alone (thousands of packages still ahead). signIgnore feeds
+  # osx-sign's shouldIgnoreFilePath — skipped files stay in the bundle and
+  # remain covered by the CodeResources seal hashes, so notarization and
+  # Gatekeeper are unaffected (only per-file ad-hoc signature entries, which
+  # data files never need, are skipped). Same treatment as .kext upstream.
+  # W23a — same isbinaryfile misjudgement, next cohort: ~2500 pure DATA
+  # files (NUL bytes in the first 8000) are walked into the per-file
+  # codesign --timestamp loop as if they were Mach-O. Two signed m5
+  # attempts (2026-11-25) both died mid-marathon with "A timestamp was
+  # expected but was not found" — the ~2h / ~2500-roundtrip load trips
+  # Apple's TSA rate limit. Cohorts verified by scanning the actual
+  # release bundle (this tree, 92376 files):
+  #   tzdata/pytz zoneinfo/         (598 + ~500)  timezone blobs
+  #   pdfminer cmap/ *.json.gz      (~212+148)    CMap tables
+  #   numpy/scipy/sklearn test data (~560)        .npz/.mat/.sav/.wav/.fits…
+  #   reportlab fonts, lib *.a, dots.png etc.     (~60)
+  # Pattern set validated over the whole bundle: 2555 files matched,
+  # 0 true Mach-O harmed (.so 259 / .dylib 23 / bin/python 2 untouched).
+  # Skipped files stay in the bundle under the CodeResources seal
+  # (same notarization/Gatekeeper story as .pyc above).
+  # W23b (2026-12-01, releases/v0.4.0 build): same isbinaryfile
+  # misjudgement, next cohort — large UTF-8 .py sources (emoji-laden
+  # docstrings, e.g. transformers modeling_*.py) are walked into the
+  # per-file codesign --timestamp loop and trip Apple's TSA rate limit
+  # ("The timestamp service is not available"). Pure-text sources never
+  # need a per-file signature — CodeResources seals them. 0 Mach-O
+  # harmed (same story as .pyc).
+  # [P3-5/W39 → F1-fix] The frozen onedirs are hash-pinned by
+  # frozen-manifest.json (assemble 5.5c snapshots them AFTER PyInstaller
+  # builds, BEFORE electron-builder signs). A per-file codesign REWRITES
+  # every Mach-O it touches (embedded signature blob), so the pre-sign
+  # manifest hashes fail first-launch verify on a signed payload. Two
+  # escape hatches were tried on this exact tension:
+  #   1. signIgnore the onedirs (the 2026-12-08 head): the manifest stays
+  #      valid, but Apple's notary REQUIRES nested executables to carry a
+  #      Developer ID signature — the SD_MAC_SIGN=1 run of 2026-12-08
+  #      died at notarization with 1920 errors, every one a signIgnore'd
+  #      Mach-O "not signed with a valid Developer ID certificate"
+  #      (notary submission 5f84fb3b-6b06-4199-bf53-2ea620c79f7e).
+  #   2. signature-aware digesting (hash Mach-O content minus the
+  #      LC_CODE_SIGNATURE blob): measured and rejected — the pre-sign
+  #      and post-sign trees do NOT agree under that normalization
+  #      (codesign rewrites __LINKEDIT beyond the blob itself).
+  # The resolution: sign EVERYTHING (the notary's requirement), then
+  # re-snapshot the manifest against the signed tree in the afterSign
+  # hook (scripts/after-sign-refreeze.cjs) and re-seal the bundle. The
+  # manifest then pins the exact bytes the user receives; first-launch
+  # verify is unchanged. The two /frozen/ signIgnore entries are GONE —
+  # if they ever reappear, mac-sign-ignore.test.ts fails the build.
+  # osx-sign walks ABSOLUTE paths under Contents/ — the patterns cannot
+  # be ^-anchored.
+  #
+  # NOTE: this block is ABOVE the signIgnore key on purpose — the regression
+  # guard (test/mac-sign-ignore.test.ts) parses only contiguous "    - "
+  # lines after the key, so a comment inside the list would truncate what it
+  # sees and hide entries from both the count and the per-pattern probes.
+  signIgnore:
+    - \.pyc$
+    - \.py$
+    - zoneinfo/
+    - /tests?/data/
+    - /cmap/
+    - reportlab/fonts/
+    - /datasets/(data|images)/
+    - \.npz$
+    - \.a$
+    - \.fits$
+    - \.pfb$
+    - \.wav$
+    - \.mat$
+    - \.sav$
+    - /babel/locale-data/
+    - /mpl-data/
+
+# afterSign (runs for every platform that signs — the hook no-ops on
+# non-darwin packagers): re-snapshot frozen-manifest.json AFTER the
+# per-file codesign pass, re-seal the bundle over the rewritten manifest
+# (BOTH signature classes — ad-hoc rewrites the frozen Mach-O too, only
+# the notarization step is Developer-ID-only), then notarize + staple the
+# .app in Developer-ID builds — see scripts/after-sign-refreeze.cjs and
+# the [P3-5/W39 → F1-fix] block above.
+afterSign: scripts/after-sign-refreeze.cjs
+
+dmg:
+  # Standard drag-to-Applications layout: app on the left, /Applications alias
+  # on the right (D4 §2).
+  contents:
+    - { x: 120, y: 160, type: file }
+    - { x: 400, y: 160, type: link, path: /Applications }
+  # Sign the DMG itself in addition to the .app (B4-1). The signer looks up
+  # the same "Developer ID Application" identity; with an ad-hoc build
+  # (mac.identity="-", local smoke) the lookup misses and the DMG is skipped —
+  # verified in dmg-builder@26.15.3 dmg.js signDmg(): no error, just a skip.
+  # DMG signing is what lets `spctl -a -vv` pass on the installer itself.
+  sign: true
+
+# --- Update source & release publishing (B4-2, D4 §1/§5) --------------------
+# IRON RULE (D4 §5): the update-source URL is frozen from the first public
+# release and never changed — this publish block IS that source of truth:
+# the same config feeds electron-builder's asset upload (B4-2) and will feed
+# electron-updater in the shell (B4-3). Changing owner/repo after release
+# strands every installed updater.
+#
+# W43 — how far that rule actually reaches, verified against
+# electron-updater@6.8.12 rather than assumed:
+#
+#  * `app-update.yml` is written INTO the artifact at build time
+#    (PublishManager.onAfterPack) and read at runtime
+#    (AppUpdater.loadUpdateConfig → app.appUpdateConfigPath). The address is
+#    frozen into each installed build, not looked up per launch.
+#  * THEREFORE IT CANNOT BE ROTATED AFTER RELEASE. `setFeedURL()` still works
+#    at runtime, but the address has to come from somewhere the client can
+#    read — a config file, a server — and no such channel exists here. Adding
+#    one is a security decision as much as an engineering one: see the
+#    publisherName note in docs/self-hosted-update-feed.md.
+#  * WHAT IS POSSIBLE: choosing the address AT BUILD TIME. That is
+#    `node scripts/build-win.mjs --feed <url>` on Windows and
+#    `node scripts/build-mac.mjs --feed <url>` on macOS, which swap this block
+#    for a generic one (same shared surgery, scripts/lib/update-feed.mjs).
+#    See docs/self-hosted-update-feed.md — including why an `extends`-based
+#    sibling config cannot do it.
+#
+# Review F2: the update source MUST point at the OFFICIAL org repo — a
+# personal fork here would mean every installed client checks for updates
+# against (and executes code served by) an individual account.
+#
+# W43 note on env macros: this block deliberately does NOT read the feed URL
+# from `${env.*}`. electron-builder's macro expander throws on an unset
+# variable (macroExpander.js → ERR_ELECTRON_BUILDER_ENV_NOT_DEFINED, regex
+# charset [_a-zA-Z./*+] has no shell-style `:-` default), so an env-driven
+# URL would break every ordinary build unless every caller set it.
+publish:
+  - provider: github
+    owner: openJiuwen-ai
+    repo: sciencediscovery
+    # vPrefixedTagName default (v0.3.1) + releaseType draft keep the Windows
+    # release cadence. Note: with provider=github the channel file is always
+    # `latest-mac.yml` (arch suffix only applies on Linux) — v1 is arm64-only
+    # so there is exactly one; when x64 ships it MUST go to a separate
+    # release/directory or the two latest-mac.yml overwrite each other (D4 §1).
+    # upload is MANUAL by default: build-mac.sh 5f prints the asset manifest
+    # and the exact gh CLI commands; `--publish always` + GH_TOKEN flips
+    # electron-builder into auto-upload if ever wanted.
+    releaseType: draft

@@ -1,0 +1,10 @@
+--- a/application/e2e/packaged-m07-win-export.spec.ts
++++ b/application/e2e/packaged-m07-win-export.spec.ts
+@@ -826,6 +826,7 @@
+       // the suggested name is tracked in issue #3222 and archived there.
+       const toast = win.locator(".toast.toast-info").filter({ hasText: "已导出轨迹：" }).last();
+       await expect(toast).toBeVisible({ timeout: 60_000 });
++      await expect(toast).toContainText("已导出轨迹：用户改名.ndjson");
+       await toast.getByRole("button", { name: "打开文件位置" }).click();
+       await expect.poll(async () => (await revealedPaths(client!.app)).at(-1)).toBe(renamedTarget);
+     } finally {

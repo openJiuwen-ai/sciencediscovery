@@ -1,0 +1,77 @@
+--- a/application/e2e/packaged-m10-evolve-windows-runtime.spec.ts
++++ b/application/e2e/packaged-m10-evolve-windows-runtime.spec.ts
+@@ -420,6 +420,11 @@
+       await expect(win.locator(".composer-command")).toContainText("/evolve-design");
+       await expect(win.locator("#composer-textarea")).toHaveValue("REQ-02 已填草稿");
+ 
++      const violations: string[] = [];
++      const detailBefore = await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { messages: unknown[] };
++      const chatRunsBefore = await listSessionRuns(client, sessionId);
++      const modelCallsBefore = stub.calls();
++
+       // Stop only the evolve sidecar; API/HyperBot stay alive.
+       const killed = killEvolveSidecar(epoch!);
+       expect(killed.pids.length, "an evolve sidecar process was identified").toBeGreaterThan(0);
+@@ -429,7 +434,21 @@
+       expect(errorStatus.body?.state).toBe("error");
+       expect(errorStatus.text).not.toContain(client.apiToken);
+ 
+-      // Entry 1: reopen the create dialog from 会话设置; it refreshes status
++      // Entry 1: the already-placed composer draft.
++      const sendButton = win.getByRole("button", { name: "发送", exact: true });
++      if (await sendButton.isVisible().catch(() => false) && await sendButton.isEnabled().catch(() => false)) {
++        await sendButton.click().catch(() => undefined);
++        await win.waitForTimeout(2_000);
++        const messagesNow = (await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { messages: unknown[] }).messages.length;
++        const chatRunsNow = await listSessionRuns(client, sessionId);
++        if (messagesNow > detailBefore.messages.length || chatRunsNow.length > chatRunsBefore.length || stub.calls() > modelCallsBefore) {
++          violations.push(
++            `already-filled composer draft started a paid turn while unready (messages ${detailBefore.messages.length}->${messagesNow}, chat runs ${chatRunsBefore.length}->${chatRunsNow.length}, model calls ${modelCallsBefore}->${stub.calls()})`,
++          );
++        }
++      }
++
++      // Entry 2: reopen the create dialog from 会话设置; it refreshes status
+       // and refuses the start.
+       const dialog2 = await openEvolveDialog(win);
+       await expect(dialog2.locator(".evolve-create-runtime")).toBeVisible({ timeout: 30_000 });
+@@ -440,7 +459,7 @@
+       await dialog2.getByRole("button", { name: "取消", exact: true }).click();
+       await expect(dialog2).toBeHidden();
+ 
+-      // Entry 2: typing a slash command and pressing Enter opens the same
++      // Entry 3: typing a slash command and pressing Enter opens the same
+       // blocked dialog instead of sending.
+       const clear = win.locator(".composer-command-clear");
+       if (await clear.count() > 0) await clear.click();
+@@ -454,6 +473,22 @@
+       await dialog3.getByRole("button", { name: "取消", exact: true }).click();
+       await expect(dialog3).toBeHidden();
+ 
++      // Entry 5: direct message API with a design command while unavailable.
++      const messagesBeforeApi = (await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { messages: unknown[] }).messages.length;
++      const chatRunsBeforeApi = (await listSessionRuns(client, sessionId)).length;
++      const callsBeforeApi = stub.calls();
++      const messageResponse = await rawApi(client, `/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
++        body: { content: "/evolve-design --algorithm puct --no-confirm REQ-02 未就绪 API" },
++      });
++      await win.waitForTimeout(2_500);
++      const messagesAfterApi = (await apiOk(client, `/api/sessions/${encodeURIComponent(sessionId)}`) as { messages: unknown[] }).messages.length;
++      const chatRunsAfterApi = (await listSessionRuns(client, sessionId)).length;
++      if (messageResponse.status < 400) violations.push(`messages endpoint accepted a design while runtime error: ${messageResponse.status}`);
++      if (messagesAfterApi > messagesBeforeApi || chatRunsAfterApi > chatRunsBeforeApi) {
++        violations.push(`design message was stored/started while runtime error (messages ${messagesBeforeApi}->${messagesAfterApi}, runs ${chatRunsBeforeApi}->${chatRunsAfterApi})`);
++      }
++      if (stub.calls() > callsBeforeApi) violations.push(`design message called the model while runtime error (calls ${callsBeforeApi}->${stub.calls()})`);
++
+       // History stays readable while the runtime is down; no runs are written.
+       const runsWhileDown = await api(client, `/api/evolve/runs?sessionId=${encodeURIComponent(sessionId)}`);
+       expect(runsWhileDown.status).toBe(200);
+@@ -502,6 +537,7 @@
+       expect(["succeeded", "stopped", "budget_exhausted"]).toContain(terminal.status);
+       const runs = await listEvolveRuns(client, sessionId);
+       expect(runs.filter((entry) => entry.id === run.id)).toHaveLength(1);
++      expect(violations, violations.join("; ")).toEqual([]);
+       scanSecrets(await win.locator("body").innerText(), [client.apiToken, stub.apiToken]);
+       annotateNote(info, "Installed external-URL mode cannot construct not_initialized/installing; mock E2E-M10-01/03/04 cover those state flows.");
+     } finally {

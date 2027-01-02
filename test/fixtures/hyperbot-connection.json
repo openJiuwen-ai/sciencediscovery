@@ -1,0 +1,9 @@
+{
+  "url": "https://hyperbot.example.test",
+  "token": "science-hyperbot-fixture-token",
+  "modelRoute": "science-text",
+  "model": "fixture-model",
+  "botId": "bot-1",
+  "toolCatalog": { "id": "science-tools", "version": "1" },
+  "unlimitedModelTurns": true
+}

@@ -1,0 +1,936 @@
+/* Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* 933:1123 */
+.messages {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 24px clamp(24px, 5vw, 60px) 8px;
+}
+.message {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: 12px;
+  margin-bottom: 18px;
+  animation: msgIn .25s ease;
+}
+@keyframes msgIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.message .avatar-mini {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 13px;
+  font-weight: 700;
+}
+/* The reader's turn sits on the right, mirroring the assistant's rows. The
+   body is first in the DOM and the grid puts it in the wide column, so the
+   avatar lands on the outer edge without a second markup shape. */
+.message.user {
+  grid-template-columns: minmax(0, 1fr) 32px;
+}
+.message.user .body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.message.user .role { justify-content: flex-end; }
+/* The default picture: a grey silhouette, the way a chat app draws an account
+   with no avatar of its own. */
+.message.user .avatar-mini {
+  background: var(--surface-soft);
+  color: var(--muted-light);
+}
+.message.user .avatar-mini svg {
+  width: 18px;
+  height: 18px;
+}
+.message.assistant .avatar-mini {
+  background: linear-gradient(135deg, var(--primary) 0%, var(--primary-strong) 100%);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.message .body { min-width: 0; }
+.message .role {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.message .text {
+  font-size: 14px;
+  line-height: 1.65;
+  color: var(--text);
+}
+.message .text .msg-list {
+  margin: 8px 0;
+  padding-left: 22px;
+  list-style: disc;
+  color: var(--text-secondary);
+}
+.message .text .msg-list li { margin-bottom: 3px; }
+.message .text code {
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-sunk);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-strong);
+}
+
+/* GFM tables, which the model uses for most of its results. Unstyled until now
+   — a bare `<table>` sizes its columns to their content, so on a narrow
+   workspace panel the right-hand columns fell outside a parent that clips
+   rather than scrolls. `.text` is the shared prose container: the transcript
+   and the panel's Markdown preview both put their Markdown inside one. */
+.md-scroll {
+  max-width: 100%;
+  margin: 10px 0;
+  overflow-x: auto;
+}
+.text table {
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+.text th,
+.text td {
+  padding: 5px 10px;
+  border: 1px solid var(--border-soft);
+  text-align: left;
+  vertical-align: top;
+}
+.text th {
+  background: var(--surface-soft);
+  color: var(--text-strong);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+/* assistant message role row */
+.message .role {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.back-to-new {
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.back-to-new:hover { background: var(--primary-soft); border-color: var(--primary-border-soft); color: var(--primary-strong); }
+
+/* collapsible rows inside assistant message */
+.msg-collapse {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  margin-bottom: 8px;
+}
+.msg-collapse summary {
+  display: grid;
+  grid-template-columns: 22px auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.msg-collapse summary::-webkit-details-marker { display: none; }
+.msg-collapse .collapse-icon {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-size: 11px;
+}
+.msg-collapse.thinking .collapse-icon { background: var(--insight-soft); color: var(--insight-strong); }
+.msg-collapse .collapse-title {
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 650;
+}
+.msg-collapse .collapse-meta {
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: right;
+}
+.msg-collapse .collapse-chev {
+  color: var(--text-faint);
+  font-size: 11px;
+  transition: transform .12s ease;
+}
+.msg-collapse[open] .collapse-chev { transform: rotate(90deg); }
+/* `> summary` keeps a nested fold to its own state: without it, opening a run
+   fold would tell every tool card inside it that it is open too. */
+.msg-collapse[open] > summary .collapse-meta::before { content: attr(data-collapse); }
+.msg-collapse > summary .collapse-meta::before { content: attr(data-expand); }
+/* Live status on a collapsed block: the rules above own 展开/收起, so a running
+   block opts out of the hint to say something truthful instead. This has to
+   come after them — equal specificity, later rule wins. */
+.msg-collapse > summary .collapse-meta.is-live::before { content: none; }
+.msg-collapse .collapse-meta.is-live { color: var(--primary-strong); }
+
+.thinking-list {
+  margin: 0;
+  padding: 4px 18px 12px 36px;
+  list-style: decimal;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+}
+.thinking-list li { margin-bottom: 4px; }
+
+/* ===== the folded run =====
+   One line for everything a run did between the question and its answer, the
+   way a chat client reports a call: the elapsed time is the summary, and the
+   work is one click away. It is the same fold as the thinking block above,
+   because it is the same gesture — the title is just allowed to matter more,
+   since for a finished run this line is all the transcript shows of it. */
+.msg-collapse.run-fold {
+  margin-top: 2px;
+  border-color: var(--border);
+}
+.msg-collapse.run-fold .collapse-icon {
+  background: var(--surface-sunk);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+/* The only moving icon in the transcript: it turns while the model works and
+   gives the box back to a still glyph as soon as the run is waiting or over.
+   The shared `.spinner` is coloured for the composer's page background, so on
+   the sunk tile it needs a stronger pair of its own. */
+.msg-collapse.run-fold .collapse-icon .spinner {
+  width: 12px;
+  height: 12px;
+  border-color: var(--border-strong);
+  border-top-color: var(--primary-strong);
+}
+.msg-collapse.run-fold .collapse-title {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+/* The turns inside it are not sections: the fold's body is one stream, and
+   design.css owns its rhythm (and the single hairline under the summary). */
+
+.collapse-body {
+  padding: 6px 12px 12px;
+  border-top: 1px solid var(--border-soft);
+}
+.collapse-body .kv {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  gap: 8px;
+  align-items: baseline;
+  padding: 4px 0;
+  font-size: 11px;
+}
+.collapse-body .kv-label { color: var(--text-faint); font-weight: 700; }
+
+/* label / value pairs, used by tool inputs and by artifact provenance */
+.kv {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: 12px;
+}
+.kv-label {
+  flex: 0 0 96px;
+  color: var(--text-faint);
+  font-weight: 700;
+}
+.kv code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+.collapse-body code {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  background: var(--surface);
+  padding: 2px 6px;
+  border-radius: 4px;
+  word-break: break-all;
+}
+
+.asst-output { margin-top: 8px; }
+.message.user .text {
+  max-width: min(100%, 560px);
+  background: var(--surface-soft);
+  border-radius: var(--radius-m);
+  padding: 10px 14px;
+}
+
+
+
+/* ── tool calls ─────────────────────────────────────────────────────────────
+   A tool call is a fold in the same family as the thinking block: it sits in
+   the message body, closed by default, and says what happened in its summary.
+   The three states are only distinguished by the icon and the title, so the
+   shape of the transcript does not change when a call fails. */
+.msg-collapse.tool-card {
+  margin: 6px 0;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-m);
+}
+.msg-collapse.tool-card .collapse-icon {
+  background: var(--surface-sunk);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.msg-collapse.tool-card.is-running .collapse-icon {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+.msg-collapse.tool-card.is-failed .collapse-icon {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.msg-collapse.tool-card.is-completed .collapse-icon {
+  background: var(--success-soft);
+  color: var(--success);
+}
+/* The authorization note names the reason a tool ran, so it belongs beside the
+   title rather than in the body the user has to open. */
+.tool-authorized {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border: 1px solid var(--discovery-soft);
+  border-radius: var(--radius-pill);
+  background: var(--discovery-soft);
+  color: var(--discovery-strong);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* The card's own input/result tile lives in design.css, with the rest of the
+   handoff's flat tool styling. */
+.tool-io-note {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: 11.5px;
+}
+
+/* ── permission requests ────────────────────────────────────────────────────
+   Louder than a tool card on purpose: it is the one block in the transcript
+   that is waiting on the person reading it. */
+.permission-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  margin: 8px 0;
+  padding: 12px 14px;
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-m);
+}
+.permission-body { flex: 1 1 auto; min-width: 0; }
+.permission-eyebrow {
+  display: block;
+  color: var(--warning-strong);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.permission-card h4 {
+  margin: 4px 0 6px;
+  color: var(--text-strong);
+  font-size: 14px;
+  font-weight: 600;
+}
+.permission-card code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  word-break: break-all;
+}
+.permission-details summary {
+  margin-top: 6px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.permission-details dl {
+  display: grid;
+  gap: 4px 10px;
+  grid-template-columns: max-content 1fr;
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+.permission-details dt { color: var(--text-faint); font-weight: 700; }
+.permission-details dd { margin: 0; }
+.permission-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Runtime notices ride along in the persisted transcript as a status line
+   rather than a message bubble. They are also where a run states why it
+   stopped, so both the transcript and the run line read from the same rule. */
+.status-strip {
+  padding: 8px 14px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  background: var(--surface-subtle);
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .03em;
+}
+
+/* The span of a run that never produced anything to fold (#1304). It is the
+   same quiet figure the fold's line carries, on its own row, because there is
+   no summary line here to put it on. */
+.run-duration {
+  margin: -4px 0 10px;
+  padding: 0 14px;
+  color: var(--text-faint);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .03em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A single compact card owns both the failure and its supporting evidence. */
+.message.run-failure-row {
+  display: block;
+  margin: 10px 0 20px;
+}
+.run-failure {
+  min-width: 0;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  color: var(--text);
+}
+.run-failure-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--danger);
+}
+.run-failure-icon { flex: 0 0 auto; }
+.run-failure-heading h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.run-failure-summary {
+  margin: 6px 0 0;
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.run-failure-details { margin-top: 10px; }
+.run-failure-details summary {
+  width: fit-content;
+  padding: 4px 0;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.run-failure-details summary:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+.run-failure-diagnostics {
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+}
+.run-failure-code { margin: 0 0 8px; }
+.run-failure-code code {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--surface-sunk);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+/* The gateway's account of the failure, in the reader's language. The raw text
+   below it is the record; this line is what a reader who cannot read that record
+   needs in order to understand what happened. */
+.run-failure-stream-cause {
+  margin: 0 0 8px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.run-failure-diagnostics pre {
+  max-height: 260px;
+  margin: 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* 重试 sits under the reason (#1844): a secondary control, so the reader takes
+ * in what failed and the guidance before reaching for it again. An interrupted
+ * run carries the same control on its divider line. Unknown-event notices use
+ * the same card language, with the warning tone in place of a failure. */
+.unknown-events-card .run-failure-heading { color: var(--warning); }
+.unknown-events-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.unknown-events-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.unknown-events-list code {
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--surface-sunk);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.unknown-events-count,
+.unknown-events-sequence {
+  color: var(--text-hint);
+  font-variant-numeric: tabular-nums;
+}
+.run-failure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.run-failure-retry,
+.run-failure-settings,
+.status-divider-retry,
+.unknown-events-action {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+}
+.run-failure-retry:hover:not(:disabled),
+.run-failure-settings:hover:not(:disabled),
+.status-divider-retry:hover:not(:disabled),
+.unknown-events-action:hover:not(:disabled) { background: var(--surface-hover); }
+.run-failure-retry:disabled,
+.status-divider-retry:disabled,
+.unknown-events-action:disabled { opacity: .5; cursor: default; }
+.run-failure-retry:focus-visible,
+.run-failure-settings:focus-visible,
+.status-divider-retry:focus-visible,
+.unknown-events-action:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.status-divider-actions { display: flex; justify-content: center; margin-top: 6px; }
+
+/* A short note where a body would go: a truncated answer, or a section with
+   nothing in it yet. */
+.workspace-empty {
+  padding: 14px;
+  color: var(--muted);
+  font-size: 12px;
+  text-align: center;
+  letter-spacing: .02em;
+}
+
+/* What one turn produced (#1252). The strip spans the transcript column rather
+   than the answer's text column: these are the turn's files, not a paragraph
+   under its answer, and an indent left a gap that read as a missing column.
+   The cards keep their heading-free look, since the file list above them says
+   what the turn wrote.
+
+   Cards, two to a line, not full-width rows: a row per file reads as a table of
+   contents and pushes the next answer down the page. The `min(100%, 320px)`
+   floor is what fixes the count — the transcript column is about 716px wide at
+   the default window, so two 320px cards and the gap fit and a third does not.
+   On a narrow window the same rule collapses to one column instead of squeezing
+   a name down to two characters. */
+.turn-artifacts {
+  margin: 4px 0 18px;
+  min-width: 0;
+}
+.turn-artifacts-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.turn-artifact {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.turn-artifact:hover:not(:disabled) {
+  border-color: var(--primary-border-soft);
+  background: var(--primary-softer);
+}
+.turn-artifact:focus-visible {
+  outline: none;
+  box-shadow: var(--shadow-glow);
+}
+.turn-artifact:disabled { cursor: default; }
+
+/* The kind's tile. Colour is a second reading of the same fact the glyph says,
+   so it is quiet — a tint, not a badge. */
+.turn-artifact-icon {
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-s);
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+}
+.turn-artifact-icon.is-report,
+.turn-artifact-icon.is-markdown { background: var(--primary-soft); color: var(--primary-strong); }
+.turn-artifact-icon.is-figure { background: var(--discovery-soft); color: var(--discovery-strong); }
+.turn-artifact-icon.is-dataset,
+.turn-artifact-icon.is-structure { background: var(--insight-soft); color: var(--insight-strong); }
+.turn-artifact-icon.is-notebook { background: var(--warning-soft); color: var(--warning-strong); }
+.turn-artifact-icon.is-script { background: var(--success-soft); color: var(--success); }
+.turn-artifact-icon.is-rest { background: none; color: var(--text-faint); }
+
+.turn-artifact-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.turn-artifact-name {
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.turn-artifact-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-faint);
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* The second line can be a sentence the model wrote, which has no natural
+   length: it is cut to the card rather than pushed out of it. */
+.turn-artifact-facts {
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+.turn-artifact-badge {
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--primary-soft);
+  color: var(--primary-strong);
+  font-size: 11px;
+  line-height: 16px;
+}
+/* The overflow tile is the same size as a card but reads as a door, not a file:
+   dashed outline, no tile fill, and it says where it goes. */
+.turn-artifact-rest {
+  border-style: dashed;
+  background: none;
+}
+.turn-artifact-rest:hover:not(:disabled) { background: var(--surface-subtle); }
+
+/* The files a turn wrote that its artifact cards do not show (#1797). The list
+   sits above the cards, spanning the same transcript column. Rows rather than
+   cards: these are the turn's supporting files, and a card each would read as
+   more deliverables than the turn has. */
+.turn-files {
+  margin: 4px 0 10px;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+}
+/* A list of rows that are already the whole row: the UA's markers and indent
+   would put a disc and 40px beside every file. */
+.turn-file-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.turn-file-head,
+.turn-file-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+}
+.turn-file-head:hover:not(:disabled),
+.turn-file-row:hover:not(:disabled) { background: var(--surface-subtle); }
+.turn-file-head:focus-visible,
+.turn-file-row:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.turn-file-head:disabled,
+.turn-file-row:disabled { cursor: default; }
+/* A row lines its path up with the list's own edge, the way a table of contents
+   does, and keeps what it says about the file at the far end. */
+.turn-file-row {
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border);
+}
+.turn-file-text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.turn-file-name,
+.turn-file-path {
+  overflow: hidden;
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.turn-file-name { color: var(--text-strong); font-weight: 500; }
+.turn-file-path { flex: 1 1 auto; min-width: 0; }
+.turn-file-meta {
+  flex: 0 0 auto;
+  color: var(--text-faint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+/* The counts read the way a diff does: green for what the run added, red for
+   what it removed. */
+.turn-file-added { color: var(--success); }
+.turn-file-deleted { color: var(--danger); }
+.turn-file-toggle {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: center;
+  cursor: pointer;
+}
+.turn-file-toggle:hover { background: var(--surface-subtle); }
+.turn-file-toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+
+/* The prose's own files (#1797): an image read from the workspace and a link
+   that opens a file in the panel. The picture is capped so a tall figure does
+   not push the next answer off the screen; the panel is where it is read at
+   its own size. Code blocks render in full, inside a card. */
+.message .text .md-image-button {
+  display: block;
+  max-width: 100%;
+  margin: 10px 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+.message .text .md-image {
+  display: block;
+  max-width: 100%;
+  max-height: 420px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--surface);
+  object-fit: contain;
+}
+.md-image-state {
+  display: inline-block;
+  padding: 2px 6px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-s);
+  color: var(--muted);
+  font-size: 12px;
+}
+.md-image-state.is-error {
+  border-color: var(--danger-border);
+  color: var(--danger);
+}
+.md-file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--primary-strong);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.md-file-link svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 auto;
+}
+
+/* A fenced block: a card whose header names the language and carries the
+   wrapping and copy actions. The body scrolls horizontally until wrapping is
+   asked for, so a long line is never silently cut. */
+.md-code-block {
+  position: relative;
+  margin: 16px 0;
+  border-radius: var(--radius-m);
+  background: var(--surface-subtle);
+}
+.md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px 8px 22px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+.md-code-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-width: 0;
+}
+.md-code-lang {
+  flex: none;
+  overflow: hidden;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.md-code-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.md-code-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.md-code-button:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.md-code-button:focus-visible {
+  outline: 1px solid var(--primary);
+  outline-offset: 2px;
+}
+/* The card's rules have to beat the prose rules that come after them in the
+   cascade: `.text pre` and `.message .text code` in design.css. Both surfaces
+   that draw Markdown (the transcript and the panel's preview) put it in a
+   `.text`, and the transcript adds `.message`, so each gets its own selector. */
+.text .md-code-block pre,
+.message .text .md-code-block pre {
+  margin: 0;
+  padding: 6px 22px 20px;
+  border: 0;
+  border-radius: 0;
+  overflow-x: auto;
+  background: none;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre;
+  word-break: normal;
+}
+.text .md-code-block pre code,
+.message .text .md-code-block pre code {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+.text .md-code-block.is-wrapped pre,
+.message .text .md-code-block.is-wrapped pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

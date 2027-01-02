@@ -1,0 +1,35 @@
+import { createTest } from "../../../test/support/tagged/compat.mjs";
+const { test } = createTest(import.meta.url, { tags: ["category:st", "swarm:required", "model:mock", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
+import assert from "node:assert/strict";
+import { mkdir, rename, rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { PermissionRequest, SessionRunEvent, RunStreamEvent } from "@sciencediscovery/schema";
+import { nativeArtifactFixture } from "./native-artifact.fixture.js";
+
+test("R2-HTTP-RUN-001 retry repairs a genuinely failed resolution append without granting twice or duplicating durable replay", async context => {
+  const f = await nativeArtifactFixture(context);
+  const run = await f.start("Complete the owned permission timeline."); assert.equal((await f.settle(run)).status, "completed");
+  const created = await f.api.json(`/api/sessions/${f.sessionId}/permission-requests`, { action: "artifact_download", executionId: run.id, resource: "artifact:owned-paper:pdf", summary: "Download owned paper" }, "POST");
+  assert.equal(created.status, 201); const permission = (await created.json() as { request: PermissionRequest }).request; assert.ok(permission);
+  const events = async () => await (await f.api.request(`/api/sessions/${f.sessionId}/runs/${run.id}/events`)).json() as SessionRunEvent[];
+  const resolutions = (rows: SessionRunEvent[]) => rows.filter(row => row.event.type === "permission.resolved" && row.event.request.id === permission.id);
+  assert.equal(resolutions(await events()).length, 0);
+  const path = join(f.api.root, "run-events", f.sessionId, run.id, "main.jsonl"); const backup = `${path}.owned-backup`;
+  await rename(path, backup); await mkdir(path);
+  let restored = false;
+  context.after(async () => { if (!restored) { await rm(path, { recursive: true, force: true }); await rename(backup, path); } });
+  const decide = () => f.api.json(`/api/permission-requests/${permission.id}/decision`, { decision: "allow_once" }, "POST");
+  const first = await decide(); assert.equal(first.status, 200, await first.clone().text());
+  await rm(path, { recursive: true }); await rename(backup, path); restored = true;
+  assert.equal(resolutions(await events()).length, 0, "the first filesystem append actually failed");
+  const grantsBefore = await (await f.api.request(`/api/sessions/${f.sessionId}/permission-authorizations`)).json();
+  const retried = await decide(); assert.equal(retried.status, 409);
+  const retryBody = await retried.json() as { code: string; details: { request: PermissionRequest } }; assert.equal(retryBody.code, "PERMISSION_ALREADY_RESOLVED"); assert.equal(retryBody.details.request.state, "allowed");
+  const repaired = await events(); assert.equal(resolutions(repaired).length, 1);
+  assert.equal((await decide()).status, 409); assert.equal(resolutions(await events()).length, 1);
+  assert.deepEqual(await (await f.api.request(`/api/sessions/${f.sessionId}/permission-authorizations`)).json(), grantsBefore);
+  const stream = await f.api.request(`/api/sessions/${f.sessionId}/runs/${run.id}/events`, { headers: { accept: "text/event-stream" } }); assert.equal(stream.status, 200);
+  const replay = await stream.text();
+  const records = replay.split("\n").filter(line => line.startsWith("data:")).map(line => JSON.parse(line.slice(5)) as RunStreamEvent);
+  assert.equal(records.filter(event => event.type === "permission.resolved" && event.request.id === permission.id).length, 1);
+});

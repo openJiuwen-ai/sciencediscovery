@@ -1,0 +1,28 @@
+{
+  "packages": [
+    {
+      "service": "gateway",
+      "module": "sciencediscovery_gateway",
+      "dist": "sciencediscovery-gateway",
+      "backends": ["hyperbot", "jiuwenswarm"]
+    },
+    {
+      "service": "memory-graph",
+      "module": "sciencediscovery_memory_graph",
+      "dist": "sciencediscovery-memory-graph",
+      "backends": ["hyperbot", "jiuwenswarm"]
+    },
+    {
+      "service": "evolve",
+      "module": "sciencediscovery_evolve",
+      "dist": "sciencediscovery-evolve",
+      "backends": ["hyperbot", "jiuwenswarm"]
+    },
+    {
+      "service": "adapter",
+      "module": "sciencediscovery_adapter",
+      "dist": "sciencediscovery-adapter",
+      "backends": ["jiuwenswarm"]
+    }
+  ]
+}

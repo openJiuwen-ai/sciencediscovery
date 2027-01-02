@@ -1,0 +1,262 @@
+# Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+name: Linux external ST
+
+on:
+  workflow_call:
+    secrets:
+      RUNNER_PROBE_TOKEN:
+        description: "Optional read-only token used by the hosted probe job to query self-hosted runners"
+        required: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  probe:
+    name: Probe external ST runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      runner: ${{ steps.probe.outputs.runner }}
+      self_hosted: ${{ steps.probe.outputs.self_hosted }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .ci
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+      - id: probe
+        env:
+          RUNNER_PROBE_TOKEN: ${{ secrets.RUNNER_PROBE_TOKEN || github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+
+          // The availability probe is disabled repo-wide: standard and sdk run on
+          // the self-hosted heavy pool with no hosted fallback.
+          const useSelfHosted = true;
+          const runner = ['Linux', 'X64', 'sciencediscovery'];
+          console.log(`external-st runner: self-hosted heavy pool (no hosted fallback) -> ${JSON.stringify(runner)}`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `runner=${JSON.stringify(runner)}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT, `self_hosted=${useSelfHosted}\n`);
+          NODE
+
+  st-external:
+    name: Linux external ST (${{ matrix.fixture }})
+    needs: probe
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag') }}
+    # Ubuntu 26.04's hosted image denies the OpenSSH preauth chroot inside
+    # Bubblewrap. Keep the isolated SSH fixture on 24.04 without changing AppArmor;
+    # standard and sdk run on the self-hosted heavy pool with no hosted fallback.
+    runs-on: ${{ matrix.fixture == 'privileged' && 'ubuntu-24.04' || fromJSON(needs.probe.outputs.runner || '"ubuntu-latest"') }}
+    timeout-minutes: 120
+    env:
+      SCIENCE_AGENT_PYPI_INDEX: https://pypi.org/simple
+    strategy:
+      fail-fast: false
+      matrix:
+        fixture: [standard, sdk, privileged]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: ${{ (matrix.fixture == 'privileged' || needs.probe.outputs.self_hosted != 'true') && 'pnpm' || '' }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: ${{ matrix.fixture == 'privileged' || needs.probe.outputs.self_hosted != 'true' }}
+      - uses: actions/setup-java@v4
+        if: matrix.fixture == 'standard'
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Provision Linux system test fixtures
+        env:
+          ST_FIXTURE: ${{ matrix.fixture }}
+          # Self-hosted fixtures reuse the pinned micromamba package from the
+          # persistent local cache volume instead of downloading it again.
+          BINARY_CACHE_DIR: ${{ matrix.fixture == 'privileged' && format('{0}/binary-cache', runner.temp) || '/ci-cache/binary-cache' }}
+        run: |
+          if [[ "$ST_FIXTURE" == privileged ]]; then
+            packages=(bubblewrap openssh-server)
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends "${packages[@]}"
+            if ! bwrap --ro-bind / / --dev /dev true; then
+              sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+            fi
+          elif ! bwrap --unshare-user --ro-bind / / --dev /dev true 2>/dev/null; then
+            sudo apt-get update
+            sudo apt-get install --yes --no-install-recommends bubblewrap
+            sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+          fi
+          bwrap --ro-bind / / --dev /dev true
+          node scripts/fetch-managed-micromamba.mjs --arch x64 --output "$RUNNER_TEMP/st-micromamba"
+          uv python install 3.12
+          {
+            echo "SCIENCE_AGENT_TEST_SEA_NODE=$(command -v node)"
+            echo "SCIENCE_AGENT_TEST_MICROMAMBA=$RUNNER_TEMP/st-micromamba"
+            echo "SCIENCE_AGENT_TEST_UV=$(command -v uv)"
+            echo "SCIENCE_AGENT_TEST_PYTHON=$(uv python find --managed-python 3.12)"
+          } >> "$GITHUB_ENV"
+      - name: Provision the isolated Python and Neo4j fixtures
+        if: matrix.fixture == 'standard'
+        env:
+          SD_CI_CACHE_DIR: /ci-cache
+        run: |
+          uv venv --python 3.11 "$RUNNER_TEMP/st-antibody"
+          uv pip install --python "$RUNNER_TEMP/st-antibody/bin/python" -r skills/antibody-design/requirements.txt
+          bash .ci/use-local-neo4j-cache.sh
+          {
+            # This shard selects only R2-PY-025 from the scientific CLI suite.
+            # Its stdlib driver invokes the pinned antibody interpreter below.
+            echo "SCIENCE_ST_PYTHON=$SCIENCE_AGENT_TEST_PYTHON"
+            echo "SCIENCE_ST_ANTIBODY_PYTHON=$RUNNER_TEMP/st-antibody/bin/python"
+            echo "SCIENCE_ST_JAVA_HOME=$JAVA_HOME"
+          } >> "$GITHUB_ENV"
+      - name: Use local JiuwenSwarm cache
+        if: ${{ matrix.fixture == 'standard' && needs.probe.outputs.self_hosted == 'true' }}
+        env:
+          CI_SWARM_CACHE_KEY: ${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+        run: bash .ci/use-local-swarm-cache.sh
+      - name: Cache the pinned Swarm SDK
+        if: ${{ matrix.fixture != 'standard' || needs.probe.outputs.self_hosted != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/st-jiuwenswarm/src
+          key: jiuwenswarm-ext-${{ matrix.fixture }}-${{ runner.os }}-${{ hashFiles('scripts/jiuwenswarm.sh', 'scripts/swarm-patches.py', 'jiuwen_swarm/patches/**') }}
+      - name: Provision the pinned Swarm SDK
+        env:
+          SCIENCE_AGENT_JIUWENSWARM_OVERRIDES: "1"
+          JIUWENSWARM_SRC: ${{ env.JIUWENSWARM_SRC || format('{0}/st-jiuwenswarm/src', runner.temp) }}
+          JIUWENSWARM_HOME: ${{ runner.temp }}/st-external-runtime/with-jiuwenswarm/home
+        run: |
+          if [[ "${{ matrix.fixture }}" != standard || "${{ needs.probe.outputs.self_hosted }}" != true ]]; then
+            bash scripts/jiuwenswarm.sh setup
+          fi
+          echo "JIUWENSWARM_SRC=$JIUWENSWARM_SRC" >> "$GITHUB_ENV"
+          echo "SCIENCE_AGENT_TEST_SWARM_PYTHON=$JIUWENSWARM_SRC/.venv/bin/python" >> "$GITHUB_ENV"
+          echo "SCIENCE_ST_SWARM_PYTHON=$JIUWENSWARM_SRC/.venv/bin/python" >> "$GITHUB_ENV"
+      - name: Prepare the tagged ST workspace
+        run: >-
+          node test/support/tagged/shared.mjs prepare --category st
+          --output .ci-results/st-external
+      - name: Seed the SSH fixture's Conda cache
+        if: matrix.fixture == 'privileged'
+        run: |
+          conda_root=$(mktemp -d /tmp/sd-st-conda.XXXXXX)
+          chmod 0755 "$conda_root"
+          node --input-type=module -e '
+            import { starterPackages } from "./services/runner/dist/platform/index.js";
+            console.log(starterPackages("python").join("\n"));
+          ' > "$conda_root/starter-packages"
+          mapfile -t packages < "$conda_root/starter-packages"
+          MAMBA_ROOT_PREFIX="$conda_root" "$SCIENCE_AGENT_TEST_MICROMAMBA" --no-rc create \
+            --yes --download-only --strict-channel-priority --override-channels \
+            --prefix "$conda_root/seed" --channel conda-forge "${packages[@]}"
+          # The offline solver indexes a flat package cache. Keep the seed
+          # files in place and give the isolated Runner a flat view of them.
+          python3 - "$conda_root" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+
+          root = Path(sys.argv[1])
+          offline = root / "offline"
+          offline.mkdir()
+          urls = []
+          for record in sorted((root / "pkgs").rglob("repodata_record.json")):
+              package = json.loads(record.read_text())
+              directory = record.parent.parent
+              archive = directory.parent / package["fn"]
+              (offline / directory.name).symlink_to(directory, target_is_directory=True)
+              (offline / archive.name).hardlink_to(archive)
+              urls.append(package["url"])
+          if not urls:
+              raise SystemExit("The Conda fixture downloaded no packages")
+          (offline / "urls.txt").write_text("\n".join(urls) + "\n")
+          PY
+          sudo chown -hR 1000:1000 "$conda_root/pkgs" "$conda_root/offline"
+          echo "SCIENCE_AGENT_TEST_CONDA_CACHE=$conda_root/offline" >> "$GITHUB_ENV"
+      - name: Cache the online Conda starter packages
+        if: matrix.fixture == 'standard'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/st-starter-pkgs
+          key: st-starter-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.ci/prepare-starter-conda.py', 'services/runner/src/platform/types.ts', 'services/runner/src/platform/posix.ts', 'services/runner/src/micromamba-releases.json') }}
+      - name: Verify offline starter packages for the real kernel cleanup test
+        if: matrix.fixture == 'standard'
+        id: kernel-conda
+        run: python3 .ci/prepare-starter-conda.py kernel
+      - name: Run Linux external ST
+        env:
+          SCIENCE_AGENT_TEST_KERNEL_CACHE: ${{ steps.kernel-conda.outputs.cache }}
+          SCIENCE_AGENT_BOUNDARY_TRACE: ${{ matrix.fixture == 'standard' && '1' || '0' }}
+          SCIENCE_AGENT_TEST_STARTER_CACHE: ${{ matrix.fixture == 'standard' && format('{0}/st-starter-pkgs', runner.temp) || '' }}
+          CI_RUNTIME_DIR: ${{ runner.temp }}/st-external-runtime
+          CI_E2E_PREPARED: "1"
+          ST_FIXTURE: ${{ matrix.fixture }}
+        run: |
+          args=(--category st --tier l2 --status external --os linux --arch amd64
+                --npu none --model none --model mock --judge none --output .ci-results/st-external)
+          if [[ "$ST_FIXTURE" == privileged ]]; then
+            # fanotify, ptrace, and the private OpenSSH namespace need real
+            # kernel capabilities. Only this shard runs with elevated privileges.
+            sudo --non-interactive -- env "PATH=$PATH" \
+              "GIT_CONFIG_COUNT=2" "GIT_CONFIG_KEY_0=safe.directory" "GIT_CONFIG_VALUE_0=$GITHUB_WORKSPACE" \
+              "GIT_CONFIG_KEY_1=safe.directory" "GIT_CONFIG_VALUE_1=$JIUWENSWARM_SRC" \
+              "CI_E2E_PREPARED=$CI_E2E_PREPARED" "CI_RUNTIME_DIR=$CI_RUNTIME_DIR" \
+              "JIUWENSWARM_SRC=$JIUWENSWARM_SRC" \
+              "SCIENCE_AGENT_TEST_SEA_NODE=$SCIENCE_AGENT_TEST_SEA_NODE" \
+              "SCIENCE_AGENT_TEST_MICROMAMBA=$SCIENCE_AGENT_TEST_MICROMAMBA" \
+              "SCIENCE_AGENT_TEST_CONDA_CACHE=$SCIENCE_AGENT_TEST_CONDA_CACHE" \
+              "SCIENCE_AGENT_PYPI_INDEX=${SCIENCE_AGENT_PYPI_INDEX:-}" \
+              node test/support/tagged/shared.mjs run "${args[@]}" --fixture privileged
+          elif [[ "$ST_FIXTURE" == sdk ]]; then
+            node test/support/tagged/shared.mjs run "${args[@]}" --fixture sdk
+          else
+            node test/support/tagged/shared.mjs run "${args[@]}" \
+              --fixture standard --fixture research --fixture literature --fixture governed
+          fi
+      - name: Check external ST execution evidence
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const result = JSON.parse(readFileSync('.ci-results/st-external/summary.json', 'utf8'));
+          assert.ok(result.planned > 0, 'external ST selection must collect at least one identity');
+          assert.equal(result.passed, result.planned);
+          NODE
+      - name: Upload Linux external ST evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: st-external-results-${{ matrix.fixture }}
+          path: |
+            .ci-results/st-external
+            ${{ runner.temp }}/st-external-runtime/with-jiuwenswarm/jiuwenswarm-test.log
+            ${{ runner.temp }}/st-external-runtime/swarm/*/with-jiuwenswarm/jiuwenswarm-test.log
+            ${{ runner.temp }}/st-external-runtime/swarm/*/home/jiuwenswarm-*.log
+          include-hidden-files: true
+          if-no-files-found: warn

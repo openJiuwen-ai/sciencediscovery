@@ -1,0 +1,7258 @@
+/* Copyright (C) 2026-2026 Huawei Technologies Co., Ltd
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/* ============================================================================
+   The handoff, in one place
+
+   Every measurement below is taken from the Pixso frames in
+   /home/huyingtong/huyingtong/main: a 1920x1080 canvas with a 72px rail, a
+   296px sidebar, a 68px header, an 816px conversation column and a 24px
+   composer radius. The app is responsive where the handoff is fixed, but the
+   type scale, radii and neutrals are the handoff's.
+   ============================================================================ */
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: #f5f5f5;
+  color: #191919;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  margin: 0;
+  font-weight: 600;
+}
+
+button {
+  color: inherit;
+}
+
+input,
+textarea,
+select {
+  color: #191919;
+  font: inherit;
+}
+
+/* ── shell ────────────────────────────────────────────────────────────────────── */
+
+.app-shell {
+  display: flex;
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  background: #f5f5f5;
+}
+
+.app-shell.is-resizing,
+body.is-resizing {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.rail {
+  width: var(--d-rail);
+  flex: 0 0 var(--d-rail);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 20px 8px 18px;
+  min-height: 0;
+  background: #f5f5f5;
+  z-index: 3;
+}
+
+/* The application mark: transparent artwork, so the rail draws the mark itself
+   rather than a tile around a glyph. 128px is four times the 32px it is shown
+   at, which keeps the gradient smooth on a retina screen. */
+.rail-logo {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  margin: 0 0 20px;
+  border-radius: 8px;
+  background: url("../assets/brand/app-mark.png") center / 32px 32px no-repeat;
+}
+
+.rail-nav {
+  width: 56px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.rail-item {
+  width: 56px;
+  height: 48px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 0;
+  border-radius: 8px;
+  color: #191919;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
+}
+
+.rail-item svg {
+  width: 17px;
+  height: 17px;
+}
+
+.rail-item:hover {
+  background: rgba(25, 25, 25, 0.04);
+}
+
+.rail-item.is-active {
+  background: #e6e6e6;
+}
+
+/* 用户 sits at the bottom of the rail, below the navigation group. Its avatar
+   is the whole entry, sized and placed to share the sidebar footer's centre
+   line with the star and feedback pills. */
+.rail-foot {
+  width: 48px;
+  margin-top: auto;
+  padding-top: 8px;
+  padding-bottom: 2px;
+  display: flex;
+  justify-content: center;
+}
+
+.rail-user {
+  width: 32px;
+  height: 28px;
+  gap: 0;
+}
+
+/* The avatar alone is the entry; the title carries the name for hover. */
+.rail-user-avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: #e3e3e3;
+  color: #191919;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.rail-user-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.rail-user-avatar svg { width: 13px; height: 13px; }
+
+.rail-user-avatar.is-guest { color: #9b9b9b; }
+
+/* ── sidebars ─────────────────────────────────────────────────────────────────── */
+
+/* The task column's width is the value `App` publishes on the shell, because
+   the panel's budget and the full-screen inset are arithmetic on the same
+   number. `position: relative` is what the splitter inside it is positioned
+   against; the shell does not scroll, so nothing is lost by not being sticky. */
+.sidebar {
+  width: var(--d-sidebar, 296px);
+  flex: 0 0 var(--d-sidebar, 296px);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 16px 18px;
+  background: #f5f5f5;
+  /* The column has no line on its right edge. The shell separates it from the
+     white card by a 6px gutter of body background (`.main-area`'s own left
+     margin, `PANEL_SHELL_GUTTER`), so a border here would be drawn inside that
+     gutter with the same colour on both sides. `shell.css`'s
+     `border-right: 1px solid var(--border)` is what used to paint it. */
+  border-right: 0;
+}
+
+/* The two side columns that are not the task column keep the fixed width. */
+.settings-side,
+.artifacts-side {
+  width: 296px;
+  flex: 0 0 296px;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0 16px 18px;
+  background: #f5f5f5;
+}
+
+/* The task column's splitter sits inside its own right edge: the column clips
+   its overflow, so the handle itself stays inside it. Six pixels is the whole
+   hot zone; the line it draws on hover or focus is two. It is a real focus
+   stop, so a keyboard user can reach the width too. */
+.sidebar-splitter {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 6px;
+  z-index: 5;
+  cursor: col-resize;
+  background: transparent;
+}
+
+/* The line marks the boundary the eye sees — the white card's left edge, one
+   `PANEL_SHELL_GUTTER` (6px) after the column — not the column's own inner
+   edge, which is 6px short of it. `.sidebar` clips its overflow, so a paint
+   pinned inside it could not reach the gutter; `position: fixed` is outside
+   that clip. The x is the rail, the rendered column width `App` publishes as
+   `--d-sidebar`, and the gutter, with the 2px line straddling it. */
+.sidebar-splitter::after {
+  content: "";
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--d-rail, 72px) + var(--d-sidebar, 296px) + 5px);
+  width: 2px;
+  background: transparent;
+  /* The paint sits where the pointer is no longer over the handle; letting the
+     box take hits would widen the 6px hot zone into the card. */
+  pointer-events: none;
+}
+
+.sidebar-splitter:hover::after,
+.sidebar-splitter:focus-visible::after,
+body.is-resizing-sidebar .sidebar-splitter::after {
+  background: var(--primary, #2563eb);
+}
+
+.sidebar-splitter:focus-visible { outline: none; }
+
+.app-shell > .sidebar { gap: 0; }
+
+/* The narrow-screen session drawer (#2205). Below 820px the responsive rule
+   later in this file removes the column, so the only way to the session list
+   is this overlay: the rail stays visible and usable, the scrim covers the
+   page beside it, and the aside itself sits above the scrim but below search
+   (60), modal scrims (80), the full-screen panel (380) and settings (1200).
+   `.sidebar.is-drawer` has higher specificity than the plain `.sidebar`
+   rules in the 820px and 720px media queries, so those still hide the column
+   while no drawer is open. */
+.sidebar-drawer-scrim {
+  position: fixed;
+  inset: 0 0 0 var(--d-rail, 72px);
+  z-index: 55;
+  background: rgba(25, 25, 25, 0.28);
+}
+
+.sidebar.is-drawer {
+  position: fixed;
+  top: 0;
+  bottom: 0;
+  left: var(--d-rail, 72px);
+  z-index: 56;
+  width: min(var(--d-sidebar, 296px), calc(100vw - var(--d-rail, 72px)));
+  flex: 0 0 auto;
+  display: flex;
+  background: #f5f5f5;
+  box-shadow: 0 12px 36px rgba(25, 25, 25, 0.18);
+  outline: none;
+}
+
+.sidebar.is-drawer .sidebar-splitter {
+  display: none;
+}
+
+.side-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--d-head);
+  padding: 0 8px 0 12px;
+  flex: 0 0 var(--d-head);
+}
+
+.side-title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.side-toggle.icon-btn,
+.bar-icon-button,
+.panel-icon-button {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: #4d4d4d;
+  background: transparent;
+}
+
+.side-toggle.icon-btn:hover,
+.bar-icon-button:hover,
+.panel-icon-button:hover {
+  background: #e8e8e8;
+  color: #191919;
+}
+
+.side-new,
+.side-row {
+  position: relative;
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border-radius: 12px;
+  color: #191919;
+  font-size: 14px;
+  text-align: left;
+}
+
+.side-new:hover,
+.side-row:hover {
+  background: rgba(25, 25, 25, 0.04);
+}
+
+.side-new {
+  margin-top: 2px;
+}
+
+.side-new img,
+.side-new svg,
+.side-project-toggle svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  color: #4d4d4d;
+}
+
+/* 项目 and 会话 head the rows they name, so they take those rows' 14px — but not
+   their weight. The heading is a quiet caption over the list, not a bolder copy
+   of it: the eye should land on the Project and Session names first, which is
+   also why the colour stays the muted grey.
+   The top band stays 16px rather than 24px: it was the largest blank above the
+   rows and pushed sessions off the first screen (#2133). The action group above
+   keeps its own 2px gap; do not widen that group to compensate. */
+.side-label {
+  padding: 16px 12px 8px;
+  color: var(--text-hint);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1;
+}
+
+/* The 新建项目 control is the same 16px / 1.8 stroke `+` as the other add
+   buttons in the column (the New Task button above and a Project row's own
+   `+`), so the three read as one control drawn three times. It waits out of the
+   way until the heading is pointed at. `opacity` rather than `display: none`
+   keeps the row's height steady and keeps the button in the tab order: a
+   `display: none` control cannot be focused, so the keyboard would lose it
+   entirely. `:focus-within` is what keeps it reachable without a mouse —
+   tabbing onto the row reveals the button, exactly as the pointer does. */
+.side-label-row .side-mini-button.is-add {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+/* 项目's 新建项目 `+` waits out of the way until the heading is pointed at, so
+   the label reads as a label and the control is not one more thing competing
+   with the Project names under it. */
+.side-label-row:hover .side-mini-button.is-add {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.side-label-row:focus-within .side-mini-button.is-add {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* The button itself, when it is the focused element: keyboard focus must show
+   it even if the row's own `:focus-within` is the only other path. */
+.side-label-row .side-mini-button.is-add:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.side-label-spaced {
+  padding-top: 16px;
+}
+
+.side-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+
+.side-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.side-scroll::-webkit-scrollbar-thumb {
+  border-radius: 3px;
+  background: #dedede;
+}
+
+.side-project {
+  padding: 0 12px;
+  gap: 10px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.side-project-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.side-project-toggle .label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A folded Project states its own rule — the newest six are shown — on a
+   quiet line above the page, so the size of the cut is visible before the
+   reader presses anything. It is a caption, not a row: it must not compete
+   with the Project's name or its `+`/`⋯` in the row above. Its text stands on
+   the Session guide below it (38px), like the names it describes. */
+.side-project-rule {
+  padding: 2px 12px 4px 38px;
+  color: var(--text-hint);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* A Project row carries a `+` and a `⋯` beside its toggle. The toggle keeps
+   `width: 100%` everywhere else, so only here is it made shrinkable: `flex: 1`
+   shares the row with the actions, and `min-width: 0` lets it fall below the
+   name's own width. Without it a button's automatic minimum size is the whole
+   name, so a long name refused to ellipsize and pushed the actions off the row
+   — invisible, because the column clips its horizontal overflow. */
+.side-row.side-project {
+  padding-right: 8px;
+}
+
+.side-row.side-project .side-project-toggle {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+/* The open Session's Project is marked with a quiet edge, never a full-row
+   fill: the Session row below it is the one selected, and two grey fills read as
+   two selected rows (#2166). The 2px rule also survives the fold, so a collapsed
+   Project still says which one the open conversation belongs to. */
+.side-row.side-project.is-active {
+  background: transparent;
+}
+
+.side-row.side-project.is-active::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 2px;
+  width: 2px;
+  border-radius: 1px;
+  background: #191919;
+}
+
+/* The rule above outranks `.side-row:hover` on specificity, so the active fold
+   restates its own hover state: the pointer still gets feedback without the
+   rest fill turning the project row back into a second selected surface. */
+.side-row.side-project.is-active:hover {
+  background: rgba(25, 25, 25, 0.04);
+}
+
+.side-row.side-project.is-active .side-project-toggle svg {
+  color: #191919;
+}
+
+.side-row.side-project.is-active .side-project-toggle .label {
+  color: #000;
+  font-weight: 600;
+}
+
+/* A row's actions — a Project's 在项目中新建会话 `+` and `⋯`, a Session's `⋯` —
+   stand beside the name only while the row is under the pointer or holds
+   keyboard focus. They float over the row's right end rather than holding width
+   in it, so a long Project or Session name keeps its full width whether or not
+   the pointer is there, and the name no longer re-truncates as the pointer
+   enters.
+
+   Hidden with `opacity` and not with `display`/`visibility`: a button that is
+   not rendered cannot be reached with Tab, so hiding that way would leave the
+   keyboard no way to start a session inside a Project or open its menu.
+   `pointer-events: none` while invisible keeps an unseen button from catching a
+   click; it does not take the button out of the tab order. */
+.side-row.side-project .side-actions,
+.side-row.side-sub .side-actions {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  display: flex;
+  gap: 2px;
+  border-radius: 6px;
+  /* The strip floats over the row it belongs to and must not paint the row's
+   * own fill a second time: on an active Project that doubled the tint (#1709). */
+  background: transparent;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.side-row.side-project:hover .side-actions,
+.side-row.side-project:focus-within .side-actions,
+.side-row.side-sub:hover .side-actions,
+.side-row.side-sub:focus-within .side-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* The strip floats over the name's tail, so on the same reveal that band of the
+   name has to get out from under it: a Project's toggle ends 8px from the row's
+   right edge while the strip — two 26px buttons and a 2px gap, 4px in — starts
+   58px in, so the last 50px of the name lie beneath the `+` and `⋯`. Fading
+   those 50px (with a 10px lead-in) keeps the glyphs from reading through two
+   transparent buttons.
+
+   A mask and not a `padding-right`: masking paints no differently laid out
+   text, so the ellipsis the name was already showing does not jump as the
+   pointer arrives. `-webkit-mask-image` is the same declaration for the
+   WebViews this desktop build still ships in. */
+.side-row.side-project:hover .side-project-toggle .label,
+.side-row.side-project:focus-within .side-project-toggle .label {
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 60px), transparent calc(100% - 50px));
+  mask-image: linear-gradient(to right, #000 calc(100% - 60px), transparent calc(100% - 50px));
+}
+
+
+
+/* A section label with an action on its right: 项目 and its 新建项目 button. */
+.side-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.side-row.side-sub {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 8px 0 0;
+}
+
+/* Sessions outside a Project sit at the column's own indent: there is no fold
+   above them to indent under. */
+.side-flat .side-session,
+.side-flat .side-more {
+  padding-left: 12px;
+}
+
+/* A Project's name stands at 12px row inset + the 16px folder + the toggle's
+   10px gap, and its child Sessions stand on that same guide (38px), so the
+   names read as one column with the folder hanging to the left of it. The rows
+   stopped at 32px, which put every Session name 6px to the left of the Project
+   it belongs to — measured on the rendered column, not read off these numbers
+   (#2213). Sessions outside a Project keep the column's own 12px indent. */
+.side-session {
+  flex: 1;
+  min-width: 0;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px 0 38px;
+  border-radius: 8px;
+  font-size: 14px;
+  color: #4d4d4d;
+  text-align: left;
+}
+
+.side-session-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.side-row.side-sub.is-active {
+  background: #e8e8e8;
+}
+
+.side-row.side-sub.is-active .side-session {
+  color: #191919;
+}
+
+/* The session row's own `⋯` is revealed by the shared rule above, on hover or
+   keyboard focus, for the active Session as much as any other: being active
+   says which conversation the column is on, not that its menu stays out. */
+
+.side-mini-button {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  color: #777;
+  font-size: 14px;
+}
+
+.side-mini-button:hover {
+  /* The colour change is what says hovered; a fill of its own would sit on top
+   * of the row's fill and read as another level (#1709). */
+  color: #191919;
+}
+
+.side-session-time {
+  flex: 0 0 auto;
+  color: var(--text-hint);
+  font-size: 12px;
+  white-space: nowrap;
+  transition: opacity 0.12s ease;
+}
+
+/* The `⋯` takes the time's place while the row is pointed at, rather than
+   sitting on top of it: the row has one line, and the control is what the
+   pointer came for. */
+.side-row.side-sub:hover .side-session-time,
+.side-row.side-sub:focus-within .side-session-time {
+  opacity: 0;
+}
+
+/* A device without a hover capability has no pointer to wait for, so the
+   controls it could never summon are simply shown: the first tap then lands on
+   the control the reader can see, instead of only opening the row under it.
+   Showing them is only half of it. The room that keeps them off the text is
+   made in the `:hover`/`:focus-within` rules above, which a device without a
+   pointer never reaches, so the same room has to be made here once: otherwise
+   the name's tail is painted under the `+`/`⋯`, and a Session's clock under its
+   `⋯`, on exactly the devices that cannot move them out of the way. Here there
+   is no transition to keep steady, so the room is held rather than animated. */
+@media (hover: none) {
+  .side-label-row .side-mini-button.is-add,
+  .side-row.side-project .side-actions,
+  .side-row.side-sub .side-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* The Project strip floats over the name's tail here too, so that band of the
+     name fades the way it does under a pointer. */
+  .side-row.side-project .side-project-toggle .label {
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 60px), transparent calc(100% - 50px));
+    mask-image: linear-gradient(to right, #000 calc(100% - 60px), transparent calc(100% - 50px));
+  }
+
+  /* A Session row gives back the width the `⋯` sits on: the row's own 12px plus
+     34px, so the clock ends before the strip starts instead of running under
+     it. Measured on both an active row (the strip paints its own background)
+     and a quiet one (the ellipsis paints over the digits). */
+  .side-row.side-sub {
+    padding-right: 46px;
+  }
+}
+
+.side-spinner {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1.5px solid #c9c9c9;
+  border-top-color: #191919;
+  animation: d-spin 0.9s linear infinite;
+}
+
+/* Waiting for an authorization must be distinguishable from a turn that is
+   executing: a filled amber mark, not the turning ring. */
+.side-run-indicator {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.side-run-blocked {
+  background: #b45309;
+  color: #fff;
+}
+
+/* A queued run is a waiting state, not an action: a static hollow ring. */
+.side-run-queued {
+  border: 1.5px solid #b8b8b8;
+  background: transparent;
+}
+
+/* A reader who asked for reduced motion still needs to see that the run is
+   going: the ring stops turning and gains a solid centre, rather than turning
+   into an empty placeholder. */
+@media (prefers-reduced-motion: reduce) {
+  .side-spinner {
+    animation: none;
+    border-color: #191919;
+  }
+
+  .side-spinner::after {
+    content: "";
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #191919;
+  }
+}
+
+.side-rename-input {
+  width: 100%;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--primary);
+  border-radius: 5px;
+  background: #fff;
+  font-size: 14px;
+}
+
+.side-empty {
+  padding: 8px 12px;
+  color: var(--text-hint);
+  font-size: 13px;
+}
+
+/* The count of Sessions still folded away is one of the rows it closes, so it
+   stands on the same guide as their names (38px). */
+.side-more {
+  width: 100%;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  padding: 0 12px 0 38px;
+  border-radius: 12px;
+  color: var(--text-hint);
+  font-size: 13px;
+  /* The count is the point of this row: keep it on one line rather than
+     wrapping a second line out of a 34px row. */
+  white-space: nowrap;
+  text-align: left;
+}
+
+.side-more:hover {
+  background: rgba(25, 25, 25, 0.04);
+  color: #191919;
+}
+
+/* The repository's star pill, pinned to the column's bottom corner. */
+.side-star {
+  flex: 0 0 auto;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 7px 12px;
+  border: 1px solid #e3e3e3;
+  border-radius: 12px;
+  background: #fff;
+  color: #6b6b6b;
+  font-size: 12px;
+  line-height: 1;
+  text-decoration: none;
+}
+
+.side-star:hover {
+  border-color: #d4d4d4;
+  background: #fafafa;
+  color: #191919;
+}
+
+.side-star svg {
+  flex: 0 0 auto;
+}
+
+.side-star .side-star-count {
+  color: #191919;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+/* ── the task column ──────────────────────────────────────────────────────────── */
+
+.main-area {
+  /* Positioned so the research-package notice stack can anchor to this
+     column: the rail and the sidebar sit to its left, and a window-corner
+     notice would paint over both. */
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 6px 0 6px 6px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.task-head {
+  flex: 0 0 var(--d-head);
+  height: var(--d-head);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 18px;
+}
+
+.task-head-title {
+  min-width: 0;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.005em;
+}
+
+.task-head-title[role="button"] {
+  cursor: text;
+}
+
+.task-head-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  white-space: nowrap;
+  color: #8c8c8c;
+  font-size: 13px;
+}
+
+.task-head-meta svg {
+  width: 13px;
+  height: 13px;
+  flex: 0 0 13px;
+}
+
+.task-head-meta .project {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-head-meta .sep {
+  flex: 0 0 1px;
+  width: 1px;
+  height: 10px;
+  background: #dcdcdc;
+}
+
+.task-head-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.task-head-actions .bar-icon-button {
+  color: #4d4d4d;
+}
+
+.conversation {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #dcdcdc transparent;
+}
+
+.conversation::-webkit-scrollbar {
+  width: 8px;
+}
+
+.conversation::-webkit-scrollbar-thumb {
+  border: 2px solid #fff;
+  border-radius: 4px;
+  background: #dedede;
+}
+
+.messages {
+  width: 816px;
+  max-width: calc(100% - 48px);
+  margin: 0 auto;
+  padding: 8px 0 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+}
+
+/* The opener: what the reader typed, in a soft bubble against the right edge. */
+.message {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.message.user {
+  justify-content: flex-end;
+  padding-left: 96px;
+  /* The transcript's older sheet adds an 18px margin below every message on
+     top of the row gap. The design puts the assistant's answer close behind
+     the reader's question, so the two are not both kept here (#2391). */
+  margin-bottom: 0;
+}
+
+.message.user + .message.assistant {
+  margin-top: -18px;
+}
+
+/* Files sent with the question sit above its bubble in one right-aligned
+ *  column: the attachment row is as wide as its cards, the bubble as wide as
+ *  what was typed, and both end at the same edge. */
+.message.user > .user-turn {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 16px;
+  min-width: 0;
+}
+
+/* The bubble is as wide as what was typed. `fit-content` on a flex item that
+ *  no longer grows is what keeps a two-word question from being drawn as a
+ *  560px block; the ceiling still wraps a long one before it reaches the
+ *  assistant's avatar below. */
+.message.user .body {
+  flex: 0 1 auto;
+  width: fit-content;
+  max-width: 560px;
+  /* The design's single-line bubble is 53px tall (#2391). */
+  padding: 15px 18px;
+  border-radius: 16px;
+  background: #f2f2f2;
+  color: #191919;
+  font-size: 15px;
+  line-height: 23px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* The attachment row: two cards at most, then a count card that opens the
+ *  rest. A card is 207px so two of them and the count fit inside the bubble's
+ *  560px ceiling; a narrow window shrinks the cards rather than dropping the
+ *  row off the edge. */
+.upload-cards {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+/* The row is exactly as wide as its cards ask for — 207px each, plus the gap
+ *  and the 40px count card — so a card is never squeezed by an intrinsic
+ *  width pass. A narrow window shrinks them as a last resort. */
+.upload-cards.is-one { width: 207px; }
+.upload-cards.is-two { width: 424px; }
+.upload-cards.is-two.has-more { width: 474px; }
+
+.upload-card {
+  flex: 0 1 207px;
+  min-width: 0;
+  height: 58px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 0 8px;
+  /* The handoff draws these on a grey page, where white alone is a card. The
+   *  transcript's page is white, so the edge has to be drawn. */
+  border: 1px solid #ececec;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.upload-glyph {
+  flex: 0 0 auto;
+  display: block;
+}
+
+/* The picture the reader uploaded, in place of the image family's page icon.
+ *  Same footprint as the 32px glyph so a row of mixed cards stays aligned; the
+ *  cover crop keeps a landscape or portrait shot readable at that size. */
+.upload-card-thumb {
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  display: block;
+  border-radius: 6px;
+  object-fit: cover;
+  background: #f5f5f5;
+}
+
+/* An image card is a button so the picture opens in the panel; reset the
+ *  browser button chrome so it still reads as the same card as a PDF. */
+button.upload-card {
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+button.upload-card:hover {
+  background: #fafafa;
+}
+
+button.upload-card:focus-visible {
+  outline: 2px solid #c9c9c9;
+  outline-offset: 1px;
+}
+
+.upload-card-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.upload-card-text strong {
+  overflow: hidden;
+  color: #191919;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.upload-card-text small {
+  color: #a6a6a6;
+  font-size: 12px;
+  line-height: 16px;
+}
+
+.upload-more {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.upload-more-button {
+  width: 40px;
+  height: 58px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #ececec;
+  border-radius: 12px;
+  background: #fff;
+  color: #191919;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.upload-more-button:hover {
+  background: #fafafa;
+}
+
+/* The rest of the files: names, not cards, because the card already said what
+ *  was sent and this list is only for telling the folded ones apart. */
+.upload-more-list {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 20;
+  width: max-content;
+  min-width: 223px;
+  max-width: 320px;
+  max-height: 214px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  overflow-y: auto;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .14);
+}
+
+.upload-more-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 0;
+  color: #272727;
+  font-size: 14px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.upload-more-row span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The bubble is the body itself; an older rule also painted and padded the
+ *  text inside it, which drew a box within a box and left a line of empty
+ *  bubble under every question. */
+.message.user .text {
+  max-width: none;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: 15px;
+  line-height: 23px;
+}
+
+.message.user .role,
+.message.user .avatar-mini {
+  display: none;
+}
+
+/* The mark and the name sit on a line of their own; the answer starts below
+ *  them at the column's left edge, not indented past the avatar. */
+.message.assistant {
+  display: block;
+}
+
+.message.assistant.is-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.assistant-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 8px;
+}
+
+.assistant-head .role {
+  margin: 0;
+  color: #191919;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: normal;
+  line-height: 20px;
+  text-transform: none;
+}
+
+.message .avatar-mini {
+  width: 28px;
+  height: 28px;
+  flex-basis: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #47a6ff, #1273ff);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+}
+
+.message .avatar-mini svg {
+  width: 17px;
+  height: 17px;
+}
+
+/* The product mark is an exported PNG with its own gradient and soft edge,
+ *  so the generic circle behind it would be a second blue disc. It is drawn a
+ *  little larger than the box: the artwork carries a margin of glow, and the
+ *  face itself should be the size of the rows around it. */
+.message .avatar-mini.is-brand {
+  /* The artwork is a transparent PNG: the disc is 56 of its 72 pixels, and the
+     rest is glow. A background is always clipped to its box, so drawing the
+     file larger than the box squares off that glow into an octagon. 33px keeps
+     the whole disc (about 26px) and its soft edge inside the 28px tile. */
+  background: transparent url("../assets/avatar/assistant.png") center / 33px 33px no-repeat;
+}
+
+.message .body {
+  flex: 1;
+  min-width: 0;
+  padding-top: 1px;
+}
+
+.role {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 8px;
+  color: #191919;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.message.assistant > .avatar-mini + .body > .role {
+  margin-top: 7px;
+}
+
+.text {
+  color: #191919;
+  font-size: 14px;
+  line-height: 22px;
+  word-break: break-word;
+}
+
+/* The transcript's prose: 14px on a 22px line, the design's size for the
+ *  conversation column (#2391). A document preview sets its own size. */
+.message .text {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.text > :first-child {
+  margin-top: 0;
+}
+
+.text > :last-child {
+  margin-bottom: 0;
+}
+
+.text p {
+  margin: 0 0 10px;
+}
+
+.text ul,
+.text ol {
+  margin: 0 0 10px;
+  padding-left: 22px;
+}
+
+/* The transcript's ordered list is the one the design redraws: the number sits
+ *  in a 46px gutter of its own instead of the list's marker box. A document
+ *  preview and a subagent reply keep the plain list above, so this stays
+ *  scoped to a message.
+ *  The number itself comes from the built-in `list-item` counter rather than a
+ *  counter of our own: a counter we reset would renumber an ordered list whose
+ *  author started it above 1 (`<ol start="5">`), and would ignore `reversed`
+ *  and per-item `value` as well. */
+.message .text ol {
+  padding-left: 0;
+  list-style: none;
+}
+
+.message .text ol > li {
+  position: relative;
+  padding-left: 46px;
+}
+
+.message .text ol > li::before {
+  position: absolute;
+  top: 0;
+  left: 14px;
+  content: counter(list-item) ".";
+}
+
+.text li {
+  margin: 2px 0;
+}
+
+.text h1,
+.text h2,
+.text h3 {
+  margin: 18px 0 8px;
+  font-weight: 600;
+}
+
+.text h1 {
+  font-size: 22px;
+}
+
+.text h2 {
+  font-size: 18px;
+}
+
+.text h3 {
+  font-size: 15px;
+}
+
+.text a {
+  color: #1476ff;
+  text-decoration: none;
+}
+
+.text a:hover {
+  text-decoration: underline;
+}
+
+.text code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #f3f3f3;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+}
+
+.text pre {
+  margin: 10px 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border-radius: 8px;
+  background: #f7f7f7;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+/* In the transcript, code is a passage with a rule beside it rather than a
+ *  card: the handoff draws the block flush with the prose it belongs to. */
+.message .text pre {
+  margin: 10px 0;
+  padding: 8px 0 8px 14px;
+  border-left: 2px solid #e6e6e6;
+  border-radius: 0;
+  background: transparent;
+  color: #4d4d4d;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.text pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.text table {
+  width: 100%;
+  margin: 12px 0;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.text th,
+.text td {
+  padding: 8px 10px;
+  border: 1px solid #e6e6e6;
+  text-align: left;
+}
+
+.text th {
+  background: #fafafa;
+  font-weight: 500;
+}
+
+.text blockquote {
+  margin: 10px 0;
+  padding-left: 12px;
+  border-left: 2px solid #e0e0e0;
+  color: #777;
+}
+
+/* Run summary line: "正在规划下一步 · 运行 1min50s ›" — a line of quiet text,
+ *  not a pill. The border, the background and the 展开/收起 hint all belonged
+ *  to the old card; the handoff asks for the sentence alone. */
+.msg-collapse {
+  width: 100%;
+  max-width: none;
+  margin: 8px 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.msg-collapse > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0;
+  color: #9a9a9a;
+  font-size: 13px;
+  line-height: 22px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+/* An answer-only run has no fold, but its duration occupies the same quiet
+ * line above the answer that a folded run uses: the muted-light token (a
+ * shade lighter than the summary's literal #9a9a9a), and normal tracking
+ * rather than the old status row's wider .03em. */
+.message.assistant .body > .run-duration {
+  margin: 8px 0 10px;
+  padding: 0;
+  color: var(--muted-light);
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: normal;
+  line-height: 22px;
+}
+
+.msg-collapse > summary::-webkit-details-marker {
+  display: none;
+}
+
+.msg-collapse > summary:hover {
+  color: #191919;
+}
+
+.msg-collapse .collapse-icon {
+  display: inline-grid;
+  place-items: center;
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: transparent;
+  color: #b3b3b3;
+  font-size: 12px;
+}
+
+/* The run line has no glyph of its own — the sentence is the whole line — but
+ *  a live run keeps its ring, which is the only thing on screen saying the
+ *  model is still working. */
+/* `> summary >` rather than the descendant combinator: this rule is about the
+ *  run line's own glyph, and matching every descendant also hid the glyph of
+ *  each tool card and thinking block nested inside the fold. */
+.msg-collapse.run-fold > summary > .collapse-icon {
+  display: none;
+}
+
+/* The ring is the run line's only icon, and it stands on the page itself:
+ *  the sunk tile the older fold drew behind its glyphs has no place on a line
+ *  of grey text. It sits after the sentence, with the row's own gap. */
+.msg-collapse.run-fold > summary > .collapse-icon:has(.run-spinner) {
+  display: inline-grid;
+  background: transparent;
+}
+
+.msg-collapse .collapse-title {
+  color: inherit;
+  font-size: inherit;
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.msg-collapse.run-fold .collapse-title {
+  font-size: inherit;
+}
+
+/* The live line carries a stage name and a clock. It is a row rather than a
+ *  shrink-to-fit sentence so a long tool name or subagent task can be cut at
+ *  the column's edge: the title truncates, the time beside it never does, and
+ *  the summary cannot grow past the transcript column at any width. */
+.msg-collapse.run-fold > summary {
+  display: flex;
+  max-width: 100%;
+}
+
+.msg-collapse.run-fold .collapse-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Old figures in a changing number still have to hold their column, or the
+ *  spinner and chevron beside them jump once a second as the digits roll. */
+.msg-collapse.run-fold .collapse-elapsed {
+  flex: none;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.msg-collapse.run-fold > summary > .collapse-icon,
+.msg-collapse.run-fold > summary > .collapse-chev {
+  flex: none;
+}
+
+.msg-collapse.run-fold > summary > .collapse-icon .run-spinner {
+  border-color: #dedede;
+  border-top-color: #8c8c8c;
+}
+
+.msg-collapse.run-fold > summary > .collapse-chev {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  color: #8c8c8c;
+}
+
+.msg-collapse.run-fold[open] > summary > .collapse-chev {
+  transform: rotate(-90deg);
+}
+
+/* The hint is still in the markup for the language switch, but the handoff's
+ *  line says it with the chevron instead of printing 展开 beside it. */
+.msg-collapse .collapse-meta {
+  display: none;
+}
+
+.msg-collapse .collapse-chev {
+  color: #b3b3b3;
+  font-size: 15px;
+  line-height: 1;
+  transition: transform 0.15s ease;
+}
+
+.msg-collapse[open] > summary .collapse-chev {
+  transform: rotate(90deg);
+}
+
+/* The fold's contents are the transcript continued, not an indented card:
+ *  they start at the same left edge as the answer below them. */
+.collapse-body,
+.run-fold .collapse-body {
+  margin: 2px 0 10px;
+  padding: 0;
+  border: 0;
+  border-left: 0;
+}
+
+/* The run summary and its expanded stream share the white page surface. */
+.run-fold > .collapse-body {
+  margin-top: 12px;
+  padding-top: 18px;
+  border-top: 0;
+}
+
+/* One rhythm for the run's parts. The model's prose, every tool call, every
+ *  delegation and every thought are modules of the same stream, and the gap
+ *  between two of them is the same whichever kinds happen to be adjacent:
+ *  the modules' own margins are reset first, then every module but the first
+ *  takes the gap from the one above. */
+.run-fold > .collapse-body > * {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+/* `:first-child` / `:not(:first-child)` rather than `* + *`: `.msg-collapse.
+ *  tool-card` is exactly as specific as a universal direct child, and it comes
+ *  later in this sheet, so the tool's own 8px would otherwise come back. */
+.run-fold > .collapse-body > :first-child {
+  margin-top: 0;
+}
+
+.run-fold > .collapse-body > :not(:first-child) {
+  margin-top: 10px;
+}
+
+.run-fold > .collapse-body > :last-child {
+  margin-bottom: 0;
+}
+
+/* The answer is the run's visible result and lives outside the fold — it is
+ *  the next module after the body rather than a separate message. */
+.run-fold + .text {
+  margin-top: 10px;
+}
+
+/* A tool call reads as 查看技能 name ›, the handoff's row. */
+.tool-card,
+.msg-collapse.tool-card {
+  width: 100%;
+  margin: 8px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.msg-collapse.tool-card > summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 0;
+  color: #8c8c8c;
+  /* Work is a note beside the answer, so its rows are a step smaller than the
+     prose. The line-height and min-height are left alone: the size changes,
+     the rhythm between modules does not. */
+  font-size: 13px;
+}
+
+/* The summary now carries the argument text the model actually passed, which
+ *  is free-form and can be wider than the transcript column. The row is
+ *  shrink-to-fit, so the title is cut at the column edge instead of running
+ *  past it; the full text stays reachable through the card's input fold. */
+.msg-collapse.tool-card > summary .collapse-title {
+  min-width: 0;
+  overflow: hidden;
+  color: #8c8c8c;
+  font-size: 13px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+/* The glyph carries the state by itself. The older soft tiles were the
+ *  background of a card; on a line they read as a badge, and the run's
+ *  tools all step back to the same quiet gray. The selectors are longer than
+ *  the state rules in conversation.css on purpose: `is-completed` and friends
+ *  still win over the plain `.collapse-icon` rules there. */
+.msg-collapse.tool-card > summary .collapse-icon,
+.run-fold .msg-collapse.tool-card > summary .collapse-icon {
+  color: #b3b3b3;
+  background: transparent;
+  font-size: 13px;
+}
+
+.run-fold .msg-collapse.tool-card.is-failed > summary .collapse-icon,
+.run-fold .msg-collapse.tool-card.is-timed_out > summary .collapse-icon {
+  background: transparent;
+  color: #d84a3a;
+}
+
+.tool-authorized {
+  color: #1476ff;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* Expanded input/results continue the white transcript behind a left rule.
+   Long previews still open their complete text in the tool panel. */
+.tool-card > .tool-io-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 12px 0 14px 8px;
+  border: 0;
+  border-left: 2px solid #d0d0d0;
+  border-radius: 0;
+  background: #fff;
+}
+
+/* A call with nothing to show yet is a sentence, not an empty sheet: the
+   frame and its padding belong to the tiles inside it. */
+.tool-card > .tool-io-sections:not(:has(.tool-io-block)) {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.tool-io-block {
+  min-width: 0;
+}
+
+.tool-io-block-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.tool-io-label {
+  color: #8c8c8c;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.tool-io-hint {
+  color: #b3b3b3;
+  font-size: 11px;
+}
+
+.tool-io-code {
+  display: block;
+  width: 100%;
+  max-height: 180px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 8px;
+  background: #f5f5f5;
+  color: #3d3d3d;
+  text-align: left;
+}
+
+.tool-io-code.is-openable {
+  cursor: pointer;
+}
+
+.tool-io-code.is-openable:hover {
+  background: #f0f0f0;
+}
+
+/* More text than the tile shows: the text fades into the tile's own edge
+   rather than being sliced through the middle of a line. Measured in the
+   component, so a short tile keeps its last line at full strength. */
+.tool-io-code.is-clipped {
+  position: relative;
+}
+
+.tool-io-code.is-clipped::after {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 30px;
+  border-radius: 0 0 8px 8px;
+  background: linear-gradient(to bottom, rgba(245, 245, 245, 0), #f5f5f5);
+  content: "";
+  pointer-events: none;
+}
+
+.tool-io-code.is-openable:focus-visible {
+  outline: 2px solid #1476ff;
+  outline-offset: 1px;
+}
+
+.tool-io-code-text {
+  display: block;
+  margin: 0;
+  color: inherit;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* The inline preview uses the page surface; open/copy actions remain intact. */
+.tool-card .tool-io-code {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.tool-card .tool-io-code.is-openable:hover { background: transparent; }
+.tool-card .tool-io-code.is-clipped::after {
+  border-radius: 0;
+  background: linear-gradient(to bottom, rgba(255, 255, 255, 0), #fff);
+}
+
+/* In the panel there is nothing to clip and nowhere further to go. */
+.tool-detail {
+  width: 100%;
+  max-width: 860px;
+}
+
+.tool-detail .tool-io-code {
+  max-height: none;
+  padding: 14px 16px;
+}
+
+.tool-detail .tool-io-code-text {
+  font-size: 12.5px;
+}
+
+.panel-body.is-tool {
+  display: block;
+  padding: 4px 20px 24px;
+  overflow-y: auto;
+}
+
+.thinking-block,
+.thinking-block summary {
+  color: #8c8c8c;
+  font-size: 12px;
+}
+
+.thinking-block .text {
+  margin-top: 6px;
+  color: #777;
+  font-size: 13px;
+}
+
+/* A thought is an aside in the run, so it steps back with the tool lines:
+ *  the glyph and the steps use the same gray and the same size — the keep of
+ *  the 22px line-height and 24px min-height is what holds the spacing. */
+.run-fold .msg-collapse.thinking > summary {
+  font-size: 13px;
+}
+
+.run-fold .msg-collapse.thinking .collapse-icon {
+  background: transparent;
+  color: #b3b3b3;
+  font-size: 12px;
+}
+
+.run-fold .thinking-list {
+  color: #8c8c8c;
+}
+
+.run-spinner {
+  width: 12px;
+  height: 12px;
+  border-width: 1.5px;
+}
+
+/* Run notices keep the handoff's quiet gray strip. */
+.status-strip {
+  margin: 4px 0;
+  padding: 0;
+  border-bottom: 0;
+  background: transparent;
+  color: #8c8c8c;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.message.assistant > .avatar-mini + .body > .status-strip {
+  margin-top: 0;
+}
+
+/* How a run that stopped says so: a hairline across the column, the word in
+ *  the middle, and nothing else. The mark-and-strip notice below is for what
+ *  went wrong or needs looking into; a stop the reader asked for is neither. */
+.status-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: #a6a6a6;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.status-divider::before,
+.status-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: #ededed;
+}
+
+/* The files a stopped run left behind. The names are the evidence — the reader
+ * has to recognise one before publishing it — so they wrap instead of
+ * truncating, the size is tabular, and the list is bounded rather than letting
+ * a 500-file workspace push the rest of the transcript away. */
+.stopped-files {
+  margin: 10px 0 0;
+}
+
+/* The heading is read, not skimmed: the quiet #8c8c8c of a status strip is a
+ * 3.4:1 grey at this size, so this block uses the hint tone that clears AA. */
+.stopped-files .status-strip {
+  color: var(--text-hint);
+}
+
+.stopped-file-list {
+  display: grid;
+  gap: 2px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.stopped-file {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-height: 24px;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.stopped-file-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.stopped-file-size {
+  flex: none;
+  color: var(--text-hint);
+  font-variant-numeric: tabular-nums;
+}
+
+.stopped-file-publish {
+  flex: none;
+  margin-left: auto;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text-strong);
+  font-size: 12px;
+  line-height: 26px;
+}
+
+.stopped-file-publish:hover:not(:disabled) {
+  background: var(--surface-soft);
+}
+
+.stopped-file-publish:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.stopped-file-publish:disabled {
+  color: var(--muted-light);
+  cursor: default;
+}
+
+.stopped-file-published {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-hint);
+  font-size: 12px;
+}
+
+.stopped-file-error {
+  margin-top: 4px;
+  color: var(--danger);
+  font-size: 12px;
+}
+
+/* Feedback under an answer: icon-only, like the handoff's row. */
+.answer-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 14px 0 2px;
+  color: #a6a6a6;
+}
+
+.answer-tool {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: #8c8c8c;
+}
+
+.answer-tool:hover {
+  background: #f2f2f2;
+  color: #191919;
+}
+
+.answer-tool svg {
+  width: 15px;
+  height: 15px;
+}
+
+/* The prompt's copy action uses the answer toolbar's control, aligned with the
+ *  edge of the bubble it copies. It stays in flow below the bubble and is
+ *  always visible, so it never covers the text, never shifts it, and needs no
+ *  hover to be reachable by keyboard or touch. */
+.user-answer-tools {
+  justify-content: flex-end;
+  /* Closer to the bubble than the turn's own 16px gap: the design puts the
+     assistant's line about 34px under the bubble, and this row sits between
+     the two (#2391). */
+  margin: -12px 2px 0 0;
+}
+
+.answer-tool-meta {
+  margin-left: 8px;
+  color: #a6a6a6;
+  font-size: 12px;
+}
+
+.answer-tools .turn-usage-trigger { display: flex; width: auto; gap: 6px; padding: 0 8px; margin-left: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.turn-usage-trigger[aria-expanded="true"] { background: var(--surface-soft); color: var(--text-strong); }
+.turn-usage-panel { position: fixed; z-index: 1200; width: 360px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow: auto; padding: 18px; box-sizing: border-box; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); color: var(--text-secondary); box-shadow: 0 8px 32px #00000014; font-size: 13px; line-height: 1.6; }
+.turn-usage-heading { display: flex; justify-content: space-between; gap: 16px; padding-bottom: 12px; margin-bottom: 12px; border-bottom: 1px solid var(--border); color: var(--text-strong); }
+.turn-usage-models { display: flex; justify-content: space-between; align-items: baseline; gap: 18px; margin-bottom: 10px; }
+.turn-usage-models > span:last-child { min-width: 0; text-align: right; overflow-wrap: anywhere; }
+.turn-usage-panel dl { margin: 0; }
+.turn-usage-panel dl > div { display: flex; justify-content: space-between; gap: 18px; margin-top: 6px; }
+.turn-usage-panel dd { margin: 0; font-variant-numeric: tabular-nums; }
+.turn-usage-panel p { margin: 12px 0 0; font-size: 12px; }
+.turn-usage-error { display: flex; justify-content: space-between; gap: 12px; margin-top: 12px; color: var(--danger); }
+.turn-usage-error button { color: var(--primary); }
+
+/* Artifact cards inside a reply. */
+.attachment-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 14px 0 6px;
+}
+
+.attachment-card {
+  width: 100%;
+  min-height: 64px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px 10px 10px;
+  border: 1px solid #ededed;
+  border-radius: 12px;
+  background: #fff;
+  text-align: left;
+}
+
+.attachment-card:hover {
+  border-color: #dcdcdc;
+  background: #fcfcfc;
+}
+
+.attachment-mark {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: #e5f6f0;
+  color: #1f9d7a;
+}
+
+.attachment-mark.is-text {
+  background: #e8f2ff;
+  color: #1476ff;
+}
+
+.attachment-mark.is-page {
+  background: #fdf3de;
+  color: #a8750c;
+}
+
+.attachment-mark.is-structure {
+  background: #f1ebff;
+  color: #7455c7;
+}
+
+.attachment-mark svg {
+  width: 19px;
+  height: 19px;
+}
+
+.attachment-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.attachment-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #191919;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.attachment-sub {
+  display: block;
+  margin-top: 2px;
+  color: #a6a6a6;
+  font-size: 12px;
+}
+
+.attachment-chev {
+  color: #8c8c8c;
+  font-size: 14px;
+}
+
+/* Spinner used across the app. */
+.spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid #d8d8d8;
+  border-top-color: #191919;
+  border-radius: 50%;
+  animation: d-spin 0.9s linear infinite;
+  vertical-align: -2px;
+}
+
+@keyframes d-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ── permission ───────────────────────────────────────────────────────────────── */
+
+.permission-card {
+  container: permission-card / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px 16px;
+  margin: 10px 0 0;
+  padding: 16px 24px 28px;
+  border: 1px solid #ececec;
+  border-radius: 24px 24px 0 0;
+  background: #fcfcfc;
+}
+
+.permission-head,
+.permission-body {
+  display: contents;
+}
+
+.permission-eyebrow {
+  grid-column: 1;
+  grid-row: 1;
+  color: #191919;
+  display: flex;
+  align-items: center;
+  min-height: 24px;
+  font-size: 12px;
+  font-weight: 600;
+  list-style: none;
+}
+
+.permission-eyebrow::-webkit-details-marker { display: none; }
+.permission-eyebrow::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  margin-left: 12px;
+  border-right: 1px solid currentColor;
+  border-bottom: 1px solid currentColor;
+  transform: rotate(45deg);
+}
+.permission-details[open] > .permission-eyebrow::after { transform: rotate(225deg); }
+
+.permission-card h4 {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
+  color: #191919;
+}
+
+.permission-card > code,
+.permission-body > code {
+  display: none;
+}
+
+.permission-actions {
+  min-width: 0;
+  display: flex;
+  grid-column: 2;
+  grid-row: 1;
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-self: start;
+  gap: 8px;
+}
+
+.permission-actions button {
+  height: 24px;
+  min-height: 24px;
+  padding: 0 18px;
+  border: 1px solid #777;
+  border-radius: 999px;
+  background: transparent;
+  color: #191919;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 20px;
+}
+
+.permission-actions button:hover {
+  background: #f7f7f7;
+}
+
+.permission-actions .danger-button {
+  color: #191919;
+}
+
+.permission-details {
+  grid-column: 1;
+  grid-row: 1;
+  align-self: start;
+  min-width: 0;
+  font-size: 12px;
+  color: #6b6b6b;
+}
+
+.permission-details summary { margin: 0; cursor: pointer; }
+.permission-details dl { margin: 8px 0 0; }
+
+.ptc-permission {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--text-secondary);
+}
+.ptc-permission h4 { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+.ptc-permission summary { cursor: pointer; margin-top: 6px; font-weight: 600; color: var(--text-strong); }
+.ptc-scope {
+  margin-top: 6px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid #ececec;
+  border-radius: 10px;
+  max-height: 45vh;
+  overflow: auto;
+}
+.ptc-scope dl { margin: 6px 0 0; }
+.ptc-scope dl, .ptc-scope dl > div {
+  display: grid;
+  grid-template-columns: minmax(0, 22%) minmax(0, 1fr);
+  gap: 3px 10px;
+}
+.ptc-scope dl > div { grid-column: 1 / -1; grid-template-columns: subgrid; }
+.ptc-scope dt { font-weight: 600; }
+.ptc-scope dd { margin: 0; }
+.ptc-scope dd code { display: inline-block; max-width: 100%; white-space: pre-wrap; word-break: normal; }
+.ptc-scope dl > div > dd { display: flex; flex-wrap: wrap; column-gap: 12px; }
+
+/* Expired requests retain an explanation below their summary. */
+.permission-wait {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: #8c8c8c;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+/* A question nobody answered in time (#1765). The card stays — dropping it
+   would leave the transcript silent about a decision that was asked for — but
+   it stops looking like something to act on: the amber that means "waiting on
+   you" becomes a neutral grey, because nothing is waiting any more. */
+.permission-card-expired {
+  background: #fafafa;
+  border-color: #ececec;
+  box-shadow: none;
+}
+
+.permission-card-expired .permission-eyebrow {
+  color: #8c8c8c;
+}
+
+.permission-card-expired h4 {
+  color: #6b6b6b;
+}
+
+.permission-actions button:disabled {
+  border-color: #ececec;
+  color: #b3b3b3;
+  cursor: default;
+}
+
+.permission-actions button:disabled:hover {
+  background: #fff;
+}
+
+@container permission-card (max-width: 560px) {
+  .permission-details { grid-column: 1 / -1; }
+  .permission-actions { grid-column: 1 / -1; grid-row: 2; justify-content: flex-start; }
+  .permission-card h4 { grid-column: 1 / -1; grid-row: 3; }
+}
+
+/* ── composer ───────────────────────────────────────────────────────────── */
+
+.composer {
+  position: relative;
+  flex: 0 0 auto;
+  width: 816px;
+  max-width: calc(100% - 48px);
+  min-height: 130px;
+  margin: 10px auto 24px;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid rgba(25, 25, 25, 0.1);
+  border-radius: 24px;
+  background: #fff;
+  /* A tight, faint halo under a hairline edge. The handoff draws the card as
+     something laid on the page rather than floating above it: the old 30px blur
+     spread a grey cloud well past the border and made the edge read as a shadow
+     instead of an outline. */
+  box-shadow: 0 2px 10px rgba(25, 25, 25, 0.045);
+}
+
+.composer-input {
+  flex: 1;
+  display: flex;
+  min-height: 74px;
+  padding: 16px 20px 0;
+}
+
+.composer textarea {
+  width: 100%;
+  min-height: 54px;
+  max-height: 220px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  resize: none;
+  background: transparent;
+  color: #191919;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.composer textarea::placeholder {
+  color: #bfbfbf;
+}
+
+.composer textarea:focus-visible {
+  box-shadow: none;
+}
+
+/* The handoff's card pads its input by 20px, so the hint under it lines up with
+   the words it is about rather than with the older partial's 16px. */
+.composer-hint {
+  padding: 2px 20px 8px;
+}
+
+.composer-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 12px 16px;
+  /* composer.css separates the input from the footer with a rule and fills the
+     row with white. Neither belongs on this card: it is one white surface, and a
+     child with a square white background paints over the card's own rounded
+     bottom corners — the border there vanished and the card ended flat, as if
+     the radius had been cut off. */
+  border-top: 0;
+  border-radius: 0 0 23px 23px;
+}
+
+.composer:not(.is-landing) .composer-footer {
+  background: transparent;
+}
+
+.composer-plus {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: #4d4d4d;
+}
+
+.composer-plus:hover {
+  background: #f2f2f2;
+  color: #191919;
+}
+
+.composer-plus svg {
+  width: 17px;
+  height: 17px;
+}
+
+.composer-plus:disabled {
+  color: #c2c2c2;
+  cursor: not-allowed;
+}
+
+.composer-plus:disabled:hover {
+  background: none;
+  color: #c2c2c2;
+}
+
+.composer-settings {
+  margin-left: 2px;
+}
+
+.composer-spacer {
+  flex: 1;
+}
+
+/* The model is set as plain text on the card, the way the handoff draws it:
+   no pill, no fill. The only thing that says it can be pressed is the chevron
+   and the light grey it gains on hover. */
+.composer-model-pill {
+  height: 28px;
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border-radius: 12px;
+  background: transparent;
+  color: #4d4d4d;
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.composer-model-pill:hover {
+  background: #f2f2f2;
+  color: #191919;
+}
+
+/* composer.css fills the pill while its menu is open. On a selector that is
+   already just text, a fill appearing on the press would undo the point. */
+.composer-model-pill[aria-expanded="true"] {
+  background: transparent;
+  box-shadow: none;
+  color: #191919;
+}
+
+.composer-model-pill .model-mark {
+  display: none;
+}
+
+.composer-model-pill .model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  font-weight: 400;
+}
+
+.composer-model-pill .model-chev {
+  flex: 0 0 auto;
+  color: #8c8c8c;
+}
+
+/* The shared rule tints the chevron blue while the menu is open. On a text
+   selector that tint is the loudest thing in the footer, and the reference
+   keeps the arrow grey and simply turns it over. */
+.composer-model-pill[aria-expanded="true"] .model-chev {
+  color: #8c8c8c;
+}
+
+.composer-attach,
+.send-button-icon {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.composer-attach {
+  color: #4d4d4d;
+  background: transparent;
+}
+
+/* The design's blue, kept the same on the welcome page's button and in a
+   session: sending is the same act in both places, so it should not change
+   colour when the session stops being empty. The disabled disc is a filled
+   grey rather than a faded one — composer.css already fades the whole button,
+   and fading a pale fill leaves nothing to see. */
+.send-button-icon {
+  flex: 0 0 32px;
+  border: 0;
+  background: #3979f9;
+  color: #fff;
+}
+
+.send-button-icon:disabled {
+  background: #d9d9d9;
+  color: #fff;
+  opacity: 1;
+  cursor: default;
+}
+
+.send-button-icon:hover:not(:disabled) {
+  background: #2c66dd;
+}
+
+.send-stop-icon {
+  display: block;
+  width: 32px;
+  height: 32px;
+}
+
+.send-button-icon.send-stop-button,
+.send-button-icon.send-stop-button:hover:not(:disabled) {
+  background: transparent;
+}
+
+/* ── the queue's seat (the design's shape) ───────────────────────────────── */
+
+/* The shared session stage (#3156): the welcome page and the transcript are
+   the same wrapper elements (a full-height column and its inner column), so
+   the composer seat below is the same child in both states and the Composer
+   is never remounted when `landing` flips. The wrappers are layout-
+   transparent: they carry no margin, border or background of their own. */
+.session-stage,
+.session-stage-inner {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+
+/* The queue card and the composer are two boxes, not one. The card is white,
+   23px narrower than the input on each side, and drawn with square bottom
+   corners: the composer's top edge sits over the card's bottom border and its
+   corners, so the stack reads as one column whose seam is hidden under the
+   input. The wrapper is layout-transparent — it owns the page margins so the
+   children's own do not double up. */
+.queue-seat {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 10px auto 24px;
+  width: 816px;
+  max-width: calc(100% - 48px);
+}
+
+/* The empty seat (F15): the wrapper element is the same node whether the
+   queue has rows or not, so the composer is never remounted mid-sentence.
+   With nothing queued the card stays away and the composer is exactly the box
+   it always was. */
+.composer-seat {
+  flex: 0 0 auto;
+  margin: 10px auto 19px;
+  width: 816px;
+  max-width: calc(100% - 48px);
+}
+
+.permission-seat:empty { display: none; }
+.permission-seat:not(:empty) { margin: 0 24px -16px; }
+.permission-seat .permission-card { margin-top: 0; }
+.permission-seat .permission-card + .permission-card { margin-top: 8px; }
+
+.composer-seat .composer {
+  z-index: 1;
+  width: auto;
+  max-width: none;
+  min-height: 128px;
+  margin: 0;
+}
+
+.composer-seat .composer-input { min-height: 72px; }
+
+/* Under the card the composer keeps the 816px box and the halo it always had,
+   and loses only its top margin: the card's bottom edge is where the input
+   starts, overlapped rather than gapped. */
+.queue-seat .composer {
+  width: 100%;
+  max-width: none;
+  margin: -1px 0 0;
+}
+
+/* One row per queued press: the grip, the sentence as it was sent (wrapping,
+   not clipped — the row is the only place the full text lives), and the row's
+   own keys on the right. */
+.queue-card {
+  width: 770px;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 17px;
+  border: 1px solid #f3f3f3;
+  border-radius: 20px 20px 0 0;
+  background: #fdfcfc;
+}
+
+.queue-card ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The rows are the design's 56px tall with a hairline between them. The rule
+   is inset from the card's sides by the card's own padding, so it spans the
+   content column rather than running edge to edge under the border. */
+.queue-card li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 17px 6px;
+}
+
+.queue-card li + li {
+  border-top: 1px solid #f0f0f0;
+}
+
+/* The row being dragged steps back a shade so the live-reordering list reads
+   as moving, and the pointer's grab is the only cursor on the row while it
+   holds it. */
+.queue-card li.queued-run-dragging {
+  background: rgba(25, 25, 25, 0.04);
+  cursor: grabbing;
+}
+
+.queue-card li[draggable="true"] {
+  cursor: grab;
+}
+
+/* The six-dot handle: fixed width so rows without one (a read-only queue) keep
+   their text column aligned. */
+.queued-run-grip {
+  flex: none;
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 6px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: grab;
+  /* The design draws the handle in the same ink as the row's sentence, so the
+     grip reads as part of the row rather than as a separate control. The
+     glyph takes currentColor, so the CSS and the SVG cannot drift apart. */
+  color: var(--text);
+}
+
+.queued-run-grip:active {
+  cursor: grabbing;
+}
+
+.queued-run-prompt {
+  flex: 1;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 14px;
+  line-height: 22px;
+  word-break: break-word;
+}
+
+/* The three keys on a queued row — send now, the pencil, the bin — drawn in
+   the sentence's own ink at the design's ~13px, on a 24px seat with a faint
+   wash on hover. The send-now key is deliberately not styled apart from the
+   other two: it is always available, and a colour or weight that varied with
+   whether a turn boundary exists would ask the reader to judge the system's
+   internal state before pressing. The bin is not the destructive red the
+   transcript's delete keys wear — leaving the queue before the turn starts is
+   an ordinary edit, not a loss. */
+.queued-run-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  /* 8px, not 6px: the design's keys sit 32px apart centre to centre, which
+     leaves 20px of clear card between two 12.5px glyphs. */
+  gap: 8px;
+}
+
+.queued-run-actions button {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.queued-run-actions button:hover {
+  background: #f0f0f0;
+}
+
+.queued-run-actions button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+/* The hint bubble above a key. Drawn by CSS from the key's own `data-tip`, so
+   it appears at once in the design's place — centred over the key with its
+   point touching the key's top edge — instead of the system's delayed yellow
+   tooltip in whatever spot the OS picks. The bubble is `pointer-events: none`:
+   it explains the key, it never becomes a second target between the pointer
+   and the key it names. */
+.queued-run-grip[data-tip],
+.queued-run-actions button[data-tip] {
+  position: relative;
+}
+
+.queued-run-grip[data-tip]::after,
+.queued-run-actions button[data-tip]::after {
+  content: attr(data-tip);
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  margin-bottom: 6.5px;
+  padding: 15px 16.5px;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 2px 12px rgba(25, 25, 25, 0.1);
+  color: #191919;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 12px;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+
+/* The bubble's point: a 12×6.5 triangle whose tip lands exactly on the key's
+   top edge, the way the design draws it — no gap between hint and key. It is
+   painted above the bubble (`z-index`, since both pseudo-elements are
+   positioned siblings and `::after` would otherwise win): the design draws the
+   point in pure white *over* the bubble's shadow, so without this the shadow
+   greys the point out and reads as a gap under it. The point carries a soft
+   shadow of its own (a border triangle has no box-shadow to cast, so
+   `drop-shadow` draws it) — white on a near-white card would otherwise vanish,
+   and the design shows the point as a visible notch between hint and key. */
+.queued-run-grip[data-tip]::before,
+.queued-run-actions button[data-tip]::before {
+  content: "";
+  position: absolute;
+  bottom: 100%;
+  left: 50%;
+  z-index: 1;
+  margin: 0 0 0 -6px;
+  border: 6px solid transparent;
+  border-top: 6.5px solid #fff;
+  border-bottom: 0;
+  filter: drop-shadow(0 2px 3px rgba(25, 25, 25, 0.1));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+
+.queued-run-grip[data-tip]:hover::after,
+.queued-run-grip[data-tip]:hover::before,
+.queued-run-actions button[data-tip]:hover::after,
+.queued-run-actions button[data-tip]:hover::before {
+  opacity: 1;
+}
+
+.composer-file-input {
+  display: none;
+}
+
+/* Each menu hangs off the button that opened it. The anchor is a box around
+   that button, so `bottom: 100%` puts the menu just above the button rather
+   than above the whole card — with the card being as tall as the input, the
+   old anchor left the menu an entire input area away from its trigger. The
+   menu is allowed to cover the input: it closes as soon as the reader
+   touches anything else. */
+.composer-menu-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Let the model name give space back to the upload/settings/send controls.
+   The fixed-height pill must never wrap its label into the message input. */
+.composer-menu-anchor.is-model {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.composer-dropdown {
+  position: absolute;
+  z-index: 40;
+  left: 0;
+  bottom: calc(100% + 8px);
+  width: 248px;
+  padding: 6px;
+  border: 1px solid #ececec;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 14px 40px rgba(25, 25, 25, 0.14);
+}
+
+/* The model pill is at the right edge, so its menu grows leftwards. The card
+   is the handoff's: one list of rows, a hairline, the add action. */
+.composer-dropdown.is-models {
+  left: auto;
+  right: 0;
+  width: 400px;
+  max-height: none;
+  padding: 10px;
+  border-radius: 16px;
+  overflow: visible;
+}
+
+/* Only the rows scroll, so the add action stays put under the hairline no
+   matter how many models there are. Four rows and a sliver show that there
+   are more; the list is what moves, not the card. */
+.model-menu-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 216px;
+  padding: 10px 0 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #d9d9d9 transparent;
+}
+
+.model-menu-list::-webkit-scrollbar { width: 4px; }
+.model-menu-list::-webkit-scrollbar-track { background: transparent; }
+.model-menu-list::-webkit-scrollbar-thumb {
+  border-radius: 2px;
+  background: #d9d9d9;
+}
+
+.model-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  flex: 0 0 auto;
+  min-height: 48px;
+  padding: 0 16px;
+  border-radius: 12px;
+  color: #191919;
+  font-size: 15px;
+  text-align: left;
+  transition: background 0.12s ease;
+}
+
+.model-option:hover {
+  background: #f5f5f5;
+}
+
+/* A name split into its provider and model halves (`ModelName` in
+   Composer.tsx): a flex line, so one half can give up width while the other
+   keeps its own. */
+.model-name-split {
+  display: flex;
+  min-width: 0;
+}
+
+/* The provider half gives up its width first and the model half keeps its own:
+   the model is what tells two rows of one provider apart, and a provider name
+   cut short still reads as that provider with the row's brand mark beside it.
+   Only a model name wider than the whole line is cut short too: it cannot be
+   wider than the line it sits in. */
+.model-name-provider {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-name-model {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The name and its badge are one group, so the row's 12px gap separates the
+   group from the tick and the icon — not the badge from the name. The name is
+   the part that truncates on a narrow menu; the badge never shrinks and never
+   wraps. A row without a badge is the same group holding only its name, and a
+   gap with a single item adds no space (#2474). */
+.model-option-text {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.model-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Inside the name-plus-badge group the name sizes to its content and only
+   shrinks when the row runs out of room. With `flex: 1 1 auto` here the name
+   would grow to fill the group and push the badge to its right edge, beside
+   the tick — the placement this grouping exists to remove (#2474). The add
+   row's label is not in a group and keeps the rule above.
+
+   A menu row that is not a credits model does not make the two halves compete
+   for one line. Left to the rules above, a long model name took the whole label
+   and the provider shrank to an ellipsis (`华... · <model>`). Here the provider
+   half keeps its width and, when both do not fit, the model half drops to a
+   second line and gets the whole width of the row; a row that fits stays on one
+   line. The composer's pill is one fixed line and keeps the rules above. */
+.model-option-label.model-name-split {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.model-option-label.model-name-split > .model-name-provider {
+  flex: 0 0 auto;
+}
+
+.model-option-label.model-name-split > .model-name-model {
+  flex: 0 1 auto;
+}
+
+/* A credits row names the model alone: 积分 marks it, and its provider's name
+   would take most of the row. On the 400px menu a name such as
+   `DeepSeek-V4.1 flash 1214` fits on one line; one wider than the row wraps
+   instead of being cut short. */
+.model-option-text > .model-option-label {
+  flex: 0 1 auto;
+}
+
+.model-option-text > .model-option-label:not(.model-name-split) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* The marks are 16px artwork that already carries its own rounded tile, so
+   the slot only has to be big enough for it to read at a glance. */
+.model-option-icon {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 20px;
+  border-radius: 5px;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+
+.model-option-icon[data-brand="anthropic"], .model-provider-mark[data-brand="anthropic"] { background-image: url("../assets/providers/anthropic.svg"); }
+.model-option-icon[data-brand="dashscope"], .model-provider-mark[data-brand="dashscope"] { background-image: url("../assets/providers/dashscope.svg"); }
+.model-option-icon[data-brand="deepseek"], .model-provider-mark[data-brand="deepseek"] { background-image: url("../assets/providers/deepseek.svg"); }
+.model-option-icon[data-brand="minimax"], .model-provider-mark[data-brand="minimax"] { background-image: url("../assets/providers/minimax.svg"); }
+.model-option-icon[data-brand="moonshot"], .model-provider-mark[data-brand="moonshot"] { background-image: url("../assets/providers/moonshot.svg"); }
+.model-option-icon[data-brand="openai"], .model-provider-mark[data-brand="openai"] { background-image: url("../assets/providers/openai.svg"); }
+.model-option-icon[data-brand="zhipu"], .model-provider-mark[data-brand="zhipu"] { background-image: url("../assets/providers/zhipu.svg"); }
+.model-option-icon[data-brand="custom"], .model-provider-mark[data-brand="custom"] { background-image: url("../assets/providers/custom.svg"); }
+
+/* The tick, not a filled row, is what marks the model in use: with several
+   rows sharing the same colours it would otherwise read as a hover. */
+.model-option-check {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  color: #191919;
+}
+
+/* The one row the signed-in account's credits pay for (#2474): an outline, not
+   a chip — no fill, so it sits on the row's own surface and on the hover grey
+   without repainting either. It must not shrink: on a narrow menu the model
+   name is the part that truncates, and a clipped 「积分」 would say nothing.
+   Both greys are existing tokens: --text-faint draws the frame, because
+   --border-soft (1.2:1 on white) reads as no frame at all, and --text-hint is
+   the type, because --text-faint at 11px (3.4:1) is below the AA floor the rest
+   of the shell keeps. */
+.model-option-badge {
+  /* A flex box of a fixed height: the word is centred in both axes by the box
+     itself, and the badge's centre is the model name's (align-self, not a
+     baseline offset). 6px is --radius-xs, visible at this size. */
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid var(--text-faint);
+  border-radius: var(--radius-xs);
+  color: var(--text-hint);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.model-menu-divider {
+  height: 1px;
+  margin: 10px 0;
+  background: #f0f0f0;
+}
+
+.model-option.is-add {
+  color: #4d4d4d;
+}
+
+.model-option.is-add:hover {
+  color: #191919;
+}
+
+/* The plus sits in the same slot as a brand mark so the labels line up. */
+.model-option-plus {
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  flex: 0 0 20px;
+  color: #8c8c8c;
+}
+
+.model-option.is-add:hover .model-option-plus {
+  color: #4d4d4d;
+}
+
+/* 会话设置 is two cards laid side by side: the session's rows, and the choices
+   of whichever row is open. They are siblings rather than a nested flyout so
+   the choices are never clipped by the row column. The outer element is only
+   the anchor, which is why it drops the plain dropdown's chrome. */
+.composer-dropdown.is-settings {
+  left: 0;
+  width: max-content;
+  max-height: none;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+/* The choices open beside the rows, not inside the column's flow: the menu is
+   anchored to its button by its bottom edge, so a flyout that made the menu
+   taller would drag the rows the reader is already looking at upwards. Taken
+   out of flow, the flyout leaves the rows exactly where they were. */
+.session-menu {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+}
+
+.session-menu-panel,
+.session-menu-flyout {
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border: 1px solid #ececec;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 14px 40px rgba(25, 25, 25, 0.14);
+}
+
+.session-menu-flyout {
+  position: absolute;
+  top: 0;
+  left: calc(100% + 4px);
+}
+
+.session-menu-panel {
+  width: 320px;
+}
+
+.session-menu-flyout {
+  width: 300px;
+}
+
+.session-menu-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 10px;
+  border-radius: 12px;
+  color: #191919;
+  font-size: 14px;
+  text-align: left;
+}
+
+.session-menu-row:hover:not(:disabled),
+.session-menu-row.is-open {
+  background: #f5f5f5;
+}
+
+.session-menu-row:disabled {
+  cursor: default;
+}
+
+.session-menu-row:disabled .session-menu-icon,
+.session-menu-row:disabled .session-menu-label {
+  color: #b3b3b3;
+}
+
+/* A row that holds a control of its own (the auto-review switch) rather than
+   opening a flyout: only the control is a target, so the row does not light up
+   as if pressing anywhere would do something. */
+.session-menu-row.is-static {
+  cursor: default;
+}
+
+.session-menu-row.is-static:hover {
+  background: transparent;
+}
+
+/* Why a row's control will not take effect. It reads as part of the row above
+   rather than as a new setting of its own. */
+.session-menu-note {
+  margin: -4px 10px 6px;
+  color: #8a8a8a;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.session-menu-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  color: #4d4d4d;
+}
+
+.session-menu-label {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The row's current value, as the reference draws it: a quiet pill that also
+   carries the mark saying a panel opens from here. */
+.session-menu-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  flex: 0 0 auto;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: #f2f2f2;
+  color: #4d4d4d;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+/* The text's ink sits half a pixel above the line box's middle in this font at
+   12px; on a 24px capsule that reads as high, so the label alone is lowered to
+   where the eye expects it. The icon and chevron are already symmetric. */
+.session-menu-value-text {
+  transform: translateY(0.5px);
+}
+
+.session-menu-chev {
+  color: #a6a6a6;
+}
+
+.session-menu-divider {
+  height: 1px;
+  margin: 3px -6px;
+  background: #f0f0f0;
+}
+
+.session-flyout-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 40px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  color: #191919;
+  font-size: 14px;
+  text-align: left;
+}
+
+.session-flyout-row:hover {
+  background: #f5f5f5;
+}
+
+.session-flyout-icon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  color: #4d4d4d;
+}
+
+.session-flyout-label {
+  flex: 1;
+  min-width: 0;
+}
+
+/* The permission options carry their consequence under the name: what the
+   switch allows is text here, not a tooltip that only a mouse can reach. */
+.session-flyout-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.session-flyout-text .session-flyout-label {
+  flex: none;
+}
+
+.session-flyout-desc {
+  color: var(--text-hint);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* Why the mode can be changed while a turn is running (#1330). The two rows
+   above already say what each mode allows; this says when the choice lands. */
+.session-flyout-note {
+  margin: 8px 10px 2px;
+  padding-top: 8px;
+  border-top: 1px solid #ececec;
+  color: var(--text-hint);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.session-flyout-note:empty { display: none; }
+
+/* Read by assistive technology, drawn for nobody: the row's explanation is in
+   a tooltip the eye sees and the name must not swallow. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.session-flyout-check {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: #0f766e;
+}
+
+/* 完全访问 is the one option that widens the session's reach, so it is the one
+   option that is coloured rather than told apart by position alone. */
+.session-flyout-row.is-danger,
+.session-flyout-row.is-danger .session-flyout-icon {
+  color: #c2410c;
+}
+
+/* 无's mark: a dash in a quiet square, the shape the reference uses for
+   "nothing chosen" rather than an empty tick slot. */
+.session-flyout-none {
+  display: grid;
+  place-items: center;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: #f2f2f2;
+  color: #8c8c8c;
+}
+
+.session-flyout-row.is-action {
+  color: #8c8c8c;
+}
+
+/* ── 专家's catalog ─────────────────────────────────────────────────────────
+   专家 is a list of the experts a session can be bound to, not a pair of
+   fixed choices: the reference draws it as a search line over a scrolling
+   column of two-line rows — initial, name, what the expert does. 无 and 新建
+   stay below the list, one as the way to unbind and the other as the way to
+   an expert this catalog does not have yet. */
+/* Anchored by its bottom edge, unlike 权限's short flyout: this card is as tall
+   as the catalog, and the composer it hangs off sits at the bottom of the
+   window — grown downwards from the top of the menu it would run off screen. */
+.session-menu-flyout.is-experts {
+  top: auto;
+  bottom: 0;
+  width: 380px;
+  padding: 8px;
+}
+
+/* Below this width the session menu itself reaches past the rail, and a
+   flyout anchored to its right edge would lose its rows and its binding hint.
+   The catalog becomes a viewport sheet instead. */
+@media (max-width: 760px) {
+  .session-menu-flyout.is-experts {
+    position: fixed;
+    top: auto;
+    right: 12px;
+    bottom: 12px;
+    left: 12px;
+    width: auto;
+    max-height: min(78vh, 560px);
+  }
+}
+
+.expert-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 6px 8px 8px;
+  color: #a6a6a6;
+}
+
+.expert-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: #191919;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.expert-search input::placeholder {
+  color: #a6a6a6;
+}
+
+/* The search removes the browser's own clear button: the field is one quiet
+   line, and a second control inside it would be louder than the field. */
+.expert-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.session-menu-flyout.is-experts .session-menu-divider {
+  margin: 4px -8px;
+}
+
+.expert-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: min(340px, 52vh);
+  margin: 4px 0;
+  overflow-y: auto;
+  scrollbar-color: #dedede transparent;
+  scrollbar-width: thin;
+}
+
+.expert-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  flex: 0 0 auto;
+  padding: 7px 8px;
+  border-radius: 8px;
+  text-align: left;
+}
+
+.expert-row:hover:not(:disabled),
+.expert-row.is-selected:not(:disabled) {
+  background: #f5f5f5;
+}
+
+.expert-row:disabled {
+  background: transparent;
+  cursor: default;
+}
+
+.expert-row:disabled .expert-name,
+.expert-row:disabled .session-flyout-check {
+  color: #8c8c8c;
+}
+
+.expert-row:disabled .expert-mark {
+  opacity: 0.5;
+}
+
+.expert-mark {
+  display: grid;
+  place-items: center;
+  flex: 0 0 22px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.expert-mark.is-none {
+  background: #f2f2f2;
+  color: #8c8c8c;
+}
+
+/* A skill's mark is the tile 设置 › 技能 draws: the skill's initial on the soft
+   surface, so the same catalog looks the same in both lists. */
+.expert-mark.is-skill {
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+  font-weight: 700;
+}
+
+/* The `/` palette, anchored to the input it belongs to: it floats above the
+   composer rather than pushing the page down, because the draft underneath is
+   still the thing being written. */
+.composer-skills {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-3);
+  max-height: min(340px, 52vh);
+  overflow-y: auto;
+  scrollbar-color: #dedede transparent;
+  scrollbar-width: thin;
+}
+
+.expert-mark.is-blue { background: #4a7cf5; }
+.expert-mark.is-pink { background: #ef5da8; }
+.expert-mark.is-amber { background: #f5a524; }
+.expert-mark.is-violet { background: #a855f7; }
+.expert-mark.is-teal { background: #14b8a6; }
+
+.expert-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.expert-name {
+  overflow: hidden;
+  color: #191919;
+  font-size: 13px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The description is one line by design: it is there to tell two experts
+   apart at a glance, and the full text lives in settings. */
+.expert-desc {
+  overflow: hidden;
+  color: #8c8c8c;
+  font-size: 12px;
+  line-height: 17px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.expert-note {
+  margin: 0;
+  padding: 10px 8px;
+  color: var(--text-hint);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* Binding applies the role's instructions; the external runtime only starts
+   for an explicit delegation. One quiet line under the catalog says so. */
+.expert-binding-hint {
+  flex: 0 0 auto;
+  border-top: 1px solid #ededed;
+  text-align: left;
+  line-height: 17px;
+}
+
+.expert-row .session-flyout-check {
+  margin-left: 2px;
+}
+
+/* The row's explanation, shown over the row above rather than pushing the
+   panel wider. */
+.session-menu-tip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 40px;
+  z-index: 2;
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: #191919;
+  color: #fff;
+  font-size: 12.5px;
+  line-height: 1.35;
+  width: max-content;
+  max-width: min(320px, calc(100vw - 96px));
+  white-space: normal;
+  overflow-wrap: anywhere;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(2px);
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.session-menu-row:hover .session-menu-tip,
+.session-menu-row:focus-visible .session-menu-tip {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+/* ── workspace panel ────────────────────────────────────────────────────── */
+
+.workspace-panel {
+  position: relative;
+  flex: 0 0 var(--panel-width, 720px);
+  width: var(--panel-width, 720px);
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin: 6px 0 6px 6px;
+  /* Align the panel head with the session bar (#2390). */
+  padding-top: 0;
+  background: #fff;
+}
+
+/* Closed means gone from the shell, not just narrower than its content: the
+   panel is rendered for the whole task page so its splitter keeps its identity,
+   and this is the one rule that decides whether the column is there. */
+.app-shell.workspace-hidden .workspace-panel {
+  display: none;
+}
+
+/* ── full-screen panel ──────────────────────────────────────────────────── */
+
+/* Where the conversation column starts, measured from the window's left
+   edge: the rail, its gutter, and the task column while it stands beside the
+   conversation. The 6px is `.main-area`'s own left margin, PANEL_SHELL_GUTTER
+   in `app/panel-width.ts`. */
+.app-shell {
+  --panel-fullscreen-inset: calc(var(--d-rail, 72px) + 6px);
+}
+
+.app-shell:not(.sidebar-hidden) {
+  --panel-fullscreen-inset: calc(var(--d-rail, 72px) + 6px + var(--d-sidebar, 296px));
+}
+
+/* Full screen is the same panel, stretched from the conversation column's left
+   edge to the window's right edge, which is where the panel already ends. Its
+   place in the shell's row is unchanged: the negative margin gives back
+   exactly what the width took, so the conversation column keeps its width
+   under the panel and is not laid out again when the panel returns. Nothing
+   in the panel is mounted again, so the document keeps its scroll offset. */
+.workspace-panel.is-fullscreen {
+  width: calc(100vw - var(--panel-fullscreen-inset));
+  flex-basis: auto;
+  margin-left: calc(var(--panel-width, 720px) + 6px - 100vw + var(--panel-fullscreen-inset));
+  /* Above the conversation column, below every dialog: one opened from the
+     document still paints over the panel. */
+  z-index: 380;
+}
+
+/* Neither edge separates two columns any more, so neither handle has a width
+   to change. */
+.workspace-panel.is-fullscreen > .workspace-splitter,
+.workspace-panel.is-fullscreen .panel-splitter {
+  display: none;
+}
+
+/* Full screen is for the document: the list gives it the column. The split
+   itself is kept, and the list is back where it was when the panel returns. */
+.workspace-panel.is-fullscreen .panel-list {
+  display: none;
+}
+
+/* A line of prose keeps a reading measure in the wider panel, the same 70ch
+   the plain-text page reads at (`.tab-content-source.is-prose`), centred in
+   the document. Tables and code keep the whole width. The measure is
+   resolved once, at the body text's size, and inherited as a length: each
+   block would otherwise resolve `ch` against its own font, and a heading set
+   larger would start to the left of the paragraphs. */
+@property --doc-measure {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+
+.workspace-panel.is-fullscreen .doc-body .text,
+.artifact-dialog.is-fullscreen .doc-body .text {
+  --doc-measure: 70ch;
+}
+
+.workspace-panel.is-fullscreen .doc-body .text :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote),
+.artifact-dialog.is-fullscreen .doc-body .text :is(h1, h2, h3, h4, h5, h6, p, ul, ol, blockquote) {
+  max-width: var(--doc-measure);
+  margin-right: auto;
+  margin-left: auto;
+}
+
+.workspace-panel.is-fullscreen .tab-content-source.is-prose,
+.artifact-dialog.is-fullscreen .tab-content-source.is-prose {
+  margin-right: auto;
+  margin-left: auto;
+}
+
+/* A PDF, a table or a workbook fills the height as well as the width. Each
+   one scrolls inside a box bounded by the document area, which is also what
+   keeps a table's header in view while its rows scroll. */
+.workspace-panel.is-fullscreen .doc-body:has(.pdf-view, .data-view),
+.artifact-dialog.is-fullscreen .doc-body:has(.pdf-view, .data-view) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workspace-panel.is-fullscreen .doc-body:has(.pdf-view, .data-view) > .artifact-canvas,
+.workspace-panel.is-fullscreen :is(.pdf-view, .data-view),
+.artifact-dialog.is-fullscreen .doc-body:has(.pdf-view, .data-view) > .artifact-canvas,
+.artifact-dialog.is-fullscreen :is(.pdf-view, .data-view) {
+  flex: 1;
+  min-height: 0;
+}
+
+.workspace-panel.is-fullscreen :is(.pdf-view iframe, .data-scroll),
+.artifact-dialog.is-fullscreen :is(.pdf-view iframe, .data-scroll) {
+  flex: 1;
+  height: auto;
+  min-height: 0;
+}
+
+/* The reader's three type sizes. Small squares so the group sits beside the
+   document's other controls without pushing them aside; the chosen one keeps a
+   ring, which is the only state it has. */
+.reader-font {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px;
+}
+
+.reader-font-button {
+  min-width: 24px;
+  height: 22px;
+  padding: 0 4px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #6b6b6b;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.reader-font-button:hover {
+  background: #e8e8e8;
+  color: #191919;
+}
+
+.reader-font-button.is-active {
+  border-color: currentColor;
+  color: var(--accent, #2563eb);
+}
+
+.workspace-splitter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -4px;
+  width: 8px;
+  cursor: col-resize;
+  z-index: 5;
+}
+
+.workspace-splitter:hover,
+.workspace-splitter:focus-visible {
+  background: rgba(20, 118, 255, 0.08);
+  outline: 0;
+}
+
+.panel-head {
+  flex: 0 0 var(--d-head);
+  height: var(--d-head);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 16px;
+}
+
+.panel-group-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.panel-group-tab {
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 13px;
+  border-radius: 8px;
+  color: #4d4d4d;
+  font-size: 13px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.panel-group-tab svg {
+  width: 16px;
+  height: 16px;
+}
+
+.panel-group-tab:hover {
+  background: #f7f7f7;
+}
+
+.panel-group-tab.is-active {
+  background: rgba(243, 243, 243, 0.85);
+  color: #191919;
+}
+
+/* Compact header: the active group keeps its name, the others are their icons
+   with the name as the tooltip and accessible label. That is what lets the
+   three groups fit in the list's own width instead of widening the panel to
+   the reading width it is trying not to use. */
+.workspace-panel.is-compact .panel-group-tab {
+  gap: 6px;
+  padding: 0 10px;
+}
+
+.workspace-panel.is-compact .panel-group-tab:not(.is-active) > span {
+  display: none;
+}
+
+.panel-head-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.panel-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* The list's width is the divider's, not the handoff's fixed 240: the reader
+   sets it by dragging, and the token is only where it starts. */
+.panel-list {
+  width: var(--panel-list-width, var(--d-panel-list));
+  flex: 0 0 var(--panel-list-width, var(--d-panel-list));
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 16px 20px;
+  border-right: 1px solid #e6e6e6;
+  overflow-y: auto;
+}
+
+/* Dragged to its end, the list goes rather than becoming a strip of rows that
+   cannot be read. The document then has the panel to itself. */
+.panel-body.is-list-closed .panel-list {
+  display: none;
+}
+
+/* The same at the other end: the document column closes and the list takes the
+   whole panel. It comes back when a row is clicked or the divider is dragged
+   back — see `openDoc`. */
+.panel-body.is-doc-closed .panel-doc {
+  display: none;
+}
+
+.panel-body.is-doc-closed .panel-list {
+  width: auto;
+  flex: 1 1 auto;
+  border-right: 0;
+}
+
+/* The divider between the two columns. It overlays the list's border rather
+   than taking a column of its own, so neither side loses a pixel to chrome. */
+.panel-splitter {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--panel-list-width, var(--d-panel-list)) - 5px);
+  width: 10px;
+  z-index: 4;
+  cursor: col-resize;
+  background: transparent;
+}
+
+.panel-splitter:hover,
+.panel-splitter:focus-visible {
+  background: rgba(20, 118, 255, 0.08);
+  outline: 0;
+}
+
+/* A closed edge keeps the divider as wide as the control drawn on it: the
+   pointer has to be able to reach the control without the first few pixels
+   belonging to something else, and a press anywhere in the band is still a
+   drag. No tint on hover — the control itself is the feedback, and a band the
+   height of the panel would be the hairline again in another colour. */
+.panel-body.is-list-closed .panel-splitter {
+  left: 0;
+  width: 26px;
+  /* The whole edge is the button while a column is closed: a click anywhere in
+     the band brings it back, so the pointer says so everywhere in it. Dragging
+     still works, but that is the less likely thing to do with a column that is
+     already gone. */
+  cursor: pointer;
+  background: transparent;
+}
+
+.panel-body.is-doc-closed .panel-splitter {
+  left: auto;
+  right: 0;
+  width: 26px;
+  cursor: pointer;
+  background: transparent;
+}
+
+/* A closed column has no border left to show where it was, and a hairline on
+   the empty edge reads as a stray line rather than a handle. The edge stays
+   bare until the pointer reaches the divider; then the control below appears. */
+.panel-expand {
+  position: absolute;
+  top: 50%;
+  z-index: 5;
+  width: 22px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 1px solid #ececec;
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 4px 14px rgba(25, 25, 25, 0.12);
+  color: #555;
+  opacity: 0;
+  /* A click is what this is for, so it reads as a button to the pointer even
+     though the press carries on to the divider underneath and can still start
+     a drag. */
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+.panel-expand:hover {
+  border-color: #dcdcdc;
+  background: #fafafa;
+  color: #191919;
+}
+
+.panel-expand.is-left {
+  left: 3px;
+}
+
+.panel-expand.is-right {
+  right: 3px;
+}
+
+/* It sits inside the divider's band, so the band's hover — and its own, which
+   counts as the band's — keeps it out. */
+.panel-splitter:hover .panel-expand {
+  opacity: 1;
+}
+
+.panel-list-title {
+  flex: 0 0 auto;
+  padding: 0 8px 12px;
+  color: #191919;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+/* The list is a scrolling column of flex items, so everything in it above the
+   rows has to refuse to shrink. Without this the search box gave up ten of its
+   32 pixels as soon as the tree was long enough to overflow — the artifacts
+   panel, with four rows, kept the height the workspace panel lost. */
+.panel-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  height: 32px;
+  min-height: 32px;
+  margin: 0 0 12px;
+  padding: 0 10px;
+  border: 1px solid #e6e6e6;
+  border-radius: 8px;
+  color: #a6a6a6;
+}
+
+.panel-search svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+
+.panel-search input {
+  width: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 12px;
+}
+
+/* A text input matches :focus-visible even when it was clicked, so the global
+   focus rule drew a blue ring inside the field the moment the pointer landed in
+   it. The box is already drawn; its border darkening is the whole cue a search
+   field needs. */
+.panel-search input:focus-visible {
+  box-shadow: none;
+}
+
+.panel-search:focus-within {
+  border-color: #c9c9c9;
+  color: #777;
+}
+
+.panel-list-row {
+  width: 100%;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 9px;
+  border-radius: 7px;
+  color: #4d4d4d;
+  font-size: 13px;
+  text-align: left;
+}
+
+.panel-list-row svg {
+  width: 15px;
+  height: 15px;
+  flex: 0 0 15px;
+  color: #777;
+}
+
+.panel-list-row .label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The second fact beside a repeated name — `v2` for another version, or the
+   folder for another artifact. It is the row's secondary fact, so it takes the
+   space the name leaves and never more than half the row. */
+.panel-list-row .label-meta {
+  margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  color: #a6a6a6;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.panel-list-row:hover {
+  background: #f7f7f7;
+}
+
+.panel-list-row.is-active {
+  background: #ededed;
+  color: #191919;
+}
+
+.panel-list-row.is-folder {
+  color: #191919;
+  font-weight: 500;
+}
+
+.panel-list-row .tree-chev {
+  width: 10px;
+  color: #a6a6a6;
+  font-size: 9px;
+  transition: transform 0.15s ease;
+}
+
+.panel-list-row.is-open .tree-chev {
+  transform: rotate(90deg);
+}
+
+.panel-list-group {
+  padding-left: 10px;
+}
+
+/* One Session's artifacts. The list is a scrolling flex column, so a section
+   keeps its rows together and refuses to shrink them away; the gap is what
+   separates one Session from the next without a rule between them. */
+.panel-output {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+}
+
+.panel-output + .panel-output {
+  margin-top: 14px;
+}
+
+/* The heading names the Session the rows below belong to, so it carries the
+   weight of a section title rather than of a caption: the same 13px as a file
+   name, in the darkest ink and semibold, which is what makes the group
+   findable when the reader is scanning past several of them. Every Session's
+   name is set alike — which one is open is the badge's job at the end of the
+   row, not a change of type between rows the reader is comparing. It is a row
+   like the folders in the tree beside it — same 30px height, same hover —
+   because clicking it folds its group away. */
+.panel-output-head {
+  width: 100%;
+  min-height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 9px;
+  border-radius: 7px;
+  color: #191919;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.panel-output-head:hover {
+  background: #f7f7f7;
+}
+
+.panel-output-head .label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The same 15px slot as a row's file glyph, so the Session's name starts on
+   the same stem as the file names under it. */
+.panel-output-head .tree-chev {
+  width: 15px;
+  flex: 0 0 15px;
+  color: #a6a6a6;
+  font-size: 9px;
+  text-align: center;
+  transition: transform 0.15s ease;
+}
+
+.panel-output-head.is-open .tree-chev {
+  transform: rotate(90deg);
+}
+
+.panel-output-head .label-meta {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: #a6a6a6;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+
+.panel-empty {
+  padding: 40px 16px;
+  color: #a6a6a6;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+}
+
+.panel-loading {
+  display: grid;
+  gap: 12px;
+  padding: 16px 12px;
+}
+
+.panel-loading-label {
+  color: #a6a6a6;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.panel-loading-skeleton {
+  display: grid;
+  gap: 8px;
+}
+
+.panel-skeleton-head {
+  height: 14px;
+  width: 62%;
+}
+
+.panel-skeleton-row {
+  height: 28px;
+  width: 100%;
+}
+
+.panel-skeleton-row.is-short {
+  width: 78%;
+}
+
+.panel-doc {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* The strip row: the tabs on the left, the document actions on the right.
+   These two must stay separate elements — a single row that is also the
+   tablist gets its fixed 46px height read as a width when it becomes a flex
+   item itself, which clipped every tab past the first few pixels. */
+.doc-tabbar {
+  flex: 0 0 46px;
+  height: 46px;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  padding: 0 20px;
+  min-width: 0;
+}
+
+.doc-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 46px;
+  display: flex;
+  align-items: stretch;
+  gap: 20px;
+  /* Many open documents scroll instead of widening the panel; the wheel and
+     a trackpad are enough, so the bar stays 46px with no scrollbar gutter. */
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.doc-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.doc-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  /* A tab is as wide as what it says: a short name gets a short tab, and one
+     document does not leave the next one squeezed into an ellipsis. The strip
+     scrolls once the tabs together outgrow it, and the ceiling stops a single
+     long path from pushing every other tab off screen. */
+  flex: 0 0 auto;
+  max-width: 220px;
+  padding: 0;
+  color: #8c8c8c;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.doc-tab::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: transparent;
+}
+
+.doc-tab.is-active {
+  color: #191919;
+}
+
+.doc-tab.is-active::after {
+  background: #191919;
+}
+
+.doc-tab-label {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+/* The name keeps the space; the second fact only gets what is left, and only
+   when two open documents share a name (two versions of one `trace.md`, or two
+   files of the same name in different folders). */
+.doc-tab-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.doc-tab-hint {
+  /* A far larger shrink factor makes the folder give up its room first: the
+     name is what identifies the document, and it keeps its ellipsis budget
+     until the folder has none left. */
+  flex: 0 50 auto;
+  min-width: 0;
+  max-width: 50%;
+  overflow: hidden;
+  color: var(--text-hint);
+  font-size: 11px;
+  text-overflow: ellipsis;
+}
+
+/* The ✕ is an svg, not the character: a glyph carries its own side bearings
+   and baseline, so the 18px hover square was visibly off-centre around it. */
+.doc-tab-close {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 4px;
+  color: #a6a6a6;
+}
+
+.doc-tab-close svg {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 10px;
+}
+
+.doc-tab-close:hover {
+  background: #f0f0f0;
+  color: #191919;
+}
+
+.doc-tabs-actions {
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* The open artifact's version picker, at the document's top right. It is drawn
+   here rather than left to a native select: the platform's popup is a square
+   list in the system highlight colour, which sits badly in a panel this quiet.
+   The trigger is a soft pill; the menu is the composer menus' card. */
+.doc-versions {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin-right: 2px;
+}
+
+.doc-version-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 7px 0 9px;
+  border: 1px solid #ececec;
+  border-radius: 7px;
+  color: #4d4d4d;
+  font-size: 12px;
+  line-height: 1;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.doc-version-button svg {
+  color: #a6a6a6;
+  flex: 0 0 10px;
+}
+
+.doc-version-button:hover,
+.doc-version-button.is-open {
+  border-color: #dcdcdc;
+  background: #f7f7f7;
+  color: #191919;
+}
+
+.doc-version-button:focus-visible {
+  border-color: #c9c9c9;
+  box-shadow: none;
+}
+
+.doc-version-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 40;
+  min-width: 200px;
+  max-width: 320px;
+  padding: 4px;
+  border: 1px solid #ececec;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 12px 32px rgba(25, 25, 25, 0.14);
+}
+
+.doc-version-option {
+  width: 100%;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 8px;
+  border-radius: 7px;
+  color: #4d4d4d;
+  font-size: 12px;
+  text-align: left;
+}
+
+.doc-version-option:hover {
+  background: #f5f5f5;
+  color: #191919;
+}
+
+/* The tick, not a filled row: with the rows this close in weight a highlight
+   would read as hover, and the version in use has to survive the pointer
+   leaving. */
+.doc-version-option.is-current {
+  color: #191919;
+}
+
+.doc-version-option svg {
+  color: #191919;
+  flex: 0 0 12px;
+}
+
+/* The producing Session and the time, so v4 is attributable at a glance: a
+   version number alone cannot say whether it is this conversation's work. */
+.doc-version-meta {
+  flex: 1;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: #8c8c8c;
+  font-size: 11px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 24px 40px;
+}
+
+.doc-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+.doc-body::-webkit-scrollbar-thumb {
+  border: 2px solid #fff;
+  border-radius: 4px;
+  background: #dedede;
+}
+
+/* The body's type is the reading mode's to change; the defaults are what the
+   document has always been set at, so a reader who never touches the control
+   sees no difference. `--doc-line-height` is a length because the measure
+   below is resolved in the body's own type. */
+.doc-body .text {
+  font-size: var(--doc-font-size, 15px);
+  line-height: var(--doc-line-height, 26px);
+}
+
+.doc-body .text h1 {
+  margin: 18px 0 16px;
+  font-size: 30px;
+  line-height: 40px;
+  letter-spacing: -0.01em;
+}
+
+.doc-body .text h2 {
+  margin: 26px 0 10px;
+  font-size: 20px;
+  line-height: 30px;
+}
+
+.doc-body .text h3 {
+  margin: 20px 0 8px;
+  font-size: 16px;
+}
+
+.doc-body .text p,
+.doc-body .text li {
+  font-size: var(--doc-font-size, 15px);
+  line-height: var(--doc-line-height, 26px);
+}
+
+.doc-body .text table {
+  font-size: 13px;
+}
+
+/* The design's table rows are 32.5px tall: the 26px line with 3px above and
+   below it (#2393). */
+.doc-body .text th,
+.doc-body .text td {
+  padding: 3px 10px;
+}
+
+/* A generated page is sandboxed in a frame, so it scrolls inside the document
+   rather than stretching the panel; the canvas around it keeps the frame off
+   the document's own padding. */
+.artifact-canvas {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.artifact-html-frame {
+  width: 100%;
+  min-height: 520px;
+  border: 1px solid #ececec;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.tab-content-source {
+  margin: 0;
+  padding: 4px 0;
+  color: #4d4d4d;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Plain text without a markup language: the answer, the note, the report a
+   model wrote out as .txt. It becomes a page rather than a box of source — the
+   document's own type and measure, no border, and no scroll area of its own
+   inside the document's. The blank lines the author wrote still do the
+   paragraphing, so nothing has to be guessed at. */
+.tab-content-source.is-prose {
+  max-width: 70ch;
+  max-height: none;
+  overflow: visible;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #333;
+  font-family: var(--font-sans);
+  font-size: var(--doc-font-size, 14px);
+  line-height: var(--doc-line-height, 1.9);
+}
+
+.doc-placeholder {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  color: #a6a6a6;
+  font-size: 13px;
+}
+
+/* 任务 progress */
+.progress-view {
+  flex: 1;
+  min-height: 0;
+  padding: 16px 24px 40px;
+  overflow-y: auto;
+}
+
+.progress-title {
+  margin: 0 0 16px;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.progress-stats {
+  display: flex;
+  align-items: baseline;
+  gap: 22px;
+  color: #8c8c8c;
+  font-size: 12px;
+}
+
+.progress-stats .percent {
+  color: #191919;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.progress-stats strong {
+  margin-left: 4px;
+  color: #191919;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.progress-elapsed {
+  margin-left: auto;
+  color: #a6a6a6;
+  font-size: 12px;
+}
+
+.progress-track {
+  height: 3px;
+  margin: 10px 0 22px;
+  border-radius: 2px;
+  background: #ededed;
+  overflow: hidden;
+}
+
+.progress-track span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #22a06b;
+  transition: width 0.3s ease;
+}
+
+.progress-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.progress-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  color: #4d4d4d;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.progress-step .step-icon {
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  color: #fff;
+  background: #22a06b;
+  font-size: 10px;
+}
+
+.progress-step.is-running .step-icon {
+  color: #1476ff;
+  background: transparent;
+}
+
+.progress-step.is-pending {
+  color: #a6a6a6;
+}
+
+.progress-step.is-pending .step-icon {
+  color: #b3b3b3;
+  background: transparent;
+}
+
+/* ── settings ───────────────────────────────────────────────────────────── */
+
+.settings-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  margin: 6px 0;
+  background: #fff;
+  overflow-y: auto;
+}
+
+.settings-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 42px 64px 80px;
+}
+
+.set-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 0 0 24px;
+}
+
+.set-head h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.set-head .sub {
+  margin-top: 4px;
+  color: #777;
+  font-size: 13px;
+}
+
+.set-eyebrow {
+  display: none;
+}
+
+.set-nav-row {
+  width: 100%;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px;
+  border-radius: 8px;
+  color: #191919;
+  font-size: 14px;
+  text-align: left;
+}
+
+.set-nav-row svg {
+  width: 17px;
+  height: 17px;
+  flex: 0 0 17px;
+  color: #4d4d4d;
+}
+
+.set-nav-row:hover {
+  background: rgba(25, 25, 25, 0.04);
+}
+
+.set-nav-row.is-active {
+  background: #e8e8e8;
+}
+
+.set-nav-row.is-active svg {
+  color: #191919;
+}
+
+.set-category {
+  display: none;
+}
+
+.set-scroll {
+  min-height: 0;
+  overflow-y: auto;
+  padding-top: 2px;
+}
+
+.set-scroll > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-save-all {
+  position: sticky;
+  top: 0;
+}
+
+/* Settings form primitives, retuned for the handoff. */
+.settings-section {
+  margin: 0 0 26px;
+}
+
+.settings-group-head,
+.settings-section > h2 {
+  margin: 0 0 12px;
+  color: #4d4d4d;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.settings-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-height: 90px;
+  padding: 16px 20px;
+  border: 1px solid #e6e6e6;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.settings-card-mark {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: #eef5ff;
+  color: #1476ff;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.settings-card-main strong {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #191919;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.settings-card-main small {
+  display: block;
+  margin-top: 2px;
+  color: #777;
+  font-size: 13px;
+}
+
+.settings-card-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.settings-tag {
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: #f5f5f5;
+  color: #4d4d4d;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.settings-tag.is-primary {
+  background: #eef5ff;
+  color: #1476ff;
+}
+
+.settings-tag.is-on,
+.settings-tag.is-ok {
+  background: #e9f7ef;
+  color: #1a8a5a;
+}
+
+.settings-tag.is-warn {
+  background: #fdf3de;
+  color: #8a5a00;
+}
+
+.settings-tag.is-off {
+  background: #f5f5f5;
+  color: #a6a6a6;
+}
+
+.settings-link {
+  padding: 4px 8px;
+  color: #1476ff;
+  font-size: 13px;
+}
+
+.settings-link:hover {
+  text-decoration: underline;
+}
+
+.settings-icon-button,
+.settings-card-actions .icon-button {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  color: #4d4d4d;
+}
+
+.settings-icon-button:hover,
+.settings-card-actions .icon-button:hover {
+  background: #f2f2f2;
+  color: #191919;
+}
+
+/* #2401: a disabled icon control has to look disabled. The shared rule above
+   declares size, radius, colour and :hover only, and tokens.css keeps
+   cursor: pointer on every button, so without this a control that is
+   mid-refresh renders pixel-identically to an idle one. Same treatment as the
+   proxy page's icon button. */
+.settings-icon-button:disabled,
+.settings-card-actions .icon-button:disabled {
+  opacity: .4;
+  cursor: default;
+}
+
+.settings-icon-button svg,
+.settings-card-actions .icon-button svg {
+  width: 16px;
+  height: 16px;
+}
+
+.settings-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 4px;
+  background: #ececec;
+}
+
+.pill-button {
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid #dcdcdc;
+  background: #fff;
+  color: #191919;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pill-button:hover {
+  background: #f7f7f7;
+}
+
+.pill-button.is-dark {
+  border-color: #191919;
+  background: #191919;
+  color: #fff;
+}
+
+.pill-button.is-dark:hover {
+  background: #000;
+}
+
+.pill-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.set-head .pill-button.is-dark {
+  margin-left: auto;
+}
+
+.settings-empty {
+  padding: 26px;
+  border: 1px dashed #e0e0e0;
+  border-radius: 12px;
+  color: #a6a6a6;
+  font-size: 13px;
+  text-align: center;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 14px;
+}
+
+.field-label {
+  color: #4d4d4d;
+  font-size: 12px;
+}
+
+.field-label .opt {
+  margin-left: 4px;
+  color: #a6a6a6;
+}
+
+.field-input,
+.field-select {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  outline: 0;
+  background: #fff;
+  font-size: 13px;
+}
+
+.field-input:focus,
+.field-select:focus {
+  border-color: #191919;
+  box-shadow: 0 0 0 1px #191919;
+}
+
+.field-secret {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.field-secret .field-input {
+  padding-right: 62px;
+}
+
+.field-secret-toggle {
+  position: absolute;
+  right: 4px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: #777;
+  font-size: 12px;
+}
+
+.field-secret-toggle:hover {
+  background: #f2f2f2;
+}
+
+.field-row.is-action {
+  display: flex;
+  gap: 8px;
+}
+
+.field-row.is-action .field-input {
+  flex: 1;
+}
+
+/* The 模型名称 field (ModelForm): an input plus our own dropdown, since a
+ * native datalist both filters itself by the input's value and paints its
+ * picker indicator low in the box.
+ *
+ * The menu is portalled to <body>, so it is fixed-positioned and takes its
+ * geometry from the input's viewport rect (see menuGeometry in ModelForm).
+ * It used to be absolute inside the field, which let the settings modal's own
+ * `overflow-y: auto` clip it after the first row — the listing then looked
+ * two entries tall, drew over the action buttons, and had no scrollbar the
+ * reader could reach. */
+.field-combo {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+}
+
+.field-combo .field-input {
+  flex: 1;
+  min-width: 0;
+  /* Room for the caret. */
+  padding-right: 36px;
+}
+
+/* 刷新列表 beside the field, not laid over its placeholder as grey text: the
+ * old inline label read as part of the placeholder, hid half of it, and gave
+ * no sign that it was a button. */
+.field-refresh {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  /* Wide enough for 正在刷新… / Refreshing…, so the field next to it does not
+     shrink and grow while the request is out. */
+  min-width: 106px;
+  padding: 0 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-s);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  white-space: nowrap;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+
+.field-refresh:hover:not(:disabled) {
+  border-color: #bfbfbf;
+  background: var(--surface-subtle);
+  color: var(--text-strong);
+}
+
+.field-refresh:disabled {
+  cursor: default;
+  background: var(--surface-subtle);
+  color: var(--muted-light);
+}
+
+.field-refresh .spinner {
+  width: 12px;
+  height: 12px;
+  border-width: 1.5px;
+}
+
+.field-combo-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease;
+}
+
+.field-combo-toggle:hover {
+  background: var(--surface-soft);
+  color: var(--text-strong);
+}
+
+.field-combo-toggle.is-open {
+  color: var(--text-strong);
+}
+
+.field-combo-toggle svg {
+  transition: transform .15s ease;
+}
+
+.field-combo-toggle.is-open svg {
+  transform: rotate(180deg);
+}
+
+/* The square footprint behind the rounded menu. Its colour fills the notch a
+ * rounded corner leaves, so a menu opened upward over the form cannot show a
+ * sliver of the label behind it at that corner. */
+.field-combo-anchor {
+  position: fixed;
+  /* Above 设置's own surface (`.config-backdrop`, 1200) — the portal lives on
+     <body>, outside that stacking context — and below a confirmation dialog
+     (1300). */
+  z-index: 1250;
+  background: var(--surface);
+  animation: comboIn .12s ease-out;
+}
+
+.field-combo-menu {
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, .18);
+}
+
+@keyframes comboIn {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.field-combo-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #c9ced5 transparent;
+  scrollbar-width: thin;
+}
+
+.field-combo-list::-webkit-scrollbar {
+  width: 10px;
+}
+
+.field-combo-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.field-combo-list::-webkit-scrollbar-thumb {
+  border: 3px solid var(--surface);
+  border-radius: 999px;
+  background: #c9ced5;
+}
+
+.field-combo-list::-webkit-scrollbar-thumb:hover {
+  background: #aeb5bf;
+}
+
+.field-combo-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 6px 9px;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+
+.field-combo-option.is-active {
+  background: var(--primary-softer);
+}
+
+.field-combo-option.is-current {
+  background: var(--primary-soft);
+}
+
+.field-combo-option.is-current.is-active {
+  background: var(--primary-tint);
+}
+
+.field-combo-option-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.field-combo-option-id {
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.field-combo-option.is-current .field-combo-option-id {
+  font-weight: 600;
+}
+
+.field-combo-option-name {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.field-combo-check {
+  flex: 0 0 auto;
+  color: var(--primary);
+}
+
+.field-combo-empty {
+  flex: 0 0 auto;
+  padding: 14px 12px 16px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.test-result {
+  margin: 6px 0 14px;
+  color: #8a5a00;
+  font-size: 12px;
+}
+
+.test-result.is-ok {
+  color: #1a8a5a;
+}
+
+.test-result.is-fail {
+  color: #c23b3b;
+}
+
+.form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+/* The demoted actions (取消, the wizard's 返回上一步) sit on the far side of the
+ * row; the test and submit buttons keep the right edge. */
+.form-actions-start {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* ── the add-model form ──────────────────────────────────────────────────────
+ *
+ * The form is shared with the wizard, so its dialog-only polish is scoped to
+ * the settings modal: the wizard keeps its own step scale. */
+.settings-modal .model-form .field {
+  margin-bottom: 15px;
+}
+
+.settings-modal .model-form .field-label {
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.settings-modal .model-form .field-label .opt {
+  font-weight: 500;
+}
+
+.settings-modal .model-form .field-input {
+  height: 36px;
+  border-color: var(--border-strong);
+  border-radius: 9px;
+  color: var(--text-strong);
+  transition: border-color .15s ease, background-color .15s ease, box-shadow .15s ease;
+}
+
+.settings-modal .model-form .field-input::placeholder {
+  color: var(--muted-light);
+}
+
+.settings-modal .model-form .field-input:hover:not(:disabled) {
+  border-color: #bfbfbf;
+}
+
+.settings-modal .model-form .field-input:focus {
+  border-color: var(--primary);
+  box-shadow: var(--shadow-glow);
+}
+
+.settings-modal .model-form .field-input:disabled {
+  background: var(--surface-subtle);
+  color: var(--muted);
+}
+
+.settings-modal .model-form .field-secret-toggle {
+  right: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  color: var(--muted);
+}
+
+.settings-modal .model-form .field-secret-toggle:hover {
+  background: var(--surface-soft);
+  color: var(--text-strong);
+}
+
+/* The verdict is a banner, not a line of coloured text: a failed connection is
+ * the one thing on this page the reader has to notice. */
+.settings-modal .model-form .test-result {
+  padding: 10px 12px;
+  border-radius: var(--radius-s);
+  background: var(--warning-soft);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.settings-modal .model-form .test-result.is-ok {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.settings-modal .model-form .test-result.is-fail {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* A failed connection has to be distinguishable at a glance from a pass, and
+   this surface draws no marker of its own. It is prefixed on the message itself
+   rather than on the banner, so the `✕` and the sentence share a line. Scoped to
+   the settings modal: the same .test-result is drawn by the first-run wizard,
+   which already prefixes `✗` (wizard.css) — a shared rule would print both. */
+.settings-modal .model-form .test-result.is-fail > div::before {
+  content: "✕ ";
+}
+
+/* The API's own sentence, under the category line it belongs to: readable, but
+   quieter than the line the reader acts on. Not scoped to the settings modal:
+   the same .test-result is drawn by the first-run wizard and the login model
+   step, which have no .settings-modal ancestor, and there the detail would
+   otherwise run on into the category sentence as one block of text. */
+.test-result .test-result-detail {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-hint);
+  font-size: 11px;
+}
+
+.settings-modal .model-form .form-actions {
+  align-items: center;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.settings-modal .model-form .form-actions-start {
+  margin-right: auto;
+}
+
+.settings-modal .model-form .form-actions .primary-button,
+.settings-modal .model-form .form-actions .secondary-button {
+  height: 34px;
+  padding: 0 16px;
+  font-size: 12.5px;
+}
+
+/* 服务商类型 / 接口协议 are drawn by `ListSelect`, not by a native <select>:
+ * the OS popup cannot take this form's type, spacing or hover states. These
+ * rules put the trigger on the same row as the fields in each host — 36px on
+ * the add page, the wizard's own 32px step scale. */
+.settings-modal .model-form .list-select.is-bare,
+.wizard-page .model-form .list-select.is-bare {
+  flex: none;
+  width: 100%;
+}
+
+.settings-modal .model-form .list-select-trigger {
+  height: 36px;
+  border-color: var(--border-strong);
+  border-radius: 9px;
+  font-size: 13px;
+}
+
+.settings-modal .model-form .list-select-trigger:hover:not(:disabled) {
+  border-color: #bfbfbf;
+}
+
+.wizard-page .model-form .list-select-trigger {
+  height: 32px;
+  border-color: var(--wizard-line);
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.wizard-page .model-form .list-select-trigger:hover:not(:disabled) {
+  border-color: #a8a8a8;
+}
+
+.wizard-page .model-form .list-select-trigger.is-open,
+.wizard-page .model-form .list-select-trigger:focus-visible {
+  border-color: var(--wizard-ink);
+  box-shadow: 0 0 0 3px rgba(25, 25, 25, .08);
+}
+
+/* 刷新列表 beside the wizard's 32px model field. The row is `align-items:
+   center` there, so the button does not stretch to the input; give it the
+   wizard's own height, line and type scale instead of the dialog's. */
+.wizard-page .field-row .field-refresh {
+  height: 32px;
+  border-color: var(--wizard-line);
+  border-radius: 6px;
+  font-size: 14px;
+}
+
+.wizard-page .field-row .field-refresh:hover:not(:disabled) {
+  border-color: #a8a8a8;
+}
+
+.secondary-button,
+.primary-button {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 12px;
+  border: 1px solid #dcdcdc;
+  background: #fff;
+  color: #191919;
+  font-size: 12px;
+}
+
+.secondary-button:hover {
+  background: #f7f7f7;
+}
+
+.primary-button {
+  border-color: #191919;
+  background: #191919;
+  color: #fff;
+}
+
+.primary-button:hover {
+  background: #000;
+}
+
+.primary-button:disabled,
+.secondary-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* A settings form that opens over its page — 添加模型 and 新增/编辑专家. Its
+   own title is the modal's. */
+.settings-modal {
+  width: min(540px, calc(100vw - 64px));
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  padding: 22px 24px 20px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 24px 80px rgba(25, 25, 25, 0.25);
+}
+
+/* The specialist form stacks a textarea and two checkbox groups, so it needs
+   room the model form's five fields do not. */
+.settings-modal.is-wide {
+  width: min(640px, calc(100vw - 64px));
+}
+
+.settings-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.settings-modal-heading {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.settings-modal-head h2 {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+/* One line under the title saying what the form is for (添加模型). */
+.settings-modal-hint {
+  color: var(--text-faint);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.settings-modal-close {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  margin-top: -2px;
+  border-radius: 8px;
+  color: #777;
+  font-size: 18px;
+}
+
+.settings-modal-close:disabled {
+  opacity: .45;
+}
+
+.settings-modal-close:hover:not(:disabled) {
+  background: #f2f2f2;
+  color: #191919;
+}
+
+/* The specialist form keeps the settings card's stacked rows, but inside a
+   modal the card itself is not a card — only the modal's own surface shows. */
+.settings-modal .settings-card.is-form {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+/* A field whose label carries a character counter, as the specialist form's
+   name and description do. */
+.settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.settings-field-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* A section title has to read before the sentence under it: the title carries
+   the weight and the heading colour, the hint steps back. */
+.settings-field-label {
+  color: #191919;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.settings-field-label.is-required::after {
+  content: " *" / "";
+  color: var(--danger);
+}
+
+.settings-field-count {
+  color: var(--text-hint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-field-hint {
+  color: var(--text-hint);
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+
+.settings-field-hint.is-error {
+  color: var(--danger);
+}
+
+/* Two short optional fields — the skill form's license and version. */
+.settings-field-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+@media (max-width: 560px) {
+  .settings-field-pair {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* The instructions box carries its counter inside the field, clear of the
+   native resize handle in the corner. */
+.settings-textarea-wrap {
+  position: relative;
+  display: block;
+}
+
+.settings-textarea-wrap .field-textarea {
+  display: block;
+  padding-bottom: 28px;
+}
+
+.settings-textarea-count {
+  position: absolute;
+  right: 18px;
+  bottom: 8px;
+  color: var(--text-hint);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* ── 能力: the options a specialist may call ─────────────────────────────── */
+
+.settings-ability {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.settings-ability .settings-field-hint {
+  margin-top: -4px;
+}
+
+.settings-ability-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.settings-ability-option.is-selected {
+  border-color: var(--primary);
+  background: var(--primary-softer);
+}
+
+.settings-ability-option input[type="radio"] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  accent-color: var(--primary);
+}
+
+.settings-ability-option-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.settings-ability-option-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-ability-option-title {
+  color: #191919;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-ability-default {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--success-soft);
+  color: var(--success);
+  font-size: 10.5px;
+  font-weight: 650;
+  line-height: 1.6;
+}
+
+.settings-ability-option-hint {
+  color: var(--text-hint);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.settings-ability-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-hint);
+  font-size: 12px;
+}
+
+.settings-ability-divider::before,
+.settings-ability-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border);
+}
+
+.settings-ability-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.settings-ability-tabs {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.settings-ability-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: #777;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.settings-ability-tab:hover {
+  background: var(--surface-soft);
+  color: #191919;
+}
+
+.settings-ability-tab.is-active {
+  border-color: var(--border);
+  background: var(--surface-subtle);
+  color: #191919;
+}
+
+.settings-ability-tab-count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-soft);
+  color: #777;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.settings-ability-tab.is-active .settings-ability-tab-count {
+  background: #e9e9e9;
+  color: #191919;
+}
+
+.settings-ability-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 8px;
+  background: #fff;
+  color: #4d4d4d;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.settings-ability-add:hover {
+  border-color: #191919;
+  color: #191919;
+}
+
+.settings-ability-add:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.settings-ability-empty {
+  margin: 0;
+  padding: 22px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  color: #a6a6a6;
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.settings-ability-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.settings-ability-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+
+.settings-ability-item-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-ability-remove {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  color: #a6a6a6;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.settings-ability-remove:hover {
+  background: var(--surface-soft);
+  color: #191919;
+}
+
+.settings-ability-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: #777;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.settings-ability-note-icon {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+  display: grid;
+  place-items: center;
+  border: 1px solid #b3b3b3;
+  border-radius: 50%;
+  color: #8c8c8c;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+/* The picker is a settings modal nested in the specialist form. */
+.settings-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.settings-picker .settings-ability-tab {
+  height: 32px;
+}
+
+.settings-picker .settings-card-actions {
+  justify-content: flex-end;
+}
+
+.settings-picker-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 320px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.settings-picker-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.settings-picker-option + .settings-picker-option {
+  border-top: 1px solid var(--border-soft);
+}
+
+.settings-picker-option:hover {
+  background: var(--surface-subtle);
+}
+
+.settings-picker-option input[type="checkbox"] {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin: 2px 0 0;
+  accent-color: var(--primary);
+}
+
+.settings-picker-option-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-picker-option-name {
+  color: #191919;
+  font-size: 12.5px;
+  font-weight: 550;
+}
+
+.settings-picker-option-detail {
+  color: #8c8c8c;
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.settings-picker-empty {
+  margin: 0;
+  padding: 28px 14px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 10px;
+  color: #a6a6a6;
+  font-size: 12.5px;
+  text-align: center;
+}
+
+/* A picker nested inside a settings modal covers everything, including the
+   form that opened it. */
+.settings-modal .modal-scrim {
+  z-index: 90;
+  background: rgba(25, 25, 25, 0.18);
+}
+
+.modal-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  background: rgba(25, 25, 25, 0.28);
+}
+
+/* ── responsive ───────────────────────────────────────────────────────────────── */
+
+/* The task column used to drop to 256px here. It no longer does: its width is
+   now the user's, and the ceiling in `sidebarCeiling` already narrows it
+   whenever the conversation would otherwise be squeezed. A second fixed rule
+   here would disagree with the width the shell published. */
+
+@media (max-width: 820px) {
+  .sidebar {
+    display: none;
+  }
+
+  .workspace-panel {
+    display: none;
+  }
+}
+
+/* ── additions for the wiring pass ──────────────────────────────────────── */
+
+.settings-note {
+  margin: 0 0 12px;
+  color: #777;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.model-page {
+  display: flex;
+  flex-direction: column;
+}
+
+.pill-button.is-dark {
+  height: 36px;
+  padding: 0 18px;
+  border-color: #191919;
+  background: #191919;
+  color: #fff;
+  font-size: 13px;
+}
+
+.pill-button.is-dark:hover {
+  background: #000;
+}
+
+.model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+/* #2368: one card per provider. The heading carries the provider's identity,
+   its model count, its credential state and the newest probe in the group; the
+   existing model rows sit underneath with every action they had. */
+.model-provider-card {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid #e6e6e6;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.model-provider-card.is-unavailable {
+  border-color: #ededed;
+  background: #fafafa;
+}
+
+.model-provider-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 18px 12px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.model-provider-mark {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 8px;
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+}
+
+.model-provider-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.model-provider-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.model-provider-title h3 {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #191919;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.model-provider-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  color: #777;
+  font-size: 12.5px;
+}
+
+.model-provider-credential.is-ok,
+.model-provider-test.is-ok { color: #1a8a5a; }
+.model-provider-credential.is-missing,
+.model-provider-test.is-fail { color: #c23b3b; }
+
+.model-provider-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+/* The card owns the outline now; the rows are its sections, separated by a
+   hairline rather than each drawing a card of its own. */
+.model-provider-rows .model-row {
+  border: 0;
+  border-radius: 0;
+  border-top: 1px solid #f0f0f0;
+}
+
+.model-provider-rows .model-row:first-child {
+  border-top: 0;
+}
+
+.model-provider-empty {
+  margin: 0;
+  padding: 0 18px 16px;
+  color: #777;
+  font-size: 12.5px;
+}
+
+.model-row {
+  min-height: 78px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 18px;
+  border: 1px solid #e6e6e6;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.model-row-mark {
+  width: 40px;
+  height: 40px;
+  flex: 0 0 40px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.model-row-mark.tone-1 { background: #191919; }
+.model-row-mark.tone-2 { background: #7b61ff; }
+.model-row-mark.tone-3 { background: #1476ff; }
+.model-row-mark.tone-4 { background: #1f9d7a; }
+.model-row-mark.tone-5 { background: #d09016; }
+.model-row-mark.tone-6 { background: #d4517d; }
+
+/* The identity of a row is also the control that opens it, so it is a button
+   that has to look like the text it replaces. */
+.model-row-main {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-row-main:hover strong { color: var(--primary-strong); }
+
+/* A row that cannot open — no account signed in, or a retired model — is
+   text, not a link. */
+.model-row-main:disabled { cursor: default; }
+.model-row-main:disabled:hover strong { color: inherit; }
+
+.model-row-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.model-row-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #191919;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+/* The row clips its model name, not its verdict: at 320 px the pass line plus
+ * the caveat clause is wider than the row, and an ellipsis on the whole line
+ * hid exactly the clause added for the reader who never hovers (#1635). */
+.model-row-main small {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 2px;
+  margin-top: 3px;
+  color: #777;
+  font-size: 12.5px;
+}
+
+.model-row-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The row's probe verdict carries the same two states as the model form's
+   banner: a pass and a failure used to be the same grey, so the row never said
+   which one it was (#1635). Same palette as `.test-result.is-ok` / `.is-fail`,
+   no new colour. */
+.model-row-probe .model-row-probe-note {
+  color: inherit;
+  font-style: normal;
+  opacity: 0.9;
+}
+
+/* The verdict gets the row's second line to itself: sharing the first line with
+ * the model name clipped the very clause this row exists to show (#1635). It is
+ * still one ellipsised line of its own, so a long failure sentence keeps its
+ * `title` as the complete copy. */
+.model-row-probe {
+  flex: 1 0 100%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-row-probe.is-ok {
+  color: #1a8a5a;
+  white-space: normal;
+}
+
+.model-row-probe.is-fail {
+  color: #c23b3b;
+}
+
+/* The visible limit on what a pass proves, on its own muted line so the
+ * verdict above stays one short phrase (#824, #1535). It wraps rather than
+ * clips: #1535 and #824 exist so a reader who never hovers still sees this
+ * line, and a cut tail is the loss `9a466be9` already fixed on the verdict. */
+.model-row-probe-caveat {
+  flex: 1 0 100%;
+  min-width: 0;
+  white-space: normal;
+  color: var(--text-hint);
+  font-size: 11.5px;
+}
+
+.model-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+
+.model-row-actions .sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 6px;
+  background: #ececec;
+}
+
+/* An open row keeps its identity on the first line and takes the editor on a
+   line of its own, so the mark and the actions do not move when it opens. */
+.model-row.is-open {
+  flex-wrap: wrap;
+  border-color: var(--primary-border-soft);
+}
+
+/* The credits model belongs to the account. Signed out it stays on the list —
+   it comes back with the next sign-in — but nothing about it is actionable, so
+   the row is muted and its identity no longer answers a hover. */
+.model-row.is-unavailable {
+  border-color: #ededed;
+  background: #fafafa;
+}
+
+.model-row.is-unavailable .model-row-main { cursor: default; }
+.model-row.is-unavailable .model-row-main:hover strong { color: #a6a6a6; }
+.model-row.is-unavailable .model-row-title strong,
+.model-row.is-unavailable .model-row-main small { color: #a6a6a6; }
+.model-row.is-unavailable .model-row-mark { opacity: .45; }
+
+.model-row-detail {
+  flex: 0 0 100%;
+  display: grid;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid #f0f0f0;
+}
+
+.model-row-detail .field-input { max-width: 360px; }
+
+.model-row-detail-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* The stored last test (#1750): its own block so the date, the diagnosis and
+ * the two actions stay one unit when the row is open. */
+.model-test-record {
+  display: grid;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid #f0f0f0;
+}
+
+.model-test-record-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.model-test-record-title > small {
+  margin-left: auto;
+}
+
+.model-test-record .is-ok { color: #1a8a5a; }
+.model-test-record .is-fail { color: #c23b3b; }
+
+/* The per-protocol rows of a stored compatibility run: the same text the
+ * copied diagnosis carries, aligned so the `=` columns line up. */
+.model-test-record-matrix {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.model-field {
+  display: grid;
+  gap: 5px;
+}
+
+.model-field > span {
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* A row's delete can fail after its dialog has closed; the message stays on
+   the row it belongs to, on a line of its own. */
+.model-row-failure { flex: 0 0 100%; }
+
+/* The hint and the listing's age share the line under the field: the first
+   explains what the list is, the second when it was read. */
+.model-picker-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+
+.model-picker-source { margin: 0 0 0 auto; }
+
+/* The model dropdown and its refresh share a line: refreshing only makes sense
+   next to the list it replaces, so it sits at the trigger's own baseline rather
+   than at the end of the action row. */
+.model-pick-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.list-select {
+  display: grid;
+  flex: 0 1 360px;
+  gap: 5px;
+  min-width: 0;
+}
+
+.list-select-caption {
+  color: var(--text-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+/* In a row whose title already names the field, as 界面语言 does. The trigger
+   takes the width its longest choice needs and no more, so it sits at the right
+   edge of the row instead of stretching the card. */
+.list-select.is-bare { flex: 0 0 200px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+
+.list-select-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #e2e2e2;
+  border-radius: 8px;
+  background: #fff;
+  color: #191919;
+  font-size: 13px;
+  text-align: left;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.list-select-trigger:hover:not(:disabled) { border-color: #c9c9c9; }
+
+.list-select-trigger.is-open,
+.list-select-trigger:focus-visible {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(20, 118, 255, 0.12);
+  outline: none;
+}
+
+.list-select-trigger:disabled {
+  background: #fafafa;
+  color: #a6a6a6;
+  cursor: default;
+}
+
+.list-select-value {
+  /* Without this a flex child refuses to shrink below its content, so a longer
+   * label (the English 研究模板 names) widened the trigger past its 200px box
+   * instead of ellipsizing inside it. */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list-select-chevron {
+  flex: 0 0 auto;
+  color: #8c8c8c;
+  transition: transform 0.15s ease;
+}
+
+.list-select-trigger.is-open .list-select-chevron { transform: rotate(180deg); }
+
+/* Portalled to the body: the settings pane scrolls, so a menu drawn inside it
+   would be cut off at the pane's edge. Above the settings surface (1200) and
+   the confirmation dialog (1300), below a toast (2000). The square anchor
+   behind the rounded list fills the corner notch, so a list opened upward
+   cannot show a sliver of a label at that corner. */
+.list-select-anchor {
+  position: fixed;
+  z-index: 1400;
+  background: var(--surface);
+  animation: comboIn .12s ease-out;
+}
+
+.list-select-menu {
+  max-height: 300px;
+  overflow-y: auto;
+  /* The list scrolls on its own; reaching its end should not start scrolling
+     the settings pane behind it. */
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, .18);
+  outline: none;
+  scrollbar-color: #c9ced5 transparent;
+  scrollbar-width: thin;
+}
+
+.list-select-menu::-webkit-scrollbar { width: 10px; }
+.list-select-menu::-webkit-scrollbar-track { background: transparent; }
+.list-select-menu::-webkit-scrollbar-thumb {
+  border: 3px solid var(--surface);
+  border-radius: 999px;
+  background: #c9ced5;
+}
+.list-select-menu::-webkit-scrollbar-thumb:hover { background: #aeb5bf; }
+
+.list-select-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 7px 10px;
+  border-radius: var(--radius-xs);
+  color: var(--text-strong);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.list-select-option.is-active { background: var(--primary-softer); }
+
+.list-select-option.is-selected {
+  color: var(--primary-strong);
+  font-weight: 600;
+}
+
+.list-select-option.is-disabled {
+  color: var(--muted-light);
+  cursor: default;
+}
+
+.list-select-option.is-disabled.is-active { background: transparent; }
+
+.list-select-option-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list-select-badge {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #f2f2f2;
+  color: #999;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.list-select-check {
+  flex: 0 0 auto;
+  color: var(--primary);
+}
+
+/* Reads the provider's list again. Neutral at rest — a blue label would claim
+   it is the row's primary action, which is 保存 — and only picks up the accent
+   under the pointer. */
+.model-refresh {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid #e2e2e2;
+  border-radius: 8px;
+  background: #fff;
+  color: #6b6b6b;
+  font-size: 12.5px;
+  white-space: nowrap;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.model-refresh:hover:not(:disabled) {
+  border-color: var(--primary-border-soft);
+  background: #f7f9ff;
+  color: var(--primary-strong);
+}
+
+.model-refresh:disabled {
+  background: #fafafa;
+  color: #a6a6a6;
+  cursor: progress;
+}
+
+.model-refresh .spinner {
+  width: 12px;
+  height: 12px;
+  border-color: #e0e0e0;
+  border-top-color: #8c8c8c;
+}
+
+.link-button {
+  padding: 4px 2px;
+  color: #1476ff;
+  font-size: 12.5px;
+}
+
+.link-button:hover {
+  text-decoration: underline;
+}
+
+.model-icon-button {
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  color: #777;
+}
+
+.model-icon-button:hover:not(:disabled) {
+  background: #f2f2f2;
+  color: #191919;
+}
+
+.model-icon-button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.model-icon-button .spinner {
+  width: 13px;
+  height: 13px;
+  border-width: 1.4px;
+}
+
+/* ── delegated subagent ──────────────────────────────────────────────────── */
+
+/* The one line a delegation leaves in the run: same rhythm as a tool call, so
+ *  it reads as part of the work rather than as a second kind of message. It is
+ *  a button because pressing it opens the child's own record in the panel. */
+.subagent-line {
+  display: grid;
+  /* The first column is as wide as a tool card's glyph and the row has no
+     side padding: a delegation has to start on the same vertical as the
+     thought and tool rows above it, not six pixels in. */
+  grid-template-columns: 11px minmax(0, 1fr) auto 12px;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 28px;
+  margin: 4px 0;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #8c8c8c;
+  font: inherit;
+  /* The same 13px as the thought and tool rows: every kind of work in the
+     stream is one size, and only the answer is prose. The 22px line-height
+     and 28px min-height are what hold the row's height, so the rhythm between
+     modules does not move. */
+  font-size: 13px;
+  line-height: 22px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.subagent-line:hover {
+  background: #f7f7f7;
+  color: #191919;
+}
+
+.subagent-line-icon {
+  display: inline-grid;
+  place-items: center;
+  color: #b3b3b3;
+  font-size: 12px;
+}
+
+.subagent-line.is-failed .subagent-line-icon,
+.subagent-line.is-timed_out .subagent-line-icon {
+  color: #d84a3a;
+}
+
+.subagent-line-title {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* "Subagent" names what the row is; the task beside it is only its subject,
+ *  so the label carries the weight and the summary steps back. Both stay in
+ *  the run's quiet gray: a delegation is work, not an answer. */
+.subagent-line-label {
+  flex: 0 0 auto;
+  color: #8c8c8c;
+  font-weight: 500;
+}
+
+.subagent-line-text {
+  min-width: 0;
+  overflow: hidden;
+  color: #8c8c8c;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+.subagent-line:hover .subagent-line-label {
+  color: #191919;
+}
+
+.subagent-line:hover .subagent-line-text {
+  color: #6b6b6b;
+}
+
+.subagent-line-status {
+  color: #b3b3b3;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.subagent-line.is-failed .subagent-line-status,
+.subagent-line.is-timed_out .subagent-line-status {
+  color: #d84a3a;
+}
+
+.subagent-line-chev {
+  color: #b3b3b3;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.subagent-line:hover .subagent-line-chev {
+  color: #191919;
+}
+
+/* The subagent mode of the panel: the task, in the place the group tabs
+ *  normally occupy. 团队 is deliberately not one of those tabs, and the head
+ *  carries no back arrow: the transcript line that opened the child is the way
+ *  back out. */
+.panel-head.is-subagent {
+  gap: 8px;
+}
+
+.panel-subagent-title {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.panel-subagent-label {
+  flex: 0 0 auto;
+  color: #191919;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.panel-subagent-text {
+  min-width: 0;
+  overflow: hidden;
+  color: #8a8a8a;
+  font-size: 13.5px;
+  font-weight: 400;
+  text-overflow: ellipsis;
+}
+
+.panel-body.is-subagent {
+  display: block;
+  padding: 4px 20px 24px;
+  overflow-y: auto;
+}
+
+.subagent-detail {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+}
+
+.subagent-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0 14px;
+  border-bottom: 1px solid #ececec;
+  color: #4d4d4d;
+  font-size: 13px;
+}
+
+.subagent-status-icon {
+  display: inline-grid;
+  place-items: center;
+  color: #1476ff;
+}
+
+.subagent-status.is-failed .subagent-status-icon,
+.subagent-status.is-timed_out .subagent-status-icon {
+  color: #d84a3a;
+}
+
+.subagent-status-meta {
+  color: #9a9a9a;
+  font-size: 12px;
+}
+
+.subagent-status-meta::before {
+  margin-right: 8px;
+  color: #b3b3b3;
+  content: "·";
+}
+
+.subagent-error {
+  margin: 14px 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(216, 74, 58, 0.06);
+  color: #a3301f;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.subagent-error-title {
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+/* The record has stopped refreshing. A notice, not an error: the steps shown
+   are real, they may just be behind what the child has done. */
+.subagent-stale {
+  margin: 10px 0 0;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(245, 165, 36, 0.1);
+  color: #8a5a12;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.subagent-steps {
+  padding-top: 4px;
+}
+
+.subagent-step {
+  margin: 2px 0;
+}
+
+.subagent-step > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: #4d4d4d;
+  font-size: 13px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.subagent-step > summary::-webkit-details-marker {
+  display: none;
+}
+
+.subagent-step > summary:hover {
+  background: #f7f7f7;
+}
+
+.subagent-step-icon {
+  width: 14px;
+  display: inline-grid;
+  place-items: center;
+  color: #b3b3b3;
+  font-size: 12px;
+}
+
+.subagent-step.is-failed > summary .subagent-step-icon {
+  color: #d84a3a;
+}
+
+.subagent-step-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-step .collapse-chev {
+  margin-left: auto;
+  color: #b3b3b3;
+  font-size: 14px;
+  transition: transform 0.15s ease;
+}
+
+.subagent-step[open] > summary .collapse-chev {
+  transform: rotate(90deg);
+}
+
+.subagent-step-body {
+  padding: 4px 8px 10px 30px;
+}
+
+.subagent-step-label {
+  margin: 6px 0 4px;
+  color: #9a9a9a;
+  font-size: 12px;
+}
+
+.subagent-pre {
+  max-height: 320px;
+  margin: 4px 0;
+  padding: 10px 12px;
+  overflow: auto;
+  border-radius: 8px;
+  background: #f7f7f7;
+  font-size: 12px;
+  line-height: 18px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* A tool's result sits in a box of its own, as the child's final answer does,
+ *  so a long result cannot be mistaken for the timeline around it. */
+.subagent-tool-output {
+  margin-top: 8px;
+  padding: 10px 14px;
+  border: 1px solid #e6e6e6;
+  border-radius: 8px;
+  background: #fbfbfb;
+  font-size: 13px;
+  line-height: 22px;
+}
+
+.subagent-tool-output > :first-child {
+  margin-top: 0;
+}
+
+.subagent-tool-output > :last-child {
+  margin-bottom: 0;
+}
+
+.subagent-tool-output .subagent-pre {
+  margin: 8px 0 0;
+  padding: 0;
+  /* The box itself is the boundary; a border per section would draw the label
+     groups as separate cards and hide the reading order. */
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+/* A result is read in parts — its status line, the fields a reader can act on,
+ *  then the command's own labelled streams — so each part keeps its own
+ *  heading instead of running into the one above it (#1431). */
+.subagent-output-summary {
+  color: #6b6b6b;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.subagent-output-label {
+  margin: 8px 0 2px;
+  color: #9a9a9a;
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.subagent-tool-output > :first-child,
+.subagent-tool-output > :first-child > .subagent-output-label {
+  margin-top: 0;
+}
+
+.subagent-output-section .subagent-pre {
+  margin-top: 0;
+}
+
+/* The complete result record, folded away from the output a reader came for:
+ *  execution and runner identifiers, timestamps and `[omitted]` placeholders
+ *  are diagnostics, not command output. */
+.subagent-step-audit {
+  margin-top: 10px;
+}
+
+.subagent-step-audit > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  list-style: none;
+  color: #9a9a9a;
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.subagent-step-audit > summary::-webkit-details-marker {
+  display: none;
+}
+
+.subagent-step-audit > summary:hover {
+  color: #6b6b6b;
+}
+
+.subagent-step-audit > summary .collapse-chev {
+  color: #b3b3b3;
+  font-size: 14px;
+  transition: transform 0.15s ease;
+}
+
+.subagent-step-audit[open] > summary .collapse-chev {
+  transform: rotate(90deg);
+}
+
+.subagent-step-audit .subagent-pre {
+  max-height: 240px;
+}
+
+/* The panel is read in three parts — what was asked, what was done, what came
+ *  back — so each is named, and the later two are ruled off from the one above.
+ *  Without the headings the brief and the first reply ran together. */
+.subagent-section-title {
+  margin-bottom: 6px;
+  color: #9a9a9a;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+}
+
+/* The brief and the timeline are cards that start closed: the panel opens on
+ *  what the child concluded, and each card is a fold the reader opens when the
+ *  answer raises a question. The card is the frame, so what it holds needs no
+ *  box of its own. */
+.subagent-card {
+  margin-top: 14px;
+  border: 1px solid #ececec;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.subagent-card > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 8px 14px;
+  border-radius: 9px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+
+.subagent-card > summary::-webkit-details-marker {
+  display: none;
+}
+
+.subagent-card > summary:hover {
+  background: #fafafa;
+}
+
+.subagent-card[open] > summary {
+  border-bottom: 1px solid #f0f0f0;
+  border-radius: 9px 9px 0 0;
+}
+
+.subagent-card > summary .subagent-section-title {
+  margin-bottom: 0;
+}
+
+.subagent-card > summary .collapse-chev {
+  margin-left: auto;
+  color: #b3b3b3;
+  font-size: 14px;
+  transition: transform 0.15s ease;
+}
+
+.subagent-card[open] > summary .collapse-chev {
+  transform: rotate(90deg);
+}
+
+.subagent-card-body {
+  padding: 12px 14px 14px;
+}
+
+.subagent-card-body > :first-child {
+  margin-top: 0;
+}
+
+.subagent-card-body > :last-child {
+  margin-bottom: 0;
+}
+
+.subagent-task-paths {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed #e0e0e0;
+  font-size: 12px;
+}
+
+/* The path row opens the card body when there is no prompt to separate it from. */
+.subagent-task-paths:first-child {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.subagent-task-paths-label {
+  margin-right: 2px;
+  color: #9a9a9a;
+}
+
+/* A path is a token, not a sentence: a chip keeps it apart from the prose
+ *  around it and lets a long name show its tail through the title. */
+.subagent-task-path {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 1px 8px;
+  border: 1px solid #e0e0e0;
+  border-radius: 999px;
+  background: #fff;
+  color: #4d4d4d;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A reply is prose, not a row: always open, at the indent of the body above. */
+.subagent-step.is-assistant > .subagent-step-body {
+  padding: 2px 8px 12px 30px;
+  color: #4d4d4d;
+}
+
+.subagent-output {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid #ececec;
+}
+
+/* An archived Session says so where the reader is about to type, not only on the
+   会话管理 page they may have left. */
+.session-archived-banner { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:0; padding:8px 16px; border-top:1px solid var(--border); background:rgba(127,127,127,0.08); color:var(--muted); font-size:12px; line-height:18px; }
+/* The sentence keeps the row and the two actions sit together at its end; on a
+   narrow window the actions wrap under the sentence rather than squeezing it. */
+.session-archived-banner > [role="status"] { flex:1 1 auto; min-width:0; }
+.session-archived-actions { display:flex; gap:8px; margin-left:auto; }
+/* The welcome page stacks its content in a centred column, so the row is a flex
+   item there and would otherwise be sized to its own text: a centred strip whose
+   border and background stop mid-column and whose actions are not at the row's
+   end (#1689 review). It takes the composer's width instead. */
+.landing-inner > .session-archived-banner { align-self: stretch; }
+
+/* The title row: 科研会话, then the two controls that belong to the column — the
+   collapse toggle. Eight pixels keeps controls a pair rather
+   than scattering them across the row. */
+.side-head { align-items: center; display: flex; gap: 8px; }
+.side-head .side-title { flex: 1 1 auto; min-width: 0; }
+.side-head-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.side-head-button:hover { background: var(--hover, #eceff3); color: var(--ink, #1f2328); }
+
+/* 搜索 as a dialog: a centred panel over the page. The panel owns the field, the
+   hits and the kinds; the column behind it does not change. */
+.search-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(15, 23, 42, 0.28);
+}
+.search-panel {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 100%);
+  max-height: 70vh;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card, #fff);
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.22);
+  overflow: hidden;
+}
+.search-panel-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+.search-panel-glyph { flex: 0 0 auto; color: var(--muted); }
+.search-panel-input { flex: 1 1 auto; min-width: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 14px; }
+/* The dialog is already the focus: a ring around the field would draw a second one. */
+.search-panel-input:focus, .search-panel-input:focus-visible { outline: none; box-shadow: none; }
+.search-panel-close {
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.search-panel-close:hover { background: var(--hover, #eceff3); color: var(--ink, #1f2328); }
+.search-panel-body { flex: 1 1 auto; overflow-y: auto; padding: 8px 6px; }
+.search-panel-group + .search-panel-group { margin-top: 6px; }
+/* One size for the dialog's text: a kind's heading is set apart by its colour,
+   not by being smaller than the rows under it. */
+.search-panel-heading {
+  display: block;
+  padding: 6px 8px 2px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 18px;
+}
+.search-panel-note { margin: 8px; color: var(--muted); font-size: 12px; line-height: 18px; }
+.search-panel-note.is-error { color: var(--danger, #d4380d); }
+.search-panel-retry {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font: inherit;
+  cursor: pointer;
+}
+.search-panel-retry:hover { text-decoration: underline; }
+.search-hit {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.search-hit:hover, .search-hit.is-active { background: rgba(127, 127, 127, 0.14); }
+.search-hit-label { display: block; font-size: 13px; line-height: 18px; }
+.search-hit-detail { display: block; color: var(--muted); font-size: 11px; line-height: 16px; }
+/* Why a Session is in the list, on its own row: a long Project name above it
+   must not be able to hide the matching line. */
+.search-hit-snippet { display: block; color: var(--text); font-size: 11px; line-height: 16px; }
+/* A name hit whose body could not be searched: muted, because it explains an
+   absence rather than showing what matched. */
+.search-hit-note { display: block; color: var(--muted); font-size: 11px; line-height: 16px; }
+/* A truncated list says how much is on screen out of the total the route
+   counted, and offers the page after it. */
+.search-panel-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 2px;
+}
+.search-panel-more-count { color: var(--muted); font-size: 11px; line-height: 16px; }
+.search-panel-more-button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-strong);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.search-panel-more-button:hover:not(:disabled) { background: rgba(127, 127, 127, 0.10); }
+.search-panel-more-button:disabled { cursor: default; opacity: .45; }
+/* The footer is the dialog's only filter: 全部 groups the hits, a kind shows
+   only itself. */
+.search-panel-foot { display: flex; gap: 4px; padding: 8px 10px; border-top: 1px solid var(--border); }
+.search-kind {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+.search-kind:hover { background: rgba(127, 127, 127, 0.10); }
+.search-kind.is-on { background: rgba(127, 127, 127, 0.16); color: var(--text-strong); font-weight: 600; }
+
+/* A hit's mark: the row reads as a folder, a bubble or the file it is, so a
+   column of results can be told apart before any of them is read. */
+.search-hit-icon { flex: none; color: var(--muted); }
+.search-hit-text { min-width: 0; }
+.search-hit-label, .search-hit-detail, .search-hit-snippet, .search-hit-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* #1599: the repeated-ask count sits inside the question, and the refusals the
+   turn already made are one folded line rather than a card with dead buttons. */
+.permission-count {
+  /* The count is information, not decoration: --text-hint is the token that
+     clears the 4.5:1 floor this repository documents (tokens.css); #8a8a8a does
+     not (#1599 review F5). */
+  color: var(--text-hint);
+  font-weight: 500;
+}
+
+.permission-refused {
+  margin: 10px 0 0;
+  padding: 10px 14px;
+  border: 1px solid #ececec;
+  border-radius: 12px;
+  background: #fafafa;
+  color: #4d4d4d;
+  font-size: 12px;
+}
+
+.permission-refused > summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.permission-refused-list {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  line-height: 1.7;
+  /* A direct-host refusal is a sentence plus a command that may hold several
+     lines (the card renders it with pre-wrap for the same reason); without this
+     the row would flatten the command into one line (#1599 review F3). */
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.permission-refused-list code {
+  display: block;
+  color: var(--text-hint);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+/* #2139: the model row's thinking block, under the timeout field. */
+.model-thinking {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 14px;
+}
+
+.model-thinking-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* #2691: the row's one slider reuses the Idea Tree intensity slider; only the
+   keyboard ring and busy state are spelled out for this surface. */
+.model-thinking-slider .idea-intensity-range:focus-visible {
+  border-radius: 999px;
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.model-thinking-slider .idea-intensity-stop {
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.model-thinking-slider .idea-intensity-stop:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.model-thinking-slider .idea-intensity-range:disabled,
+.model-thinking-slider .idea-intensity-stop:disabled {
+  cursor: default;
+  opacity: .5;
+}
+
+/* Whether the model reads images: the sketchpad offers only such models. */
+.model-vision {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 14px;
+}
+
+.model-vision-choice {
+  align-items: center;
+  display: flex;
+  font-size: 13px;
+  font-weight: 600;
+  gap: 8px;
+}
+
+/* #2139: the effective thinking pair the next run uses, above the model list. */
+.model-menu-thinking {
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  margin: 0;
+  padding: 6px 12px;
+}

@@ -1,0 +1,12 @@
+--- a/application/e2e/packaged-m10-evolve-windows-runtime.spec.ts
++++ b/application/e2e/packaged-m10-evolve-windows-runtime.spec.ts
+@@ -777,7 +777,9 @@
+       }).toBeGreaterThanOrEqual(1);
+       const run1 = await waitForLiveRunOrBlock(client, sessionA, info, "REQ-15 double-click start", 180_000);
+       await win.waitForTimeout(1_500);
++      const designPosts = messagePostsA.filter((body) => (JSON.parse(body) as { content?: string }).content?.includes("/evolve-design") === true);
+       const runsAfterStart = await listEvolveRuns(client, sessionA);
++      if (designPosts.length !== 1) violations.push(`double-click produced ${designPosts.length} design message posts`);
+       if (runsAfterStart.length !== 1) violations.push(`double-click produced ${runsAfterStart.length} evolve runs`);
+       const activeAfterStart = runsAfterStart.filter((run) => ["pending", "running"].includes(run.status));
+       if (activeAfterStart.length > 1) violations.push(`more than one active run after start: ${activeAfterStart.length}`);
