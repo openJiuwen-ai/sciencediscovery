@@ -1460,6 +1460,8 @@ export const EN: Text = {
       fileFailed: "The file preview could not be read.",
       downloadFile: (name: string) => `Download ${name}`,
       unknownType: "Unknown type",
+      snapshotNotice: "Showing the cited snapshot.",
+      latestNotice: "The cited snapshot is unavailable; showing the latest content, which may have changed.",
     },
     openArtifactFailed: "The artifact could not be opened.",
     artifactMissing: "The artifact panel has no record of this artifact.",

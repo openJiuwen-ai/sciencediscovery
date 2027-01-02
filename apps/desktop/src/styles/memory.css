@@ -395,6 +395,21 @@
   overflow-wrap: anywhere;
 }
 .evidence-source-paper-link:hover { text-decoration-style: solid; }
+.evidence-source-notice {
+  margin: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-s);
+  background: var(--surface-sunk);
+  color: var(--text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.evidence-source-notice.is-latest {
+  border-color: var(--warning-border, rgba(214, 150, 0, 0.45));
+  background: var(--warning-soft, #fff7e6);
+  color: var(--warning-strong, #745612);
+}
 .evidence-source-frame {
   width: 100%;
   height: 420px;
