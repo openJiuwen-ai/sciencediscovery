@@ -6726,6 +6726,10 @@ export function createApiServer(config = loadServerConfig(), dependencies: ApiSe
       else if (code === "SKILL_VALIDATION") sendError(response, 400, message);
       else if (skillLibraryStatus !== undefined) sendError(response, skillLibraryStatus, message);
       else if (code === "INVALID_WEB_SETTINGS") sendError(response, 400, message);
+      // `normalizeEnvironmentSourceSettings` tags every strict rejection with
+      // this code, so bad input stays a 400 while a catalog write failure in
+      // the same save keeps its 500 below.
+      else if (code === "INVALID_ENVIRONMENT_SOURCE_SETTINGS") sendError(response, 400, message);
       // `normalizeSandboxNetworkSettings` tags every rejection with this code,
       // so the status follows the code rather than the prose of a message a
       // later edit could reword. Only the validation is tagged: a catalog write

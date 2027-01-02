@@ -29,6 +29,17 @@ import { hasOwn, isRecord } from "./store/catalog.js";
 const CONDA_SOURCE_IDS = new Set<string>(ENVIRONMENT_CONDA_SOURCE_PRESETS.map((preset) => preset.id));
 const PIP_SOURCE_IDS = new Set<string>(ENVIRONMENT_PIP_SOURCE_PRESETS.map((preset) => preset.id));
 
+/**
+ * A body this module refuses in strict mode is the caller's own input, whatever
+ * wording the validator chose. The code is the stable signal the HTTP catch-all
+ * maps to 400; the non-strict migration path keeps falling back to defaults.
+ */
+const INVALID_ENVIRONMENT_SOURCE_SETTINGS = "INVALID_ENVIRONMENT_SOURCE_SETTINGS";
+
+function rejectEnvironmentSourceSettings(message: string): Error {
+  return Object.assign(new Error(message), { code: INVALID_ENVIRONMENT_SOURCE_SETTINGS });
+}
+
 function normalizeSourceId<T extends string>(
   value: unknown,
   field: keyof EnvironmentSourceSettings,
@@ -37,7 +48,7 @@ function normalizeSourceId<T extends string>(
   strict: boolean,
 ): T {
   if (typeof value === "string" && sourceIds.has(value)) return value as T;
-  if (strict) throw new Error(`${field} must reference a known package source`);
+  if (strict) throw rejectEnvironmentSourceSettings(`${field} must reference a known package source`);
   return fallback;
 }
 
@@ -47,12 +58,12 @@ export function normalizeEnvironmentSourceSettings(
 ): EnvironmentSourceSettings {
   if (value === undefined || value === null) return structuredClone(DEFAULT_ENVIRONMENT_SOURCE_SETTINGS);
   if (!isRecord(value)) {
-    if (strict) throw new Error("Environment source settings must be an object");
+    if (strict) throw rejectEnvironmentSourceSettings("Environment source settings must be an object");
     return structuredClone(DEFAULT_ENVIRONMENT_SOURCE_SETTINGS);
   }
   if (strict) {
     const unknown = Object.keys(value).find((key) => key !== "condaSource" && key !== "pipSource");
-    if (unknown) throw new Error(`Unknown environment source setting: ${unknown}`);
+    if (unknown) throw rejectEnvironmentSourceSettings(`Unknown environment source setting: ${unknown}`);
   }
   return {
     condaSource: hasOwn(value, "condaSource")
