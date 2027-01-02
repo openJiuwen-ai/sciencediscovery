@@ -144,6 +144,43 @@ export function proxyEnvOverlay(proxy: ResolvedProxy | undefined): Record<string
   return overlay;
 }
 
+/** The host of an endpoint given as a URL or as a bare host, as NO_PROXY names it. */
+function directHost(endpoint: string): string | undefined {
+  const value = endpoint.trim();
+  if (!value) return undefined;
+  try {
+    // NO_PROXY names an IPv6 address without the brackets a URL puts around it.
+    const host = new URL(value.includes("://") ? value : `http://${value}`).hostname.replace(/^\[|\]$/g, "");
+    return host || undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * NO_PROXY for a stdio subprocess whose server declares direct endpoints: what
+ * `env` already names, followed by each endpoint's host that it does not name yet.
+ *
+ * Both spellings get the same list, made from both. Python reads the lowercase
+ * one first, so an entry the environment has under one spelling only would
+ * otherwise stop counting once the other is set.
+ *
+ * It is set under every policy, `direct` included. A subprocess with no proxy
+ * variable at all lets Python fall back on the Windows or macOS system proxy;
+ * one that has NO_PROXY reads its routing from the environment alone.
+ */
+export function directHostsOverlay(env: Record<string, string | undefined>, endpoints: readonly string[]): Record<string, string> {
+  const hosts = [...new Set(endpoints.map(directHost).filter((host): host is string => Boolean(host)))];
+  if (!hosts.length) return {};
+  const named = [env.NO_PROXY, env.no_proxy].flatMap((value) => (value ?? "").split(",")).map((entry) => entry.trim()).filter(Boolean);
+  const known = new Set<string>();
+  const merged = [...named, ...hosts].filter((entry) => {
+    const key = entry.toLowerCase();
+    if (known.has(key)) return false;
+    known.add(key);
+    return true;
+  }).join(",");
+  return { NO_PROXY: merged, no_proxy: merged };
+}
+
 /** Data dir `bootstrap/config.ts` defaults to when the API sets no override. */
 const DEFAULT_DATA_DIR = ".sciencediscovery-data";
 
@@ -747,6 +784,7 @@ export class McpNodeClient {
           if (!PROXY_ENV_VARS.includes(key as (typeof PROXY_ENV_VARS)[number])) env[key] = value;
         }
         Object.assign(env, overlay);
+        Object.assign(env, directHostsOverlay(env, server.directEndpoints ?? []));
         // [mac-desktop] W26: StdioClientTransport's getDefaultEnvironment()
         // builds a MINIMAL env (HOME/PATH/USER/...) that drops the shell's
         // PYTHONDONTWRITEBYTECODE — the sixth bundle-write surface (W22 fixed

@@ -5,14 +5,16 @@ start-up script does not launch it. The agent loop, model transport, MCP client,
 and web providers all run natively in the Node control plane (see
 [Agent backend](../../docs/en/developer-docs/agent-backend.md)).
 
-What remains is the two bundled provider-facing MCP servers and the external-URL
-registry they share:
+What remains is the two bundled provider-facing MCP servers, the external-URL
+registry they share, and the bridges to services a user runs on the same machine:
 
 - `src/sciencediscovery_gateway/public_biomed_mcp.py` — public biomedical sources
 - `src/sciencediscovery_gateway/uniprot_mcp.py` — UniProt records
 - `src/sciencediscovery_gateway/external_urls.py` — the operator-visible URL registry
+- `src/sciencediscovery_gateway/llm_wiki_mcp.py` — bridge to an LLM Wiki knowledge base
+- `src/sciencediscovery_gateway/stevin_mcp.py` — bridge to a Stevin mathematics workspace
 
-Both speak MCP over stdio. The Node control plane spawns them as subprocesses
+All of them speak MCP over stdio. The Node control plane spawns them as subprocesses
 using this environment's interpreter (`resolveMcpPython()` in
 `services/api/src/mcp/node-client.ts`), and remains authoritative for
 governance, permissions, caching, and downloads.

@@ -231,17 +231,17 @@ must reuse this boundary rather than keep a private lock.
 | --- | --- |
 | `packages/skill` / `skill` | Skill tools, progressive-disclosure/catalog context, state, and selection settings; retains existing Skill catalog/library asset Ports |
 | `packages/mcp` / `mcp` | MCP tool contributions, result commit, and settings; retains existing MCP clients, sources, and permission governance |
-| `packages/mcp-sources` / `connector.<source-id>` | Manages UniProt, LLM Wiki, and 11 public biomedical sources in one package; each source has its own manifest/factory and shares MCP execution/governance |
+| `packages/mcp-sources` / `connector.<source-id>` | Manages UniProt, LLM Wiki, Stevin, and 11 public biomedical sources in one package; each source has its own manifest/factory and shares MCP execution/governance |
 | `packages/scheduler` / `scheduler` | Default `task` and other Subagent scheduling tools; reuses existing orchestration rather than making another scheduler |
 | `packages/plan` / `plan` | `update_plan`, batch policy, coordinated state/context, and Project Plan display |
 | `packages/artifact-json` / `artifact-json` | JSON Artifact Web preview; raw content remains viewable when disabled |
 
-The built-in source catalog contains `uniprot`, `llm-wiki`, `arxiv`, `pubmed`,
+The built-in source catalog contains `uniprot`, `llm-wiki`, `stevin`, `arxiv`, `pubmed`,
 `europe-pmc`, `biorxiv`, `medrxiv`, `pdb`, `ensembl`, `reactome`, `clinvar`, `chembl`, and
 `geo`. The API starts from an empty registry and registers these only through
 `builtinMcpSourcePlugins`, rather than also running legacy built-in composition. An invalid
-LLM Wiki configuration skips only that source and records a diagnostic without its URL;
-other sources continue to start.
+LLM Wiki or Stevin configuration skips only that source and records a diagnostic without its
+URL; other sources continue to start.
 
 The actual tool set is the intersection of selected sources and plugin configuration: an
 MCP capability must be enabled, `connector.<source-id>` must not be disabled, and the

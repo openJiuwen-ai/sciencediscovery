@@ -36,6 +36,13 @@ export interface McpServerEntry {
   command?: string;
   cwd?: string;
   description: string;
+  /**
+   * Addresses of services on the user's own machine or network that this
+   * server calls. Their hosts are named in the subprocess's NO_PROXY under
+   * every proxy policy: a proxy cannot reach them, and would be handed
+   * whatever credential the call carries.
+   */
+  directEndpoints?: string[];
   enabled: boolean;
   env: Record<string, string>;
   headers: Record<string, string>;
@@ -113,11 +120,16 @@ function parseServer(value: unknown): McpServerEntry | undefined {
       }
     }
   }
+  // An unset `$VAR` resolves to an empty string, which names no endpoint.
+  const directEndpoints = Array.isArray(value.direct_endpoints)
+    ? value.direct_endpoints.filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "")
+    : [];
   return {
     args: Array.isArray(value.args) ? value.args.map(String) : [],
     ...(typeof value.command === "string" && value.command ? { command: value.command } : {}),
     ...(typeof value.cwd === "string" && value.cwd ? { cwd: value.cwd } : {}),
     description: typeof value.description === "string" ? value.description : "",
+    ...(directEndpoints.length ? { directEndpoints } : {}),
     enabled: value.enabled !== false,
     env: stringMap(value.env),
     headers: stringMap(value.headers),

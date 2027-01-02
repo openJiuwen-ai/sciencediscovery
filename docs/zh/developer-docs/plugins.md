@@ -131,12 +131,12 @@ Bridge 在锁内重新校验 `expectedRevision` 与取消状态；ApplyPort 在�
 | --- | --- |
 | `packages/skill` / `skill` | Skill 工具、渐进披露/目录上下文、状态及选择设置；继续用既有 Skill 目录/库资产 Ports |
 | `packages/mcp` / `mcp` | MCP 工具贡献、结果提交与设置；继续用既有 MCP 客户端、来源和权限治理 |
-| `packages/mcp-sources` / `connector.<source-id>` | 同包管理 UniProt、LLM Wiki 及 11 个公共生物医学源；每个源独立 manifest 和工厂，共用 MCP 执行与治理能力 |
+| `packages/mcp-sources` / `connector.<source-id>` | 同包管理 UniProt、LLM Wiki、Stevin 及 11 个公共生物医学源；每个源独立 manifest 和工厂，共用 MCP 执行与治理能力 |
 | `packages/scheduler` / `scheduler` | 默认 `task` 等子 Agent 调度工具；复用既有 orchestration，不另造调度算法 |
 | `packages/plan` / `plan` | `update_plan`、批处理策略、协调状态和上下文、项目 Plan 显示 |
 | `packages/artifact-json` / `artifact-json` | JSON Artifact Web 预览；关闭后仍可查看原始内容 |
 
-内置源清单为 `uniprot`、`llm-wiki`、`arxiv`、`pubmed`、`europe-pmc`、`biorxiv`、`medrxiv`、`pdb`、`ensembl`、`reactome`、`clinvar`、`chembl`、`geo`。API 从空注册表开始，仅通过 `builtinMcpSourcePlugins` 注册内置源，不再同时执行旧 builtin 装配。LLM Wiki 配置无效时只跳过该源并记录不含 URL 的诊断，其余源继续启动。
+内置源清单为 `uniprot`、`llm-wiki`、`stevin`、`arxiv`、`pubmed`、`europe-pmc`、`biorxiv`、`medrxiv`、`pdb`、`ensembl`、`reactome`、`clinvar`、`chembl`、`geo`。API 从空注册表开始，仅通过 `builtinMcpSourcePlugins` 注册内置源，不再同时执行旧 builtin 装配。LLM Wiki 或 Stevin 配置无效时只跳过该源并记录不含 URL 的诊断，其余源继续启动。
 
 实际工具集合是具体源选择与插件配置的交集：MCP 总能力开启、`connector.<source-id>` 未关闭、且源被当前运行选中，才进入后续权限与治理检查。主 Agent、子 Agent、reviewer 和候选比较共用 `filterEnabledMcpSources`；未选中的源不会因插件默认启用而自动授权。自定义 MCP 服务继续由通用 MCP 插件及已有自定义服务注册流程管理，不为用户输入动态导入插件代码。
 
