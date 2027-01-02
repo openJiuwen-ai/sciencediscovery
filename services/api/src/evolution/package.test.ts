@@ -70,7 +70,7 @@ test("a session's evolve runs travel with their event log and come back under th
   await source.appendEvents("run-1", [
     { createdAt: "2026-08-19T00:00:01.000Z", event: { level: "info", message: "started", type: "log" } as never, sequence: 1 },
   ]);
-  await source.patchRun("run-1", { candidates: 7, status: "succeeded", tokens: 1_234 });
+  await source.patchRun("run-1", { candidates: 7, status: "succeeded", tokens: 1_234, usageUnknown: true });
   // A run of another session must not be packed.
   await source.createRun({ goal: goal(), id: "run-2", sessionId: "session-other" });
 
@@ -79,6 +79,7 @@ test("a session's evolve runs travel with their event log and come back under th
   assert.equal(packed.truncated, 0);
   assert.equal(packed.runs[0]!.events.length, 1);
   assert.equal(packed.runs[0]!.run.tokens, 1_234);
+  assert.equal(packed.runs[0]!.run.usageUnknown, true);
 
   const restored = await restoreEvolveRuns(target, { projectId: "project-1", sessionId: "session-imported" }, { runs: packed.runs });
   assert.equal(restored.restored, 1);
@@ -89,6 +90,7 @@ test("a session's evolve runs travel with their event log and come back under th
   assert.equal(back?.status, "succeeded");
   assert.equal(back?.candidates, 7);
   assert.equal(back?.tokens, 1_234);
+  assert.equal(back?.usageUnknown, true, "an incomplete total does not become a definite one on import");
   assert.equal(back?.createdAt, "2026-08-19T00:00:03.000Z", "the run keeps its own timestamp, not the import time");
   assert.equal((await target.readEvents("run-1")).length, 1, "the search tree survives the trip");
   assert.equal(back?.goal.statement, run.goal.statement);

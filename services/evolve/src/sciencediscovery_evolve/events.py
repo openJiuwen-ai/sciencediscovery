@@ -313,8 +313,19 @@ def migrated(
     }
 
 
-def cost(tokens: int, cents: int) -> dict[str, Any]:
-    return {"cents": cents, "tokens": tokens, "type": "cost"}
+def cost(tokens: int, cents: int, *, usage_unknown: bool = False) -> dict[str, Any]:
+    """What the run has spent so far, and whether that total is complete.
+
+    ``tokens`` is always the sum of what providers actually reported. When a
+    model call failed, was abandoned, or returned a body without a ``usage``
+    object, that sum is only a lower bound — the request may have been billed
+    server-side. ``usageUnknown`` says so explicitly instead of letting the
+    number read as an exact zero; absent means every call reported its usage.
+    """
+    event: dict[str, Any] = {"cents": cents, "tokens": tokens, "type": "cost"}
+    if usage_unknown:
+        event["usageUnknown"] = True
+    return event
 
 
 def search_finished(

@@ -115,6 +115,22 @@ test("a candidate whose expanded record has not arrived keeps its place", () => 
   assert.equal(candidate?.depth, 2);
 });
 
+test("a cost event without a complete total keeps the run unknown, even after a known one", () => {
+  const unknown = [
+    record(1, { cents: 0, tokens: 0, type: "cost", usageUnknown: true }),
+    // A later successful call cannot recover the missing spend.
+    record(2, { cents: 0, tokens: 400, type: "cost" }),
+  ].reduce(reduceEvolveRecord, emptyRunView());
+  assert.equal(unknown.tokens, 400);
+  assert.equal(unknown.usageUnknown, true);
+
+  // The control: a reported zero stays a known zero.
+  const known = [record(1, { cents: 0, tokens: 0, type: "cost" })]
+    .reduce(reduceEvolveRecord, emptyRunView());
+  assert.equal(known.tokens, 0);
+  assert.equal(known.usageUnknown, false);
+});
+
 test("the watermark makes a replayed prefix free", () => {
   const view = runWithOneWinner();
   const replayed = reduceEvolveRecord(view, record(3, {

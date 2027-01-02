@@ -109,7 +109,7 @@ const SEQUENCE: EvolveEvent[] = [
 ];
 
 async function startFakeSidecar(
-  options: { delayMs?: number } = {},
+  options: { delayMs?: number; events?: EvolveEvent[] } = {},
 ): Promise<{ close: () => Promise<void>; url: string }> {
   const server: Server = createServer(async (request, response) => {
     if (request.url?.endsWith("/stop")) {
@@ -119,7 +119,7 @@ async function startFakeSidecar(
     }
     if (options.delayMs) await new Promise((done) => setTimeout(done, options.delayMs));
     response.writeHead(200, { "content-type": "application/x-ndjson" });
-    SEQUENCE.forEach((event, index) => {
+    (options.events ?? SEQUENCE).forEach((event, index) => {
       response.write(`${JSON.stringify({ createdAt: new Date().toISOString(), event, sequence: index + 1 })}\n`);
     });
     response.end();
@@ -135,6 +135,8 @@ async function startFakeSidecar(
 
 interface ApiOptions {
   sidecarDelayMs?: number;
+  /** The sidecar's event stream; defaults to the shared successful sequence. */
+  events?: EvolveEvent[];
   /** Stand-in for the application store's Session write guard. */
   sessions?: Pick<SessionStore, "assertSessionWritable">;
 }
@@ -143,7 +145,7 @@ interface ApiOptions {
 async function startApi(
   options: ApiOptions = {},
 ): Promise<{ orchestrator: EvolveOrchestrator; origin: string; store: EvolutionStore; snapshotRoles: Map<string, "imported_snapshot" | "research_copy"> }> {
-  const sidecar = await startFakeSidecar({ delayMs: options.sidecarDelayMs });
+  const sidecar = await startFakeSidecar({ delayMs: options.sidecarDelayMs, events: options.events });
   const dataDir = resolve(process.cwd(), ".tmp", `evolve-routes-${Date.now()}-${process.pid}-${counter++}`);
   const store = new EvolutionStore(dataDir);
   await store.initialize();
@@ -288,6 +290,23 @@ test("a run is listable by the session it belongs to", async () => {
   assert.deepEqual(mine.map((item) => item.id), [run.id]);
   const others = await (await fetch(`${origin}/api/evolve/runs?sessionId=other`, { headers: auth })).json() as EvolveRun[];
   assert.equal(others.length, 0);
+});
+
+test("a run whose usage is unknown is listed with that marker over HTTP", async () => {
+  const { orchestrator, origin, store } = await startApi({
+    events: [
+      { algorithm: "puct", scorecardHash: "sha256:card", type: "search_started" },
+      { cents: 0, tokens: 0, type: "cost", usageUnknown: true },
+      { bestNodeIndex: null, candidates: 0, status: "failed", type: "search_finished" },
+    ],
+  });
+  const run = await startRun(orchestrator, "s-unknown");
+  await waitForQuiet(store);
+
+  const listed = await (await fetch(`${origin}/api/evolve/runs?sessionId=s-unknown`, { headers: auth })).json() as EvolveRun[];
+  assert.equal(listed[0]?.id, run.id);
+  assert.equal(listed[0]?.tokens, 0);
+  assert.equal(listed[0]?.usageUnknown, true, "the API carries the marker the panel reads");
 });
 
 test("an unknown run 404s, and an id that could escape the data dir does too", async () => {
