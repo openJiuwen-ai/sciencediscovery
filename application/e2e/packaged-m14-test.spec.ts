@@ -22,7 +22,10 @@
  *   1. Launch the packaged Windows Electron + HyperBot client with isolated
  *      userData/dataDir and a local loopback model or real E2E_LLM_* endpoint.
  *   2. Drive the real Desktop UI, embedded API, SQLite catalog and Runner
- *      through the 18 remaining Windows-primary journeys from the final M14 plan (9 issue-linked journeys are archived in issue-tests-m14-final pending fix PRs).
+ *      through the 24 Windows-primary journeys: the 18 merged final-plan
+ *      journeys plus 6 gap-scan cases (9 issue-linked journeys are archived in
+ *      issue-tests-m14-final pending fix PRs; gap issue candidates are archived
+ *      outside this suite).
  *   3. Assert UI/API/SQLite/clipboard/process/restart consistency; record
  *      capability-gated subitems as BLOCKED annotations and missing whole-run
  *      capabilities as skipped BLOCKED results.
@@ -103,8 +106,10 @@ import {
   seedAssistantTurn,
   sendUiPrompt,
   sessionPath,
+  startM14ScriptedModelStub,
   startStubForM14,
   stopBackgroundTaskApi,
+  notificationRows,
   stubCredentials,
   trackRendererErrors,
   waitForBackgroundNotice,
@@ -164,6 +169,41 @@ async function setupRealClient(info: Parameters<typeof skipBlocked>[0], label: s
   const suffix = m14Suffix();
   const launched = await launchM14Client(info, { prefix: `m14-${label.toLowerCase()}-`, creds });
   return { ...launched, suffix, real: creds, creds };
+}
+
+async function setupToolClient(
+  info: Parameters<typeof skipBlocked>[0],
+  label: string,
+  options: { replyText?: string; wakeReplyText?: string } = {},
+) {
+  const suffix = m14Suffix();
+  const replyText = options.replyText ?? `M14-${label}-REPLY-${suffix}`;
+  const wakeText = options.wakeReplyText ?? `M14-${label}-WAKE-${suffix}`;
+  const stub = await startM14ScriptedModelStub({ replyText, wakeReplyText: wakeText });
+  const creds = stubCredentials(stub);
+  try {
+    const launched = await launchM14Client(info, { prefix: `m14-${label.toLowerCase()}-`, creds });
+    return { ...launched, stub, replyText, wakeText, suffix, creds };
+  } catch (error) {
+    await stub.stop().catch(() => undefined);
+    throw error;
+  }
+}
+
+async function waitForNewRunTerminal(
+  client: PackagedClientHandle,
+  sessionId: string,
+  before: ReadonlySet<string>,
+  timeout = 180_000,
+): Promise<any> {
+  let run: any;
+  await waitUntil(async () => {
+    const runs = await readRuns(client, sessionId);
+    run = runs.find((entry) => !before.has(entry.id));
+    return run;
+  }, (value) => Boolean(value && TERMINAL_RUN.test(String(value.status))), timeout, 1_500);
+  expect(run, "a new run should be created").toBeDefined();
+  return run;
 }
 
 function scheduleRequestsFor(captured: ReturnType<typeof captureWindowRequests>, sessionId: string) {
@@ -2080,7 +2120,9 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       expect(endedAfterRestart.nextAt).toBeUndefined();
       expect(endedAfterRestart.updatedAt).toBe(snapshot.updatedAt);
 
-      // Windows sleep subitem.
+      // Windows sleep subitem (T1): every-60s and Cron tasks both catch up
+      // exactly once across >=2 missed slots; paused tasks deliver nothing and
+      // stay paused; the next normal slot delivers once.
       if (sleepCommand) {
         const baseClient = restarted;
         const sleepTitle = `休眠任务-${suffix}`;
@@ -2089,6 +2131,12 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         });
         expect(sleepTask.status, sleepTask.text).toBe(201);
         scheduleIds.push(sleepTask.body.id);
+        const cronTitle = `休眠Cron-${suffix}`;
+        const cronTask = await createScheduleApi(baseClient, fixture.sessionId, {
+          title: cronTitle, prompt: `Reply with exactly ${marker} and nothing else.`, cron: "* * * * *", timezone: "UTC", target: "this_session",
+        });
+        expect(cronTask.status, cronTask.text).toBe(201);
+        scheduleIds.push(cronTask.body.id);
         const startedSleepAt = Date.now();
         const { spawnSync } = await import("node:child_process");
         const suspended = spawnSync(sleepCommand, { shell: true, timeout: 900_000, encoding: "utf8" });
@@ -2097,8 +2145,11 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         await delay(8_000);
         const historyAfterSleep = await readHistory(baseClient, fixture.sessionId, sleepTask.body.id);
         expect(historyAfterSleep.length).toBeLessThanOrEqual(1);
+        const cronHistoryAfterSleep = await readHistory(baseClient, fixture.sessionId, cronTask.body.id);
+        expect(cronHistoryAfterSleep.length, "Cron catch-up must not replay missed minute slots in a burst").toBeLessThanOrEqual(1);
         if (sleptMs >= 120_000) {
           expect(historyAfterSleep.length, "crossing more than one 60s slot should produce exactly one catch-up delivery").toBe(1);
+          expect(cronHistoryAfterSleep.length, "crossing more than one minute boundary should produce exactly one Cron catch-up").toBe(1);
         } else {
           annotateBlocked(info, `E2E_M14_SLEEP_COMMAND returned after ${sleptMs}ms (< 2 slots); exact catch-up count could not be verified`);
         }
@@ -2107,26 +2158,53 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
         expect(Date.parse(taskAfterSleep.nextAt)).toBeGreaterThan(Date.now());
         const sleepRuns = (await readRuns(baseClient, fixture.sessionId)).filter((entry) => entry.scheduleDelivery?.scheduleId === sleepTask.body.id);
         expect(sleepRuns).toHaveLength(historyAfterSleep.length);
+        const cronAfterSleep = await readSchedule(baseClient, fixture.sessionId, cronTask.body.id);
+        expect(cronAfterSleep.state).toBe("active");
+        expect(Date.parse(cronAfterSleep.nextAt)).toBeGreaterThan(Date.now());
+        expect(Date.parse(cronAfterSleep.nextAt) % 60_000, "Cron nextAt advances to a future minute boundary").toBe(0);
+        const cronRuns = (await readRuns(baseClient, fixture.sessionId)).filter((entry) => entry.scheduleDelivery?.scheduleId === cronTask.body.id);
+        expect(cronRuns).toHaveLength(cronHistoryAfterSleep.length);
+        await delay(3_000);
+        expect(await readHistory(baseClient, fixture.sessionId, sleepTask.body.id)).toHaveLength(historyAfterSleep.length);
+        expect(await readHistory(baseClient, fixture.sessionId, cronTask.body.id)).toHaveLength(cronHistoryAfterSleep.length);
 
-        // Paused across sleep -> zero delivery.
+        // Paused across sleep -> zero delivery and still paused after wake.
         const pausedSleep = await packagedApi(baseClient, schedulePath(fixture.sessionId, sleepTask.body.id), {
           method: "PATCH", data: { action: "pause", expectedUpdatedAt: taskAfterSleep.updatedAt },
         });
         expect(pausedSleep.status, pausedSleep.text).toBe(200);
+        const pausedCron = await packagedApi(baseClient, schedulePath(fixture.sessionId, cronTask.body.id), {
+          method: "PATCH", data: { action: "pause", expectedUpdatedAt: cronAfterSleep.updatedAt },
+        });
+        expect(pausedCron.status, pausedCron.text).toBe(200);
         const beforePausedSleep = (await readHistory(baseClient, fixture.sessionId, sleepTask.body.id)).length;
+        const beforePausedCron = (await readHistory(baseClient, fixture.sessionId, cronTask.body.id)).length;
         const pausedSleepResult = spawnSync(sleepCommand, { shell: true, timeout: 900_000, encoding: "utf8" });
         expect(pausedSleepResult.status).toBe(0);
         await delay(5_000);
         expect(await readHistory(baseClient, fixture.sessionId, sleepTask.body.id)).toHaveLength(beforePausedSleep);
-        // Resume and verify the next normal slot delivers once.
+        expect(await readHistory(baseClient, fixture.sessionId, cronTask.body.id)).toHaveLength(beforePausedCron);
+        expect((await readSchedule(baseClient, fixture.sessionId, sleepTask.body.id)).state).toBe("paused");
+        expect((await readSchedule(baseClient, fixture.sessionId, cronTask.body.id)).state).toBe("paused");
+        // Resume and verify the next normal slot delivers once for each task.
         const resumedAfterSleep = await packagedApi(baseClient, schedulePath(fixture.sessionId, sleepTask.body.id), {
           method: "PATCH", data: { action: "resume", expectedUpdatedAt: pausedSleep.body.updatedAt },
         });
         expect(resumedAfterSleep.status, resumedAfterSleep.text).toBe(200);
         expect(Date.parse(resumedAfterSleep.body.nextAt)).toBeGreaterThan(Date.now());
+        const resumedCron = await packagedApi(baseClient, schedulePath(fixture.sessionId, cronTask.body.id), {
+          method: "PATCH", data: { action: "resume", expectedUpdatedAt: pausedCron.body.updatedAt },
+        });
+        expect(resumedCron.status, resumedCron.text).toBe(200);
+        expect(Date.parse(resumedCron.body.nextAt)).toBeGreaterThan(Date.now());
+        expect(Date.parse(resumedCron.body.nextAt) % 60_000).toBe(0);
         const resumedDelivery = await waitForDelivery(baseClient, fixture.sessionId, sleepTask.body.id, beforePausedSleep + 1, 150_000);
         expect(resumedDelivery.history).toHaveLength(beforePausedSleep + 1);
         expect(Date.parse(resumedDelivery.task.nextAt)).toBeGreaterThan(Date.now());
+        const resumedCronDelivery = await waitForDelivery(baseClient, fixture.sessionId, cronTask.body.id, beforePausedCron + 1, 150_000);
+        expect(resumedCronDelivery.history).toHaveLength(beforePausedCron + 1);
+        expect(Date.parse(resumedCronDelivery.task.nextAt)).toBeGreaterThan(Date.now());
+        annotateBlocked(info, "real host clock rollback and a date-specific DST boundary cannot be injected by E2E_M14_SLEEP_COMMAND; catch-up/once/paused/next-slot are verified on real sleep");
       } else {
         annotateBlocked(info, "E2E-M14-27 Windows sleep catch-up subitem requires a sleep-capable Windows VM and E2E_M14_SLEEP_COMMAND");
       }
@@ -4528,6 +4606,672 @@ test.describe("packaged-electron-m14 (windows-amd64)", { tag: [...M14_WIN_TAGS] 
       await closeM14Client(client, portEpoch);
       await stub.stop().catch(() => undefined);
       try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort: Runner may still release its workspace directory */ }
+    }
+  });
+
+
+  /**
+   * E2E-META
+   * Purpose: Scripted tool-calling loopback model drives schedule_create and schedule_edit through real permission cards without real-model credentials.
+   * Steps:
+   *   1. Queue a schedule_create tool call from the local scripted model; deny the permission card and verify zero tasks.
+   *   2. Queue the same creation again, approve once, verify one persisted task, its anchored card and panel details.
+   *   3. Pause with schedule_edit without a card, approve resume and title update cards, restart and verify the persisted card/panel, then delete without a card.
+   * Environment: Packaged Windows Electron + HyperBot with isolated userData/dataDir.
+   * Type: mocked
+   * LLM: Local scripted tool-calling loopback model (no E2E_LLM_* required).
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: none
+   * OtherExternal: Loopback scripted model, embedded stack and isolated SQLite.
+   * Credentials: Isolated dataDir token; scripted loopback model token.
+   * CostSideEffects: Temporary dataDir/project/schedules removed.
+   */
+  test("E2E-M14-GAP-Z3: scripted tool model runs schedule_create/edit through permission cards", async ({}, info) => {
+    test.setTimeout(1_500_000);
+    const setup = await setupToolClient(info, "GAP-Z3");
+    const { client, stub, replyText, suffix, modelProfileId, workRoot, portEpoch } = setup;
+    let fixture: Awaited<ReturnType<typeof createM14ProjectSession>> | undefined;
+    let restarted: Awaited<ReturnType<typeof relaunchM14Client>> | undefined;
+    let scheduleId: string | undefined;
+    try {
+      await ensureHyperbot(client);
+      const win = client.window;
+      fixture = await createM14ProjectSession(client, modelProfileId, `M14-GAP-Z3 会话 ${suffix}`, { approvalMode: "ask_for_dangerous" });
+      const sessionId = fixture.sessionId;
+      await openM14Session(client, fixture);
+      const seed = await sendUiPrompt(client, "Say hello so the session has a settled assistant turn.", { modelProfileId });
+      expect((await waitForRunTerminal(client, sessionId, seed.runId!, 120_000)).status).toBe("completed");
+      await waitForPersistedAssistant(client, sessionId, replyText, 60_000);
+
+      const resource = `schedule:create:${sessionId}`;
+      const permissionRequests = () => readPermissionRequests(client, sessionId);
+      const createTitle = `工具创建-${suffix}`;
+      const createPrompt = `Check release status ${suffix}`;
+      const toolCall = { title: createTitle, prompt: createPrompt, target: "this_session", every_seconds: 300 };
+
+      // 1. Deny: zero writes, one denied permission record.
+      stub.queueToolCall("schedule_create", toolCall);
+      const denyBefore = new Set((await readRuns(client, sessionId)).map((run) => run.id));
+      await sendUiPrompt(client, "Use schedule_create to create the scheduled task.", { waitForRun: false, modelProfileId });
+      let card = win.locator(".permission-card").last();
+      await expect(card).toBeVisible({ timeout: 120_000 });
+      const beforeDenyTasks = (await listSchedules(client, sessionId)).total;
+      await card.getByRole("button", { name: "拒绝" }).click();
+      const deniedRun = await waitForNewRunTerminal(client, sessionId, denyBefore, 180_000);
+      expect(deniedRun.status, deniedRun.error).toBe("completed");
+      expect((await listSchedules(client, sessionId)).total).toBe(beforeDenyTasks);
+      expect((await listSchedules(client, sessionId)).schedules.filter((task: any) => task.title === createTitle)).toHaveLength(0);
+      let records = await permissionRequests();
+      expect(records.filter((request) => request.resource === resource)).toHaveLength(1);
+      expect(records.find((request) => request.resource === resource)?.state).toBe("denied");
+
+      // 2. Approve once: exactly one task, its anchored card and panel values.
+      stub.queueToolCall("schedule_create", toolCall);
+      const allowBefore = new Set((await readRuns(client, sessionId)).map((run) => run.id));
+      await sendUiPrompt(client, "Try creating the scheduled task again.", { waitForRun: false, modelProfileId });
+      card = win.locator(".permission-card").last();
+      await expect(card).toBeVisible({ timeout: 120_000 });
+      await card.getByRole("button", { name: "仅允许一次" }).click();
+      const allowedRun = await waitForNewRunTerminal(client, sessionId, allowBefore, 180_000);
+      expect(allowedRun.status, allowedRun.error).toBe("completed");
+      const createdTasks = (await listSchedules(client, sessionId)).schedules.filter((task: any) => task.title === createTitle);
+      expect(createdTasks).toHaveLength(1);
+      const task = createdTasks[0];
+      scheduleId = String(task.id);
+      expect(task.prompt).toBe(createPrompt);
+      expect(task.timing).toMatchObject({ kind: "every", expression: "300", intervalSeconds: 300 });
+      expect(task.target).toBe("this_session");
+      records = await permissionRequests();
+      expect(records.filter((request) => request.resource === resource)).toHaveLength(2);
+      expect(records.filter((request) => request.resource === resource && request.state === "allowed")).toHaveLength(1);
+      await expect(win.locator(".schedule-task-card").filter({ hasText: createTitle })).toHaveCount(1, { timeout: 45_000 });
+      const anchorText = await win.locator(".schedule-create-card-row").filter({ hasText: createTitle }).evaluate((element) => {
+        let previous = element.previousElementSibling;
+        for (let depth = 0; previous && depth < 3; depth += 1) {
+          if (previous.classList.contains("message") && previous.classList.contains("assistant")) return previous.textContent ?? "";
+          previous = previous.previousElementSibling;
+        }
+        return "";
+      });
+      expect(anchorText.trim().length).toBeGreaterThan(0);
+      const panel = await openSchedulePanelFromCard(win, createTitle);
+      await expect(panel.locator("textarea")).toHaveValue(createPrompt);
+      await expect(panel.getByLabel("执行位置")).toHaveValue("this_session");
+      await closeAutomationPanel(win);
+
+      // 3. Pause needs no card; resume/update each need a fresh one-time card.
+      const beforePause = (await permissionRequests()).length;
+      stub.queueToolCall("schedule_edit", { id: scheduleId, action: "pause" });
+      let before = new Set((await readRuns(client, sessionId)).map((run) => run.id));
+      await sendUiPrompt(client, "Pause the scheduled task.", { waitForRun: false, modelProfileId });
+      const pauseRun = await waitForNewRunTerminal(client, sessionId, before, 180_000);
+      expect(pauseRun.status, pauseRun.error).toBe("completed");
+      await expect.poll(async () => (await readSchedule(client, sessionId, scheduleId!)).state, { timeout: 60_000 }).toBe("paused");
+      await delay(1_000);
+      expect((await permissionRequests()).length).toBe(beforePause);
+      await expect(win.locator(".permission-card")).toHaveCount(0);
+
+      stub.queueToolCall("schedule_edit", { id: scheduleId, action: "resume" });
+      before = new Set((await readRuns(client, sessionId)).map((run) => run.id));
+      await sendUiPrompt(client, "Resume the scheduled task.", { waitForRun: false, modelProfileId });
+      card = win.locator(".permission-card").last();
+      await expect(card).toBeVisible({ timeout: 120_000 });
+      await card.getByRole("button", { name: "仅允许一次" }).click();
+      expect((await waitForNewRunTerminal(client, sessionId, before, 180_000)).status).toBe("completed");
+      await expect.poll(async () => (await readSchedule(client, sessionId, scheduleId!)).state, { timeout: 60_000 }).toBe("active");
+
+      const renamedTitle = `工具改名-${suffix}`;
+      stub.queueToolCall("schedule_edit", { id: scheduleId, action: "update", title: renamedTitle });
+      before = new Set((await readRuns(client, sessionId)).map((run) => run.id));
+      await sendUiPrompt(client, "Rename the scheduled task.", { waitForRun: false, modelProfileId });
+      card = win.locator(".permission-card").last();
+      await expect(card).toBeVisible({ timeout: 120_000 });
+      await card.getByRole("button", { name: "仅允许一次" }).click();
+      expect((await waitForNewRunTerminal(client, sessionId, before, 180_000)).status).toBe("completed");
+      await expect.poll(async () => (await readSchedule(client, sessionId, scheduleId!)).title, { timeout: 60_000 }).toBe(renamedTitle);
+
+      // 4. Restart: the persisted task, anchored card and panel survive.
+      restarted = await relaunchM14Client(setup, client);
+      await ensureHyperbot(restarted);
+      await delay(2_000);
+      const persisted = await readSchedule(restarted, sessionId, scheduleId);
+      expect(persisted.title).toBe(renamedTitle);
+      expect(persisted.state).toBe("active");
+      expect(persisted.prompt).toBe(createPrompt);
+      await openM14Session(restarted, fixture);
+      await expect(restarted.window.locator(".schedule-task-card").filter({ hasText: renamedTitle })).toHaveCount(1, { timeout: 45_000 });
+      const restartedPanel = await openSchedulePanelFromCard(restarted.window, renamedTitle);
+      await expect(restartedPanel.locator("textarea")).toHaveValue(createPrompt);
+      await closeAutomationPanel(restarted.window);
+
+      // Delete needs no card.
+      const beforeDelete = (await readPermissionRequests(restarted, sessionId)).length;
+      stub.queueToolCall("schedule_edit", { id: scheduleId, action: "delete" });
+      before = new Set((await readRuns(restarted, sessionId)).map((run) => run.id));
+      await sendUiPrompt(restarted, "Delete the scheduled task.", { waitForRun: false, modelProfileId });
+      const deleteRun = await waitForNewRunTerminal(restarted, sessionId, before, 180_000);
+      expect(deleteRun.status, deleteRun.error).toBe("completed");
+      await expect.poll(async () => (await packagedApi(restarted!, schedulePath(sessionId, scheduleId!))).status).toBe(404);
+      scheduleId = undefined;
+      await delay(1_000);
+      expect((await readPermissionRequests(restarted, sessionId)).length).toBe(beforeDelete);
+      await restarted.window.reload({ waitUntil: "domcontentloaded" });
+      await openM14Session(restarted, fixture, { reload: false });
+      await expect(restarted.window.locator(".schedule-task-card").filter({ hasText: renamedTitle })).toContainText("已删除", { timeout: 45_000 });
+      expect(stub.pendingToolCalls()).toBe(0);
+    } finally {
+      await restarted?.close().catch(() => undefined);
+      if (restarted) await closeM14Client(restarted, portEpoch);
+      if (fixture) {
+        if (scheduleId) await deleteM14Schedule(client, fixture.sessionId, scheduleId);
+        await deleteM14Project(restarted ?? client, fixture).catch(() => undefined);
+      }
+      await closeM14Client(client, portEpoch);
+      await stub.stop().catch(() => undefined);
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort */ }
+    }
+  });
+
+
+  /**
+   * E2E-META
+   * Purpose: Scripted model starts one real background Runner command; completion wakes once, UTF-8 data copies via the system clipboard and restart stays unique.
+   * Steps:
+   *   1. Queue a background run_shell call through the scripted model and verify one execution task appears in the menu/detail.
+   *   2. Wait for natural Runner completion, verify UTF-8 output, invalid-character absence and exact full command copy to the Electron clipboard.
+   *   3. Verify one completion notification, one automatic wake run, one wake reply and unchanged counts after a full client restart.
+   * Environment: Packaged Windows Electron + HyperBot with isolated userData/dataDir.
+   * Type: mocked
+   * LLM: Local scripted tool-calling loopback model (no E2E_LLM_* required).
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: none
+   * OtherExternal: Loopback scripted model, embedded stack and local Runner shell.
+   * Credentials: Isolated dataDir token; scripted loopback model token.
+   * CostSideEffects: Temporary dataDir/project/workspace removed; one short local background command.
+   */
+  test("E2E-M14-GAP-Z1: scripted model real background command wakes once and copies UTF-8 data", async ({}, info) => {
+    test.setTimeout(1_800_000);
+    const setup = await setupToolClient(info, "GAP-Z1");
+    const { client, stub, replyText, wakeText, suffix, modelProfileId, workRoot, dataDir, portEpoch } = setup;
+    let fixture: Awaited<ReturnType<typeof createM14ProjectSession>> | undefined;
+    let restarted: Awaited<ReturnType<typeof relaunchM14Client>> | undefined;
+    try {
+      await ensureHyperbot(client);
+      const win = client.window;
+      fixture = await createM14ProjectSession(client, modelProfileId, `M14-GAP-Z1 会话 ${suffix}`, { approvalMode: "always_allow" });
+      const sessionId = fixture.sessionId;
+      await openM14Session(client, fixture);
+      const seed = await sendUiPrompt(client, "Say hello before starting the background command.", { modelProfileId });
+      expect((await waitForRunTerminal(client, sessionId, seed.runId!, 120_000)).status).toBe("completed");
+      await waitForPersistedAssistant(client, sessionId, replyText, 60_000);
+      await waitForRunnerShellReady(client);
+
+      const outputMarker = `中文输出-${suffix}`;
+      const chineseDir = `中文目录-${suffix}-${"长".repeat(12)}`;
+      const command = `mkdir -p '${chineseDir}'; printf '${outputMarker}\\n' > '${chineseDir}/结果.txt'; sleep 8; cat '${chineseDir}/结果.txt'`;
+      stub.queueToolCall("run_shell", { command, background: true });
+      const before = new Set((await readRuns(client, sessionId)).map((run) => run.id));
+      await sendUiPrompt(client, `Use run_shell to start this command in the background: ${command}`, { waitForRun: false, modelProfileId });
+      const toolRun = await waitForNewRunTerminal(client, sessionId, before, 240_000);
+      expect(toolRun.status, toolRun.error).toBe("completed");
+
+      let task: any;
+      await waitUntil(async () => {
+        const listed = await listBackgroundTasks(client, sessionId);
+        task = listed.tasks.find((entry) => entry.kind === "execution" && String(entry.command ?? entry.title).includes(outputMarker));
+        return task;
+      }, Boolean, 120_000, 1_000);
+      expect(task, "the real background execution should appear in the task list").toBeDefined();
+      expect(task.command).toBe(command);
+
+      await openM14Session(client, fixture);
+      await expect(win.locator(".background-tasks-entry")).toContainText("1 个后台任务", { timeout: 30_000 });
+      const popover = await openBackgroundPopover(win);
+      const row = await expandBackgroundRow(popover, "execution", task.id);
+      await expect(row.locator(".background-task-command")).toContainText(chineseDir);
+
+      const completed = await waitForBackgroundTask(client, sessionId,
+        (entry) => entry.kind === "execution" && entry.id === task.id, ["completed", "failed"], 180_000);
+      expect(completed.status).toBe("completed");
+      expect(completed.exitCode).toBe(0);
+      expect(completed.output).toContain(outputMarker);
+      expect(completed.output).not.toContain("\uFFFD");
+      await expect(row.locator(".background-task-output")).toContainText(outputMarker, { timeout: 30_000 });
+      const commandRow = expandBackgroundRow(popover, "execution", task.id);
+      const expandedRow = await commandRow;
+      await expandedRow.locator(".background-task-command-row .answer-tool").click();
+      await expect.poll(() => readClipboard(client)).toBe(command);
+
+      const notice = await waitForBackgroundNotice(client, sessionId, completed.id, 180_000);
+      expect(notice.run.automaticWake).toBe(true);
+      expect((notice.run.notificationDelivery?.notifications ?? []).filter((entry: any) => entry.sourceId === completed.id)).toHaveLength(1);
+      await waitForPersistedAssistant(client, sessionId, wakeText, 90_000);
+      await delay(3_000);
+      const wakeRuns = (await readRuns(client, sessionId)).filter((run) => run.automaticWake === true);
+      expect(wakeRuns).toHaveLength(1);
+      const notices = (await notificationRows(dataDir, sessionId)).filter((entry) => entry.source === completed.id);
+      expect(notices).toHaveLength(1);
+      expect(notices[0]!.read_at).not.toBeNull();
+      const messages = (await readSessionDetail(client, sessionId)).messages ?? [];
+      expect(messages.filter((message: any) => message.role === "assistant" && String(message.content ?? "").includes(wakeText))).toHaveLength(1);
+
+      const wakeIds = wakeRuns.map((run) => run.id);
+      restarted = await relaunchM14Client(setup, client);
+      await ensureHyperbot(restarted);
+      await delay(4_000);
+      const afterList = await listBackgroundTasks(restarted, sessionId);
+      expect(afterList.tasks.find((entry) => entry.id === completed.id)?.status).toBe("completed");
+      const afterWakes = (await readRuns(restarted, sessionId)).filter((run) => run.automaticWake === true);
+      expect(afterWakes.map((run) => run.id)).toEqual(wakeIds);
+      const afterNotices = (await notificationRows(dataDir, sessionId)).filter((entry) => entry.source === completed.id);
+      expect(afterNotices).toHaveLength(1);
+      expect(afterNotices[0]!.read_at).not.toBeNull();
+      const afterMessages = (await readSessionDetail(restarted, sessionId)).messages ?? [];
+      expect(afterMessages.filter((message: any) => message.role === "assistant" && String(message.content ?? "").includes(wakeText))).toHaveLength(1);
+      await openM14Session(restarted, fixture);
+      await expect(restarted.window.locator(".background-tasks-entry")).toContainText("1 个后台任务", { timeout: 30_000 });
+      expect(stub.pendingToolCalls()).toBe(0);
+    } finally {
+      await restarted?.close().catch(() => undefined);
+      if (restarted) await closeM14Client(restarted, portEpoch);
+      if (fixture) await deleteM14Project(restarted ?? client, fixture).catch(() => undefined);
+      await closeM14Client(client, portEpoch);
+      await stub.stop().catch(() => undefined);
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort */ }
+    }
+  });
+
+
+  /**
+   * E2E-META
+   * Purpose: Session Stop/Resume and archive/restore gate background notification wakes without losing the unread notice.
+   * Steps:
+   *   1. Stop the Session, insert a background notification and verify no automatic wake run or read ack appears.
+   *   2. Send a normal user turn to Resume: the pending notice rides once in that run and is acknowledged without a second wake.
+   *   3. Archive the Session with a pending notice, restore it (no auto-wake), then resume by a user turn and verify one delivery.
+   * Environment: Packaged Windows Electron + HyperBot with isolated userData/dataDir.
+   * Type: mocked
+   * LLM: Local deterministic loopback stub only.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: none
+   * OtherExternal: Loopback embedded stack and isolated SQLite notification fixtures.
+   * Credentials: Isolated dataDir token; stub model token.
+   * CostSideEffects: Temporary dataDir/project/rows removed.
+   */
+  test("E2E-M14-GAP-T3: Session Stop/Resume and archive/restore gate background notification wakes", async ({}, info) => {
+    test.setTimeout(1_200_000);
+    const setup = await setupStubClient(info, "GAP-T3");
+    const { client, stub, replyText, suffix, modelProfileId, workRoot, dataDir, portEpoch } = setup;
+    let fixture: Awaited<ReturnType<typeof createM14ProjectSession>> | undefined;
+    try {
+      await ensureHyperbot(client);
+      fixture = await createM14ProjectSession(client, modelProfileId, `M14-GAP-T3 会话 ${suffix}`);
+      const sessionId = fixture.sessionId;
+      await seedAssistantTurn(client, fixture, modelProfileId, "Reply with READY.", replyText);
+
+      // 1. Stop owns the wake gate: a pending completion notice must not wake.
+      const stopped = await packagedApi(client, `${sessionPath(sessionId)}/runs/current/cancel`, { method: "POST", data: {} });
+      expect(stopped.status, stopped.text).toBe(200);
+      const stoppedSource = `stopped-${suffix}`;
+      expect((await insertBackgroundNotification(dataDir, sessionId, stoppedSource)).changes).toBe(1);
+      await delay(4_000);
+      expect((await readRuns(client, sessionId)).filter((run) => run.automaticWake === true)).toHaveLength(0);
+      let rows = (await notificationRows(dataDir, sessionId)).filter((row) => row.source === stoppedSource);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.read_at).toBeNull();
+
+      // 2. A normal user turn resumes the gate and carries the retained notice once.
+      const resumePrompt = "Continue after Stop.";
+      const resumed = await sendUiPrompt(client, resumePrompt, { modelProfileId });
+      const resumedRun = await waitForRunTerminal(client, sessionId, resumed.runId!, 120_000);
+      expect(resumedRun.status, resumedRun.error).toBe("completed");
+      expect((resumedRun.notificationDelivery?.notifications ?? []).filter((notice: any) => notice.sourceId === stoppedSource)).toHaveLength(1);
+      await waitForPersistedAssistant(client, sessionId, replyText, 60_000);
+      await delay(2_000);
+      rows = (await notificationRows(dataDir, sessionId)).filter((row) => row.source === stoppedSource);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.read_at).not.toBeNull();
+      expect((await readRuns(client, sessionId)).filter((run) => run.automaticWake === true)).toHaveLength(0);
+
+      // 3. Archive drops wakes; restore does not auto-resume; a user turn delivers once.
+      const archived = await packagedApi(client, `${sessionPath(sessionId)}/archive`, { method: "POST" });
+      expect(archived.status, archived.text).toBe(200);
+      const archivedSource = `archived-${suffix}`;
+      expect((await insertBackgroundNotification(dataDir, sessionId, archivedSource)).changes).toBe(1);
+      await delay(4_000);
+      expect((await readRuns(client, sessionId)).filter((run) => run.automaticWake === true)).toHaveLength(0);
+      rows = (await notificationRows(dataDir, sessionId)).filter((row) => row.source === archivedSource);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.read_at).toBeNull();
+      const restored = await packagedApi(client, `${sessionPath(sessionId)}/restore`, { method: "POST" });
+      expect(restored.status, restored.text).toBe(200);
+      await delay(3_000);
+      expect((await readRuns(client, sessionId)).filter((run) => run.automaticWake === true)).toHaveLength(0);
+      rows = (await notificationRows(dataDir, sessionId)).filter((row) => row.source === archivedSource);
+      expect(rows[0]!.read_at).toBeNull();
+
+      await openM14Session(client, fixture);
+      const afterRestore = await sendUiPrompt(client, "Continue after restore.", { modelProfileId });
+      const restoreRun = await waitForRunTerminal(client, sessionId, afterRestore.runId!, 120_000);
+      expect(restoreRun.status, restoreRun.error).toBe("completed");
+      expect((restoreRun.notificationDelivery?.notifications ?? []).filter((notice: any) => notice.sourceId === archivedSource)).toHaveLength(1);
+      await delay(2_000);
+      rows = (await notificationRows(dataDir, sessionId)).filter((row) => row.source === archivedSource);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.read_at).not.toBeNull();
+      expect((await readRuns(client, sessionId)).filter((run) => run.automaticWake === true)).toHaveLength(0);
+      annotateBlocked(info, "sub-agent independent Stop/Resume gate is covered by agent-notifications/notification-dispatch unit tests; no packaged sub-agent entry is forced in this journey");
+    } finally {
+      if (fixture) await deleteM14Project(client, fixture);
+      await closeM14Client(client, portEpoch);
+      await stub.stop().catch(() => undefined);
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort */ }
+    }
+  });
+
+  /**
+   * E2E-META
+   * Purpose: Natural scheduler time progression without SQLite next_at fixtures for after-60s exhaustion and two consecutive Cron slots.
+   * Steps:
+   *   1. Create an after-60s task and a * * * * * Cron task; leave SQLite next_at untouched.
+   *   2. Observe the one-shot deliver once and end, and Cron deliver across two consecutive minute boundaries with advancing nextAt.
+   *   3. Verify no duplicate dueAt/run per slot and that trigger cards appear in the Session.
+   * Environment: Packaged Windows Electron + HyperBot with isolated userData/dataDir.
+   * Type: mocked
+   * LLM: Local deterministic loopback stub only.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: none
+   * OtherExternal: Loopback embedded stack; real wall-clock waiting for 60s slots.
+   * Credentials: Isolated dataDir token; stub model token.
+   * CostSideEffects: Temporary dataDir/project/schedules removed; waits about 2 minutes.
+   */
+  test("E2E-M14-GAP-Z4: natural after/Cron time progression delivers and ends without row fixtures", async ({}, info) => {
+    test.setTimeout(1_500_000);
+    const setup = await setupStubClient(info, "GAP-Z4");
+    const { client, stub, replyText, suffix, modelProfileId, workRoot, portEpoch } = setup;
+    let fixture: Awaited<ReturnType<typeof createM14ProjectSession>> | undefined;
+    const scheduleIds: string[] = [];
+    try {
+      await ensureHyperbot(client);
+      const win = client.window;
+      fixture = await createM14ProjectSession(client, modelProfileId, `M14-GAP-Z4 会话 ${suffix}`);
+      const sessionId = fixture.sessionId;
+      await seedAssistantTurn(client, fixture, modelProfileId, "Reply with READY.", replyText);
+      const createdAfter = await createScheduleApi(client, sessionId, {
+        title: `自然一次-${suffix}`, prompt: `Reply with ${replyText}`, after_seconds: 60, target: "this_session",
+      });
+      expect(createdAfter.status, createdAfter.text).toBe(201);
+      scheduleIds.push(createdAfter.body.id);
+      const afterNext = createdAfter.body.nextAt;
+      expect(Date.parse(afterNext)).toBeGreaterThan(Date.now());
+      expect(Date.parse(afterNext)).toBeLessThanOrEqual(Date.now() + 75_000);
+      const createdCron = await createScheduleApi(client, sessionId, {
+        title: `自然Cron-${suffix}`, prompt: `Reply with ${replyText}`, cron: "* * * * *", timezone: "UTC", target: "this_session",
+      });
+      expect(createdCron.status, createdCron.text).toBe(201);
+      scheduleIds.push(createdCron.body.id);
+      const cronNext = createdCron.body.nextAt;
+      expect(Date.parse(cronNext) % 60_000).toBe(0);
+      expect(Date.parse(cronNext)).toBeGreaterThan(Date.now());
+
+      // One-shot after 60s: naturally delivers once and ends.
+      await waitUntil(async () => readHistory(client, sessionId, createdAfter.body.id),
+        (history) => history.length >= 1, 100_000, 1_000);
+      const afterHistory = await readHistory(client, sessionId, createdAfter.body.id);
+      expect(afterHistory).toHaveLength(1);
+      expect(afterHistory[0]).toMatchObject({ state: "delivered", dueAt: afterNext, target: "this_session" });
+      await waitForRunTerminal(client, sessionId, afterHistory[0]!.runId, 90_000);
+      const afterEnded = await readSchedule(client, sessionId, createdAfter.body.id);
+      expect(afterEnded.state).toBe("ended");
+      expect(afterEnded.nextAt).toBeUndefined();
+      await delay(3_000);
+      expect(await readHistory(client, sessionId, createdAfter.body.id)).toHaveLength(1);
+
+      // Cron across two natural minute slots: one delivery per slot, nextAt advances.
+      await waitUntil(async () => readHistory(client, sessionId, createdCron.body.id),
+        (history) => history.length >= 2, 160_000, 1_000);
+      const cronHistory = (await readHistory(client, sessionId, createdCron.body.id)).slice().reverse();
+      expect(cronHistory.length).toBeGreaterThanOrEqual(2);
+      const dueAts = cronHistory.map((row) => Date.parse(row.dueAt));
+      expect(dueAts[0]).toBe(Date.parse(cronNext));
+      expect(dueAts[1] - dueAts[0]).toBe(60_000);
+      expect(new Set(dueAts).size, "each due slot is delivered once").toBe(dueAts.length);
+      expect(cronHistory.every((row) => row.state === "delivered")).toBe(true);
+      for (const row of cronHistory) {
+        expect(row.runId).toBeTruthy();
+        const terminal = await waitForRunTerminal(client, sessionId, row.runId, 90_000);
+        expect(terminal.status, terminal.error).toBe("completed");
+      }
+      const cronTask = await readSchedule(client, sessionId, createdCron.body.id);
+      expect(cronTask.state).toBe("active");
+      expect(Date.parse(cronTask.nextAt)).toBeGreaterThan(dueAts[dueAts.length - 1]!);
+      expect(Date.parse(cronTask.nextAt) % 60_000).toBe(0);
+      const cronRuns = (await readRuns(client, sessionId)).filter((run) => run.scheduleDelivery?.scheduleId === createdCron.body.id);
+      expect(cronRuns).toHaveLength(cronHistory.length);
+
+      await openM14Session(client, fixture);
+      await expect(win.locator(`.schedule-trigger-card[aria-label="${createdAfter.body.title}"]`).first()).toBeVisible({ timeout: 45_000 });
+      await expect(win.locator(`.schedule-trigger-card[aria-label="${createdCron.body.title}"]`).first()).toBeVisible({ timeout: 45_000 });
+    } finally {
+      if (fixture) {
+        for (const id of scheduleIds) await deleteM14Schedule(client, fixture.sessionId, id);
+        await deleteM14Project(client, fixture);
+      }
+      await closeM14Client(client, portEpoch);
+      await stub.stop().catch(() => undefined);
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort */ }
+    }
+  });
+
+  /**
+   * E2E-META
+   * Purpose: new_once target Session identity is persisted across a client restart and reused by later slots; deleting the task keeps the target Session.
+   * Steps:
+   *   1. Create a every-60s new_once task, deliver once to create T1, and verify SQLite/API target identity.
+   *   2. Restart the client, trigger the next slot and verify the same T1 receives the run without creating T2.
+   *   3. Delete the task and verify T1 and its messages survive while history cascades; a `new` task still creates a fresh target per slot.
+   * Environment: Packaged Windows Electron + HyperBot with isolated userData/dataDir.
+   * Type: mocked
+   * LLM: Local deterministic loopback stub only.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: none
+   * OtherExternal: Loopback embedded stack and isolated SQLite next_at fixtures.
+   * Credentials: Isolated dataDir token; stub model token.
+   * CostSideEffects: Temporary dataDir/project/schedules/targets removed.
+   */
+  test("E2E-M14-GAP-S2: new_once target identity persists across restart and is reused", async ({}, info) => {
+    test.setTimeout(1_500_000);
+    const setup = await setupStubClient(info, "GAP-S2");
+    const { client, stub, replyText, suffix, modelProfileId, workRoot, dataDir, portEpoch } = setup;
+    let fixture: Awaited<ReturnType<typeof createM14ProjectSession>> | undefined;
+    let restarted: Awaited<ReturnType<typeof relaunchM14Client>> | undefined;
+    const scheduleIds: string[] = [];
+    try {
+      await ensureHyperbot(client);
+      fixture = await createM14ProjectSession(client, modelProfileId, `M14-GAP-S2 会话 ${suffix}`);
+      const sessionId = fixture.sessionId;
+      await seedAssistantTurn(client, fixture, modelProfileId, "Reply with READY.", replyText);
+      const onceTitle = `重启复用-${suffix}`;
+      const once = await createScheduleApi(client, sessionId, {
+        title: onceTitle, prompt: `Reply with ${replyText}`, every_seconds: 60, target: "new_once",
+      });
+      expect(once.status, once.text).toBe(201);
+      scheduleIds.push(once.body.id);
+      const reserved = once.body.targetSessionId;
+      expect(reserved).toBeTruthy();
+      const firstDue = await moveNextAtDue(dataDir, once.body.id);
+      const first = await waitForDelivery(client, sessionId, once.body.id, 1, 120_000);
+      const firstRow = first.history.find((row) => row.dueAt === firstDue)!;
+      expect(firstRow).toBeDefined();
+      const targetId = firstRow.targetSessionId;
+      expect(targetId).toBeTruthy();
+      expect(targetId).not.toBe(reserved);
+      expect(targetId).not.toBe(sessionId);
+      expect((await waitForRunTerminal(client, targetId, firstRow.runId, 90_000)).status).toBe("completed");
+      await waitForPersistedAssistant(client, targetId, replyText, 60_000);
+      expect((await readSchedule(client, sessionId, once.body.id)).targetSessionId).toBe(targetId);
+      let row = await scheduleRow(dataDir, once.body.id);
+      expect(row.target_session).toBe(targetId);
+      expect(Number(row.target_session_created)).toBe(1);
+
+      restarted = await relaunchM14Client(setup, client);
+      await ensureHyperbot(restarted);
+      await delay(2_000);
+      expect((await readSchedule(restarted, sessionId, once.body.id)).targetSessionId).toBe(targetId);
+      row = await scheduleRow(dataDir, once.body.id);
+      expect(row.target_session).toBe(targetId);
+      expect(Number(row.target_session_created)).toBe(1);
+      const secondDue = await moveNextAtDue(dataDir, once.body.id);
+      const second = await waitForDelivery(restarted, sessionId, once.body.id, 2, 120_000);
+      expect(second.history).toHaveLength(2);
+      const secondRow = second.history.find((row) => row.dueAt === secondDue)!;
+      expect(secondRow).toBeDefined();
+      expect(secondRow.targetSessionId).toBe(targetId);
+      expect((await waitForRunTerminal(restarted, targetId, secondRow.runId, 90_000)).status).toBe("completed");
+      expect((await readRuns(restarted, targetId)).filter((run) => run.scheduleDelivery?.scheduleId === once.body.id)).toHaveLength(2);
+      expect((await readRuns(restarted, sessionId)).filter((run) => run.scheduleDelivery?.scheduleId === once.body.id)).toHaveLength(0);
+      expect((await readSessionDetail(restarted, targetId)).title).toContain(onceTitle);
+
+      // Deleting the task keeps T1 and its messages; its history cascades.
+      const deleted = await packagedApi(restarted, schedulePath(sessionId, once.body.id), { method: "DELETE" });
+      expect(deleted.status, deleted.text).toBe(200);
+      scheduleIds.splice(scheduleIds.indexOf(once.body.id), 1);
+      expect((await packagedApi(restarted, sessionPath(targetId))).status).toBe(200);
+      expect((await readRuns(restarted, targetId)).length).toBeGreaterThanOrEqual(2);
+      expect(await scheduleRow(dataDir, once.body.id)).toBeUndefined();
+      expect(await deliveryRows(dataDir, once.body.id)).toHaveLength(0);
+
+      // `new` creates a distinct target every slot, recorded in history.
+      const fresh = await createScheduleApi(restarted, sessionId, {
+        title: `每次新建-${suffix}`, prompt: `Reply with ${replyText}`, every_seconds: 60, target: "new",
+      });
+      expect(fresh.status, fresh.text).toBe(201);
+      scheduleIds.push(fresh.body.id);
+      const freshTargets: string[] = [];
+      for (let index = 1; index <= 2; index += 1) {
+        const due = await moveNextAtDue(dataDir, fresh.body.id);
+        const delivered = await waitForDelivery(restarted, sessionId, fresh.body.id, index, 120_000);
+        const latest = delivered.history.find((row) => row.dueAt === due)!;
+        expect(latest).toBeDefined();
+        expect(latest.state).toBe("delivered");
+        expect(latest.targetSessionId).toBeTruthy();
+        freshTargets.push(latest.targetSessionId!);
+        expect((await waitForRunTerminal(restarted, latest.targetSessionId!, latest.runId, 90_000)).status).toBe("completed");
+      }
+      expect(new Set(freshTargets).size).toBe(2);
+      expect(freshTargets.every((id) => id !== sessionId)).toBe(true);
+      for (const target of freshTargets) {
+        await deleteM14Session(restarted, target);
+      }
+    } finally {
+      await restarted?.close().catch(() => undefined);
+      if (restarted) await closeM14Client(restarted, portEpoch);
+      if (fixture) {
+        for (const id of scheduleIds) await deleteM14Schedule(restarted ?? client, fixture.sessionId, id);
+        await deleteM14Project(restarted ?? client, fixture).catch(() => undefined);
+      }
+      await closeM14Client(client, portEpoch);
+      await stub.stop().catch(() => undefined);
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort */ }
+    }
+  });
+
+
+  /**
+   * E2E-META
+   * Purpose: Real background command stop racing its natural completion converges to one terminal state with matching notification/wake counts.
+   * Steps:
+   *   1. Start a real short background command through the scripted model and wait until the task is running.
+   *   2. Wait near its natural finish, request a real stop and accept either the stop or completion winner.
+   *   3. Verify the single terminal state, repeated stop refusal, and that completed yields exactly one notice/wake while stopped yields none.
+   * Environment: Packaged Windows Electron + HyperBot with isolated userData/dataDir.
+   * Type: mocked
+   * LLM: Local scripted tool-calling loopback model.
+   * WebSearch: none
+   * PaperSources: none
+   * MCP: none
+   * OtherExternal: Loopback scripted model, embedded stack and local Runner shell.
+   * Credentials: Isolated dataDir token; scripted loopback model token.
+   * CostSideEffects: Temporary dataDir/project/workspace removed; one short local command.
+   */
+  test("E2E-M14-GAP-C5: real background stop and completion race yields one terminal outcome", async ({}, info) => {
+    test.setTimeout(1_200_000);
+    const setup = await setupToolClient(info, "GAP-C5");
+    const { client, stub, replyText, wakeText, suffix, modelProfileId, workRoot, dataDir, portEpoch } = setup;
+    let fixture: Awaited<ReturnType<typeof createM14ProjectSession>> | undefined;
+    try {
+      await ensureHyperbot(client);
+      fixture = await createM14ProjectSession(client, modelProfileId, `M14-GAP-C5 会话 ${suffix}`, { approvalMode: "always_allow" });
+      const sessionId = fixture.sessionId;
+      await openM14Session(client, fixture);
+      const seed = await sendUiPrompt(client, "Say hello before the stop race.", { modelProfileId });
+      expect((await waitForRunTerminal(client, sessionId, seed.runId!, 120_000)).status).toBe("completed");
+      await waitForPersistedAssistant(client, sessionId, replyText, 60_000);
+      await waitForRunnerShellReady(client);
+
+      const marker = `RACE-${suffix}`;
+      const command = `sleep 5; printf '${marker}\n'`;
+      stub.queueToolCall("run_shell", { command, background: true });
+      const before = new Set((await readRuns(client, sessionId)).map((run) => run.id));
+      await sendUiPrompt(client, `Start this command in the background: ${command}`, { waitForRun: false, modelProfileId });
+      expect((await waitForNewRunTerminal(client, sessionId, before, 240_000)).status).toBe("completed");
+      let task: any;
+      await waitUntil(async () => {
+        const listed = await listBackgroundTasks(client, sessionId);
+        task = listed.tasks.find((entry) => entry.kind === "execution" && String(entry.command ?? entry.title).includes(marker));
+        return task;
+      }, (entry) => Boolean(entry && ["running", "completed"].includes(entry.status)), 60_000, 500);
+      let stopResponse: { status: number; body: any; text: string } | undefined;
+      if (task.status === "running") {
+        const started = Date.parse(task.startedAt);
+        const remaining = started + 4_700 - Date.now();
+        if (remaining > 0) await delay(remaining);
+        stopResponse = await stopBackgroundTaskApi(client, sessionId, "execution", task.id);
+      }
+      // One terminal state after the race settles.
+      const finalTask = await waitForBackgroundTask(client, sessionId,
+        (entry) => entry.kind === "execution" && entry.id === task.id, ["completed", "stopped", "failed"], 120_000);
+      if (finalTask.status === "completed") {
+        // Completion won the race: a late stop is refused or returns the completed task.
+        expect(finalTask.actions).toEqual([]);
+        expect([200, 409]).toContain(stopResponse?.status ?? 409);
+      } else {
+        expect(finalTask.status).toBe("stopped");
+        expect(finalTask.actions).toEqual([]);
+        expect(stopResponse?.status).toBe(200);
+      }
+      await delay(4_000);
+      const finalList = await listBackgroundTasks(client, sessionId);
+      const stable = finalList.tasks.find((entry) => entry.id === task.id);
+      expect(stable?.status).toBe(finalTask.status);
+      const secondStop = await stopBackgroundTaskApi(client, sessionId, "execution", task.id);
+      expect(secondStop.status).toBe(409);
+
+      if (finalTask.status === "completed") {
+        await waitForBackgroundNotice(client, sessionId, task.id, 120_000);
+        await delay(2_000);
+        const notices = (await notificationRows(dataDir, sessionId)).filter((row) => row.source === task.id);
+        expect(notices).toHaveLength(1);
+        expect(notices[0]!.read_at).not.toBeNull();
+        expect((await readRuns(client, sessionId)).filter((run) => run.automaticWake === true)).toHaveLength(1);
+        await waitForPersistedAssistant(client, sessionId, wakeText, 90_000);
+      } else {
+        expect(finalTask.status).toBe("stopped");
+        const notices = (await notificationRows(dataDir, sessionId)).filter((row) => row.source === task.id);
+        expect(notices.filter((row) => row.read_at === null)).toHaveLength(0);
+        expect((await readRuns(client, sessionId)).filter((run) => run.automaticWake === true)).toHaveLength(0);
+      }
+      expect(stub.pendingToolCalls()).toBe(0);
+    } finally {
+      if (fixture) await deleteM14Project(client, fixture).catch(() => undefined);
+      await closeM14Client(client, portEpoch);
+      await stub.stop().catch(() => undefined);
+      try { killProcessesUnder(workRoot); rmSync(workRoot, { recursive: true, force: true, maxRetries: 12, retryDelay: 500 }); } catch { /* best effort */ }
     }
   });
 

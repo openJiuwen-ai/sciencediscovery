@@ -356,3 +356,70 @@ test("a hidden window stops polling, and becoming visible reads once", async () 
     (globalThis as { document?: unknown }).document = previousDocument;
   }
 });
+
+
+test("C6: a late list response from the previous Session never overwrites the current Session", async () => {
+  const timers = clock();
+  try {
+    const first = deferred<unknown>();
+    const second = list([doneTask], 0);
+    const { client, calls } = queuedClient([first.promise, second]);
+    let latest: BackgroundTasksHandle | undefined;
+    const renderer = await mount(client, (value) => { latest = value; }, "s1");
+    assert.equal(latest?.tasks.length, 0, "the first Session is still waiting for its response");
+    await act(async () => {
+      renderer.update(createElement(Harness, { api: client, onHandle: (value: BackgroundTasksHandle) => { latest = value; }, sessionId: "s2" }));
+      await flush();
+    });
+    assert.equal(calls.length, 2);
+    assert.equal(latest?.tasks[0]?.id, "e1");
+    await act(async () => {
+      first.resolve(list([runningTask], 1));
+      await flush();
+    });
+    assert.equal(latest?.tasks[0]?.status, "completed", "the late s1 response is discarded");
+    assert.equal(latest?.counts.active, 0);
+    assert.equal(calls.length, 2, "the late s1 answer triggers no extra request or poll for s2");
+    await act(async () => { renderer.unmount(); });
+  } finally {
+    timers.restore();
+  }
+});
+
+test("C6: a stop finishing after a Session switch does not refresh or mark the new Session's rows", async () => {
+  const timers = clock();
+  try {
+    const stop = deferred<unknown>();
+    const { client, calls } = queuedClient([
+      list([runningTask], 1),          // s1 initial read
+      stop.promise,                    // s1 stop
+      list([doneTask], 0),             // s2 read
+    ]);
+    let latest: BackgroundTasksHandle | undefined;
+    const renderer = await mount(client, (value) => { latest = value; }, "s1");
+    let stopping: Promise<{ ok: boolean; error?: string }> | undefined;
+    await act(async () => {
+      stopping = latest!.stop("evolve", "e1");
+      await flush();
+    });
+    assert.ok(latest?.pending.has("evolve:e1"));
+    await act(async () => {
+      renderer.update(createElement(Harness, { api: client, onHandle: (value: BackgroundTasksHandle) => { latest = value; }, sessionId: "s2" }));
+      await flush();
+    });
+    assert.equal(calls.length, 3);
+    assert.equal(latest?.pending.size, 0, "the new Session starts with no pending rows from the old one");
+    await act(async () => {
+      stop.resolve({ task: doneTask });
+      await flush();
+    });
+    const result = await stopping!;
+    assert.deepEqual(result, { ok: true });
+    assert.equal(calls.length, 3, "the old stop does not re-read the new Session");
+    assert.equal(latest?.tasks[0]?.status, "completed");
+    assert.equal(latest?.pending.size, 0);
+    await act(async () => { renderer.unmount(); });
+  } finally {
+    timers.restore();
+  }
+});

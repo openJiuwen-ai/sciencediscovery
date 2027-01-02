@@ -4,7 +4,11 @@
 import { createTest } from "../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:st", "os:linux", "os:windows", "os:macos", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { resolve } from "node:path";
+
 import { apiFixture } from "./http.fixture.js";
+import { SessionStore } from "./store.js";
 
 test("schedule HTTP routes create, list, view, pause, resume, update, delete and validate", async (context) => {
   const api = await apiFixture(context);
@@ -159,4 +163,125 @@ test("a due new_once schedule creates its target session and delivers a queued r
   assert.ok(sessions.length > 0);
   const history = await (await api.request(`${base}/${task.id}/history`)).json() as { deliveries?: Array<{ state: string }> };
   assert.equal(history.deliveries?.some((entry) => entry.state === "delivered"), true);
+});
+
+
+// M14 gap scan 2026-12-30: B1 HTTP boundaries and A1 evidence-snapshot zero write.
+test("B1: schedule HTTP routes reject malformed JSON, wrong methods and extreme query values", async (context) => {
+  const api = await apiFixture(context);
+  const project = await api.request("/api/projects", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Schedule B1" }),
+  });
+  assert.equal(project.status, 201);
+  const projectBody = await project.json() as { firstSession: { id: string } };
+  const sessionId = projectBody.firstSession.id;
+  const base = `/api/sessions/${sessionId}/schedules`;
+  const post = (path: string, body: string, method = "POST") => api.request(path, {
+    method, headers: { "content-type": "application/json" }, body,
+  });
+
+  for (const body of ["", "{", "null", "[1,2]", "\"text\""]) {
+    const response = await post(base, body);
+    assert.equal(response.status, 400, `malformed body ${JSON.stringify(body)}`);
+    assert.match(await response.text(), /valid JSON|JSON object/u);
+  }
+  const created = await post(base, JSON.stringify({ title: "Boundary task", prompt: "Check", every_seconds: 60, target: "this_session" }));
+  assert.equal(created.status, 201);
+  const task = await created.json() as { id: string };
+
+  for (const query of ["active=yes", "active=", "limit=0", "limit=101", "limit=1.5", "offset=-1", "offset=1.5", "limit=abc"]) {
+    const response = await api.request(`${base}?${query}`);
+    assert.equal(response.status, 400, `query ${query}`);
+  }
+  const page = await api.request(`${base}?limit=1&offset=999`);
+  assert.equal(page.status, 200);
+  assert.deepEqual((await page.json() as { schedules: unknown[] }).schedules, []);
+  for (const query of ["limit=0", "limit=51", "limit=-1", "limit=1.5", "limit=abc"]) {
+    const response = await api.request(`${base}/${task.id}/history?${query}`);
+    assert.equal(response.status, 400, `history query ${query}`);
+  }
+
+  for (const [method, path] of [
+    ["PUT", base],
+    ["PUT", `${base}/${task.id}`],
+    ["POST", `${base}/${task.id}`],
+    ["DELETE", `${base}/${task.id}/history`],
+    ["PATCH", `${base}/${task.id}/history`],
+  ] as const) {
+    const response = await api.request(path, { method });
+    assert.equal(response.status, 405, `${method} ${path}`);
+  }
+  const malformedPatch = await post(`${base}/${task.id}`, "{\"title\":", "PATCH");
+  assert.equal(malformedPatch.status, 400);
+  const malformedDelete = await api.request(`${base}/${task.id}`, {
+    method: "DELETE", headers: { "content-type": "application/json" }, body: "{",
+  });
+  assert.equal(malformedDelete.status, 200, "a malformed optional delete body is ignored and deletes the task");
+  assert.equal((await api.request(`${base}/${task.id}`)).status, 404);
+});
+
+test("A1: read-only evidence snapshot sessions refuse every schedule write with zero rows", async (context) => {
+  let store: SessionStore | undefined;
+  const api = await apiFixture(context, {}, {}, {
+    createSessionStore: (root) => {
+      const created = new SessionStore(root);
+      store = created;
+      return created;
+    },
+  });
+  const project = await api.request("/api/projects", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Evidence snapshot" }),
+  });
+  assert.equal(project.status, 201);
+  const projectBody = await project.json() as { firstSession: { id: string } };
+  const sessionId = projectBody.firstSession.id;
+  const base = `/api/sessions/${sessionId}/schedules`;
+  const writable = await api.request(base, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title: "Readable task", prompt: "Check", every_seconds: 120, target: "this_session" }),
+  });
+  assert.equal(writable.status, 201);
+  const task = await writable.json() as { id: string; updatedAt: string; title: string };
+
+  await store!.setResearchSnapshots([{
+    sessionId,
+    snapshot: {
+      createdAt: new Date().toISOString(),
+      operationId: "evidence-operation",
+      packageChecksum: "evidence-checksum",
+      role: "imported_snapshot",
+      sessionIds: [sessionId],
+      state: "ready",
+    },
+  }]);
+  const db = new DatabaseSync(resolve(api.root, "catalog.sqlite"));
+  context.after(() => db.close());
+  const rows = () => Number((db.prepare("SELECT COUNT(*) AS count FROM schedules WHERE session = ?").get(sessionId) as { count: number }).count);
+  const before = rows();
+  assert.equal(before, 1);
+
+  // Reads remain available on the read-only snapshot.
+  assert.equal((await api.request(base)).status, 200);
+  assert.equal((await api.request(`${base}/${task.id}`)).status, 200);
+  assert.equal((await api.request(`${base}/${task.id}/history`)).status, 200);
+
+  const write = async (path: string, method: string, body?: Record<string, unknown>) => {
+    const response = await api.request(path, {
+      method, headers: { "content-type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    assert.equal(response.status, 409, `${method} ${path}`);
+    const payload = await response.json() as { code?: string; error?: string };
+    assert.equal(payload.code, "SESSION_EVIDENCE_LOCKED", `${method} ${path}`);
+    assert.match(String(payload.error), /只读|read-only|evidence/u);
+    return payload;
+  };
+  await write(base, "POST", { title: "Blocked create", prompt: "p", every_seconds: 60 });
+  await write(`${base}/${task.id}`, "PATCH", { action: "pause", expectedUpdatedAt: task.updatedAt });
+  await write(`${base}/${task.id}`, "PATCH", { title: "Blocked rename", expectedUpdatedAt: task.updatedAt });
+  await write(`${base}/${task.id}`, "DELETE");
+  assert.equal(rows(), before, "no schedule row was created, changed or removed");
+  const current = await (await api.request(`${base}/${task.id}`)).json() as { state: string; title: string; nextAt: string };
+  assert.equal(current.state, "active");
+  assert.equal(current.title, task.title);
+  assert.ok(current.nextAt);
 });

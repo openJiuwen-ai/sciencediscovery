@@ -4,12 +4,17 @@
 import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { ScheduleError, ScheduleTargetUnavailableError } from "./errors.js";
 import {
   MAX_ACTIVE_SCHEDULES_PER_OWNER,
   MAX_SCHEDULE_HISTORY,
+  MAX_SCHEDULE_PROMPT_LENGTH,
+  MAX_SCHEDULE_TITLE_LENGTH,
   ScheduleService,
   type ScheduleCreateInput,
   type ScheduleDeliveryRequest,
@@ -591,4 +596,389 @@ test("archiving and deleting a Session pauses or removes its scheduled tasks", (
   service.deleteSession(main.sessionId);
   assert.equal(service.listSession(main.sessionId).total, 0);
   assert.equal(service.listSession(other.sessionId).total, 1);
+});
+
+
+// M14 gap scan 2026-12-30: T5/T4, B1/B2, C1/C3/C4, F1/S2 at the service layer.
+// Windows installed-client counterparts are in application/e2e/packaged-m14-test.spec.ts.
+
+test("T5: editing active timing or target replaces future slots and redirects deliveries", async (t) => {
+  const state = fixture(t);
+  const { service, delivered, advance } = state;
+  const task = service.create(main, input({ prompt: "Original prompt", timing: { kind: "every", seconds: 60 } }));
+  assert.equal(task.nextAt, iso(BASE + 60_000));
+  advance(30_000);
+  const retimed = service.update(main, task.id, { prompt: "Edited prompt", timing: { kind: "every", seconds: 120 } });
+  assert.equal(retimed.timing.intervalSeconds, 120);
+  assert.equal(retimed.nextAt, iso(BASE + 30_000 + 120_000), "the new cadence anchors at the edit instant");
+  advance(30_000); // t = 60 s: the superseded old slot
+  assert.equal(await service.tick(), 0, "the old timing slot is not delivered");
+  assert.equal(delivered.length, 0);
+  advance(90_000); // t = 150 s: the first new slot
+  assert.equal(await service.tick(), 1);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0]!.prompt, "Edited prompt");
+  assert.equal(delivered[0]!.dueAt, BASE + 150_000);
+  assert.equal(service.get(main, task.id).nextAt, iso(BASE + 270_000));
+
+  const switched = service.update(main, task.id, { target: "new_once" });
+  assert.ok(switched.targetSessionId?.startsWith("reserved-"));
+  const reserved = switched.targetSessionId!;
+  advance(120_000); // t = 270 s
+  assert.equal(await service.tick(), 1);
+  assert.equal(delivered[1]!.target, "new_once");
+  assert.equal(delivered[1]!.targetSessionId, reserved);
+  assert.equal(delivered[1]!.createSession, true);
+  assert.equal(service.get(main, task.id).nextAt, iso(BASE + 390_000));
+
+  advance(120_000); // t = 390 s
+  assert.equal(await service.tick(), 1);
+  assert.equal(delivered[2]!.targetSessionId, reserved, "new_once reuses its reserved Session");
+  assert.equal(delivered[2]!.createSession, false);
+
+  const back = service.update(main, task.id, { target: "this_session" });
+  assert.equal(back.targetSessionId, undefined);
+  advance(120_000); // t = 510 s
+  assert.equal(await service.tick(), 1);
+  assert.equal(delivered[3]!.target, "this_session");
+  assert.equal(delivered[3]!.targetSessionId, main.sessionId);
+  assert.equal(delivered.filter((request) => request.targetSessionId === reserved).length, 2,
+    "the old new_once target receives nothing after switching back");
+  service.pause(main, task.id);
+
+  const paused = service.create(main, input({ timing: { kind: "every", seconds: 60 } }));
+  service.pause(main, paused.id);
+  const pausedEdit = service.update(main, paused.id, { timing: { kind: "every", seconds: 180 } });
+  assert.equal(pausedEdit.state, "paused");
+  assert.equal(pausedEdit.nextAt, undefined, "editing timing in the paused state keeps it paused");
+  advance(300_000);
+  assert.equal(await service.tick(), 0);
+  const resumed = service.resume(main, paused.id);
+  assert.equal(resumed.state, "active");
+  assert.equal(resumed.timing.intervalSeconds, 180);
+  assert.ok(Date.parse(resumed.nextAt!) > state.now());
+  const nextAt = Date.parse(resumed.nextAt!);
+  state.setTime(nextAt);
+  assert.equal(await service.tick(), 1);
+});
+
+test("B1: service validates Unicode title/prompt boundaries, list/history limits and expired one-shots", async (t) => {
+  const { service, delivered, advance } = fixture(t);
+  assert.equal(MAX_SCHEDULE_TITLE_LENGTH, 120);
+  assert.equal(MAX_SCHEDULE_PROMPT_LENGTH, 8_000);
+  const collapsed = service.create(main, input({ title: "  A\u00A0B\t C\n " }));
+  assert.equal(collapsed.title, "A B C", "Unicode whitespace is trimmed and collapsed");
+  expectCode(() => service.create(main, input({ title: "\u2003\t" })), "SCHEDULE_INVALID_INPUT", 400);
+  const surrogate = "🧪";
+  const exactTitle = service.create(main, input({ title: surrogate.repeat(120) }));
+  assert.equal([...exactTitle.title].length, 120, "BMP-external surrogate pairs count as one character");
+  assert.equal(Buffer.byteLength(exactTitle.title, "utf8"), 480);
+  expectCode(() => service.create(main, input({ title: surrogate.repeat(121) })), "SCHEDULE_INVALID_INPUT", 400);
+  const exactPrompt = service.create(main, input({ prompt: "x".repeat(8_000) }));
+  assert.equal(exactPrompt.prompt.length, 8_000);
+  expectCode(() => service.create(main, input({ prompt: "x".repeat(8_001) })), "SCHEDULE_INVALID_INPUT", 400);
+
+  const task = service.create(main, input({ timing: { kind: "every", seconds: 60 } }));
+  for (const limit of [0, -1, 51, 1.5]) {
+    expectCode(() => service.history(main, task.id, limit), "SCHEDULE_INVALID_INPUT", 400);
+  }
+  for (const query of [{ limit: 0 }, { limit: 101 }, { limit: 1.5 }, { offset: -1 }, { offset: 1.5 }, { active: "yes" as never }]) {
+    expectCode(() => service.list(main, query), "SCHEDULE_INVALID_INPUT", 400);
+  }
+  const page = service.list(main, { limit: 1, offset: 999 });
+  assert.deepEqual(page.schedules, []);
+  assert.equal(page.total, service.list(main).total);
+
+  for (const existing of service.list(main).schedules) {
+    if (existing.state === "active") service.pause(main, existing.id);
+  }
+  const once = service.create(main, input({ title: "Expired", timing: { kind: "after", seconds: 60 } }));
+  advance(10 * 60_000);
+  assert.equal(await service.tick(), 1, "a missed one-shot catches up once, not in a burst");
+  const ended = service.get(main, once.id);
+  assert.equal(ended.state, "ended");
+  assert.equal(ended.nextAt, undefined);
+  assert.equal(delivered.at(-1)!.dueAt, BASE + 60_000);
+  assert.equal(service.history(main, once.id)[0]!.dueAt, iso(BASE + 60_000));
+  assert.equal(service.history(main, once.id)[0]!.deliveredAt, iso(BASE + 10 * 60_000));
+  assert.equal(await service.tick(), 0);
+});
+
+test("B2: new_once first-reservation failures and failed new-session creation are separated", async (t) => {
+  const statuses = new Map<string, ScheduleSessionAvailability>([["session", "active"]]);
+  let failNew = false;
+  const state = fixture(t, {
+    deliver: async (request) => {
+      if (request.createSession && failNew) throw new Error("target Session creation failed");
+      if (request.createSession) statuses.set(request.targetSessionId, "active");
+      return { sessionId: request.targetSessionId, runId: `run-${state.delivered.length}` };
+    },
+  });
+  // Use a local status checker so the branches can be driven without the shared map.
+  const check = (id: string) => id === main.sessionId || id === other.sessionId ? "active" : (statuses.get(id) ?? "missing");
+  const service = state.makeService({ sessionStatus: check });
+
+  // Reserved target archived before its first delivery: never created, auto-paused.
+  const archived = service.create(main, input({ target: "new_once", timing: { kind: "every", seconds: 60 } }));
+  statuses.set(archived.targetSessionId!, "archived");
+  state.advance(60_000);
+  assert.equal(await service.tick(), 1);
+  assert.equal(state.delivered.length, 0);
+  assert.equal(service.get(main, archived.id).state, "paused");
+  assert.match(service.get(main, archived.id).lastDelivery?.error ?? "", /target_session_archived/);
+
+  // Reserved target missing before creation: the handler is asked to create it once.
+  const first = service.create(main, input({ prompt: "first create", target: "new_once", timing: { kind: "every", seconds: 60 } }));
+  const reserved = first.targetSessionId!;
+  state.advance(60_000);
+  assert.equal(await service.tick(), 1);
+  assert.equal(state.delivered.at(-1)!.targetSessionId, reserved);
+  assert.equal(state.delivered.at(-1)!.createSession, true);
+  statuses.set(reserved, "missing");
+  state.advance(60_000);
+  assert.equal(await service.tick(), 1);
+  assert.equal(state.delivered.length, 1, "a created-then-missing target is not created again");
+  const paused = service.get(main, first.id);
+  assert.equal(paused.state, "paused");
+  assert.match(paused.lastDelivery?.error ?? "", /target_session_missing/);
+  const firstHistory = service.history(main, first.id);
+  assert.equal(firstHistory.length, 2);
+  assert.equal(firstHistory[0]!.state, "failed", "history is newest first");
+  // A manual resume retries the next slot, but the deleted target is never recreated or replaced.
+  assert.equal(service.resume(main, first.id).state, "active");
+  state.advance(60_000);
+  assert.equal(await service.tick(), 1);
+  assert.equal(service.get(main, first.id).state, "paused");
+  assert.equal(state.delivered.length, 1);
+  assert.equal(service.history(main, first.id).length, 3);
+
+  // new_once creation fails because the target Project is unavailable: paused with a recorded failure.
+  const projectGone = state.makeService({
+    sessionStatus: check,
+    deliver: async () => { throw new ScheduleTargetUnavailableError("Target Project was not found"); },
+  });
+  const gone = projectGone.create(other, input({ target: "new_once", timing: { kind: "every", seconds: 60 } }));
+  state.advance(60_000);
+  assert.equal(await projectGone.tick(), 1);
+  assert.equal(projectGone.get(other, gone.id).state, "paused");
+  assert.equal(projectGone.get(other, gone.id).lastDelivery?.state, "failed");
+  assert.match(projectGone.get(other, gone.id).lastDelivery?.error ?? "", /Target Project was not found/);
+  const goneRow = state.db.prepare("SELECT target_session_created FROM schedules WHERE id = ?").get(gone.id) as { target_session_created: number };
+  assert.equal(goneRow.target_session_created, 0);
+
+  // `new` creates a fresh target per slot; a generic create failure keeps the task active
+  // and retries the next slot with a fresh reservation, never falling back to the creator.
+  failNew = true;
+  const fresh = service.create(main, input({ prompt: "fresh", target: "new", timing: { kind: "every", seconds: 60 } }));
+  state.advance(60_000);
+  assert.equal(await service.tick(), 1);
+  const afterFail = service.get(main, fresh.id);
+  assert.equal(afterFail.state, "active");
+  assert.equal(afterFail.lastDelivery?.state, "failed");
+  assert.equal(afterFail.lastDelivery?.error, "target Session creation failed");
+  assert.equal(afterFail.nextAt, iso(state.now() + 60_000));
+  state.advance(60_000);
+  assert.equal(await service.tick(), 1);
+  const freshHistory = service.history(main, fresh.id);
+  assert.equal(freshHistory.length, 2);
+  assert.notEqual(freshHistory[0]!.targetSessionId, freshHistory[1]!.targetSessionId);
+  assert.equal(freshHistory.every((entry) => entry.targetSessionId !== main.sessionId), true);
+});
+
+test("C1: stale cross-action edits from another instance conflict without lost updates", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "schedule-c1-"));
+  t.after(() => {
+    try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* best effort */ }
+  });
+  const dbA = new DatabaseSync(join(root, "schedules.sqlite"));
+  const dbB = new DatabaseSync(join(root, "schedules.sqlite"));
+  t.after(() => { dbA.close(); dbB.close(); });
+  dbA.exec("PRAGMA busy_timeout = 8000");
+  dbB.exec("PRAGMA busy_timeout = 8000");
+  const clock = () => BASE;
+  const serviceA = new ScheduleService(dbA, { clock, newSessionId: () => "reserved", sessionStatus: () => "active" });
+  const serviceB = new ScheduleService(dbB, { clock, newSessionId: () => "reserved", sessionStatus: () => "active" });
+  const task = serviceA.create(main, input({ title: "Shared", prompt: "Shared prompt" }));
+  const v1 = task.updatedAt;
+  const edited = serviceA.update(main, task.id, { title: "Instance A", expectedUpdatedAt: v1 });
+  const v2 = edited.updatedAt;
+  assert.ok(Date.parse(v2) > Date.parse(v1), "the version advances monotonically");
+  for (const staleAction of [
+    () => serviceB.pause(main, task.id, v1),
+    () => serviceB.update(main, task.id, { title: "Stale", expectedUpdatedAt: v1 }),
+    () => serviceB.delete(main, task.id, v1),
+  ]) {
+    expectCode(staleAction, "SCHEDULE_CONFLICT", 409);
+  }
+  assert.equal(serviceA.get(main, task.id).title, "Instance A");
+  assert.equal(serviceA.get(main, task.id).state, "active");
+  const paused = serviceB.pause(main, task.id, v2);
+  const v3 = paused.updatedAt;
+  assert.ok(Date.parse(v3) > Date.parse(v2));
+  expectCode(() => serviceA.update(main, task.id, { title: "Lost", expectedUpdatedAt: v2 }), "SCHEDULE_CONFLICT", 409);
+  expectCode(() => serviceA.delete(main, task.id, v2), "SCHEDULE_CONFLICT", 409);
+  const resumed = serviceA.resume(main, task.id, v3);
+  assert.equal(resumed.state, "active");
+  assert.equal(serviceB.get(main, task.id).title, "Instance A");
+});
+
+test("C3: deleting or archiving the creator during an in-flight delivery leaves no orphan history or future slots", async (t) => {
+  let gate: ReturnType<typeof deferred<ScheduleDeliveryResult>> | undefined;
+  const state = fixture(t, {
+    deliver: async (request) => await gate!.promise.then(() => ({ sessionId: request.targetSessionId, runId: "run-in-flight" })),
+  });
+  const { service, delivered, advance, db } = state;
+  const task = service.create(main, input({ timing: { kind: "every", seconds: 60 } }));
+  advance(60_000);
+  gate = deferred();
+  const pending = service.tick();
+  assert.equal(delivered.length, 1);
+  service.deleteSession(main.sessionId);
+  assert.equal(service.listSession(main.sessionId).total, 0);
+  gate.resolve({ sessionId: main.sessionId });
+  assert.equal(await pending, 1);
+  expectCode(() => service.get(main, task.id), "SCHEDULE_NOT_FOUND", 404);
+  expectCode(() => service.history(main, task.id), "SCHEDULE_NOT_FOUND", 404);
+  assert.equal(countHistoryOf(db, task.id), 0, "an in-flight delivery cannot recreate history after the Session is deleted");
+  advance(600_000);
+  assert.equal(await service.tick(), 0);
+
+  const archivedState = fixture(t, {
+    deliver: async (request) => await gate!.promise.then(() => ({ sessionId: request.targetSessionId, runId: "run-archived" })),
+  });
+  const archivedTask = archivedState.service.create(main, input({ timing: { kind: "every", seconds: 60 } }));
+  archivedState.advance(60_000);
+  gate = deferred();
+  const archivedPending = archivedState.service.tick();
+  assert.equal(archivedState.delivered.length, 1);
+  assert.equal(archivedState.service.pauseSession(main.sessionId, "session_archived"), 1);
+  gate.resolve({ sessionId: main.sessionId });
+  assert.equal(await archivedPending, 1);
+  const after = archivedState.service.get(main, archivedTask.id);
+  assert.equal(after.state, "paused");
+  assert.equal(after.nextAt, undefined);
+  assert.equal(after.lastDelivery?.state, "delivered");
+  assert.equal(archivedState.service.history(main, archivedTask.id).length, 1);
+  archivedState.advance(600_000);
+  assert.equal(await archivedState.service.tick(), 0);
+  assert.equal(archivedState.delivered.length, 1);
+});
+
+test("C4: cross-action pause, edit and delete share one expectedUpdatedAt winner", (t) => {
+  const { service } = fixture(t);
+  const task = service.create(main, input({ title: "Original" }));
+  const v1 = task.updatedAt;
+  const edited = service.update(main, task.id, { title: "Edited", expectedUpdatedAt: v1 });
+  const v2 = edited.updatedAt;
+  expectCode(() => service.pause(main, task.id, v1), "SCHEDULE_CONFLICT", 409);
+  expectCode(() => service.delete(main, task.id, v1), "SCHEDULE_CONFLICT", 409);
+  const paused = service.pause(main, task.id, v2);
+  const v3 = paused.updatedAt;
+  expectCode(() => service.update(main, task.id, { title: "Stale", expectedUpdatedAt: v2 }), "SCHEDULE_CONFLICT", 409);
+  expectCode(() => service.delete(main, task.id, v2), "SCHEDULE_CONFLICT", 409);
+  expectCode(() => service.resume(main, task.id, v2), "SCHEDULE_CONFLICT", 409);
+  const resumed = service.resume(main, task.id, v3);
+  assert.equal(resumed.state, "active");
+  assert.equal(resumed.title, "Edited");
+  assert.equal(resumed.prompt, task.prompt);
+});
+
+test("F1: a crash between claim and handler completion never replays the claimed occurrence in a burst", async (t) => {
+  // A separate file database lets the first service instance be closed while
+  // its handler is still pending, imitating a process dying after the slot
+  // was claimed. Product confirmation #9 keeps the missing claim history
+  // undecided, so this only locks the no-replay/no-burst contract.
+  const root = mkdtempSync(join(tmpdir(), "schedule-f1-"));
+  t.after(() => {
+    try { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch { /* best effort */ }
+  });
+  const path = join(root, "schedules.sqlite");
+  const dbA = new DatabaseSync(path);
+  let dbB: DatabaseSync | undefined;
+  t.after(() => { try { dbA.close(); } catch { /* closed by the crash simulation */ } dbB?.close(); });
+  let now = BASE;
+  let entered = false;
+  const delivered: ScheduleDeliveryRequest[] = [];
+  let release!: (value: ScheduleDeliveryResult) => void;
+  const gate = new Promise<ScheduleDeliveryResult>((resolveGate) => { release = resolveGate; });
+  const serviceA = new ScheduleService(dbA, {
+    clock: () => now,
+    newSessionId: () => "reserved",
+    sessionStatus: () => "active",
+    deliver: async (request) => {
+      delivered.push(request);
+      entered = true;
+      return await gate;
+    },
+  });
+  const task = serviceA.create(main, input({ timing: { kind: "every", seconds: 60 } }));
+  now += 60_000;
+  const claimed = serviceA.tick();
+  assert.equal(entered, true, "the handler started after the claim was persisted");
+  assert.equal(serviceA.get(main, task.id).nextAt, iso(BASE + 120_000), "the slot is claimed before the handler answers");
+  assert.equal(serviceA.history(main, task.id).length, 0);
+  // Simulate the process dying: no record of the claimed occurrence exists yet.
+  dbA.close();
+  dbB = new DatabaseSync(path);
+  dbB.exec("PRAGMA busy_timeout = 8000");
+  const restarted = new ScheduleService(dbB, {
+    clock: () => now,
+    newSessionId: () => "reserved",
+    sessionStatus: () => "active",
+    deliver: async (request) => {
+      delivered.push(request);
+      return { sessionId: request.targetSessionId, runId: "run-after-restart" };
+    },
+  });
+  assert.equal(await restarted.tick(), 0, "restarting does not replay the already claimed slot");
+  assert.equal(delivered.length, 1);
+  assert.equal(restarted.history(main, task.id).length, 0);
+  now += 60_000;
+  assert.equal(await restarted.tick(), 1, "only the next future slot is delivered");
+  assert.equal(delivered.length, 2);
+  assert.equal(delivered[1]!.dueAt, BASE + 120_000);
+  assert.equal(restarted.history(main, task.id).length, 1);
+  assert.equal(restarted.history(main, task.id)[0]!.dueAt, iso(BASE + 120_000));
+  assert.equal(await restarted.tick(), 0);
+  // Settle the original promise so the test leaves no pending work; its
+  // record attempt hits the closed connection and is swallowed.
+  release({ sessionId: main.sessionId, runId: "late" });
+  await claimed.catch(() => undefined);
+  assert.equal(await restarted.tick(), 0, "the late answer cannot deliver the claimed occurrence again");
+});
+
+test("S2: new_once target identity survives a restart and later slots reuse it", async (t) => {
+  const state = fixture(t);
+  const { service, delivered, advance, statuses } = state;
+  const task = service.create(main, input({ prompt: "reuse", target: "new_once", timing: { kind: "every", seconds: 60 } }));
+  const reserved = task.targetSessionId!;
+  advance(60_000);
+  assert.equal(await service.tick(), 1);
+  assert.equal(delivered[0]!.createSession, true);
+  statuses.set(reserved, "active");
+  const row = state.db.prepare("SELECT target_session, target_session_created FROM schedules WHERE id = ?").get(task.id) as {
+    target_session: string; target_session_created: number;
+  };
+  assert.equal(row.target_session, reserved);
+  assert.equal(row.target_session_created, 1);
+
+  const restarted = state.makeService();
+  advance(60_000);
+  assert.equal(await restarted.tick(), 1);
+  assert.equal(delivered[1]!.targetSessionId, reserved, "the restarted service reuses the persisted target Session");
+  assert.equal(delivered[1]!.createSession, false);
+  restarted.delete(main, task.id);
+  assert.equal(restarted.listSession(main.sessionId).schedules.some((entry) => entry.id === task.id), false);
+  assert.equal(statuses.get(reserved), "active", "deleting the task leaves its target Session intact");
+
+  const fresh = restarted.create(main, input({ prompt: "new each", target: "new", timing: { kind: "every", seconds: 60 } }));
+  advance(60_000);
+  assert.equal(await restarted.tick(), 1);
+  advance(60_000);
+  assert.equal(await restarted.tick(), 1);
+  const freshHistory = restarted.history(main, fresh.id);
+  assert.equal(freshHistory.length, 2);
+  assert.notEqual(freshHistory[0]!.targetSessionId, freshHistory[1]!.targetSessionId);
+  assert.equal(freshHistory.every((entry) => entry.targetSessionId && entry.targetSessionId !== main.sessionId), true);
+  assert.equal(freshHistory.every((entry) => entry.state === "delivered"), true);
 });

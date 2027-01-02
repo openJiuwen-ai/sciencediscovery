@@ -148,3 +148,21 @@ test("the copied detail carries title, status, timing, target, summary and progr
     assert.ok(text.includes(fragment), `copied detail is missing ${fragment}`);
   }
 });
+
+
+test("B4: progress and elapsed boundaries reject non-finite values and future starts", () => {
+  assert.equal(taskProgressPercent(task({ id: "n1", kind: "idea", progress: { percent: Number.NaN } })), undefined);
+  assert.equal(taskProgressPercent(task({ id: "n2", kind: "idea", progress: { percent: Number.POSITIVE_INFINITY } })), undefined);
+  assert.equal(taskProgressPercent(task({ id: "n3", kind: "idea", progress: { current: 1, total: Number.NaN } })), undefined);
+  assert.equal(taskProgressPercent(task({ id: "n4", kind: "idea", progress: { current: 1, total: -5 } })), undefined);
+  assert.equal(taskProgressPercent(task({ id: "n5", kind: "idea", progress: { current: 1, total: 0 } })), undefined);
+  assert.equal(taskProgressPercent(task({ id: "n6", kind: "idea", progress: { percent: "50" as unknown as number } })), undefined);
+  assert.equal(taskProgressPercent(task({ id: "n7", kind: "idea", progress: { current: 3 } })), undefined);
+  assert.equal(taskProgressPercent(task({ id: "n8", kind: "idea", progress: { current: -2, total: 10 } })), 0);
+  assert.equal(taskProgressPercent(task({ id: "n9", kind: "idea", progress: { current: 20, total: 10 } })), 100);
+  assert.equal(taskElapsedMs(task({ id: "e1", kind: "execution", startedAt: "2026-01-01T00:00:00.000Z", finishedAt: "2025-12-31T00:00:00.000Z", status: "completed" })), 0);
+  assert.equal(taskElapsedMs(task({ id: "e2", kind: "execution", startedAt: "not-a-date", status: "running" })), undefined);
+  assert.equal(taskElapsedMs(task({ id: "e3", kind: "execution", elapsedMs: Number.NaN, startedAt: "2026-01-01T00:00:00.000Z", finishedAt: "2026-01-01T00:00:05.000Z", status: "completed" })), 5_000);
+  assert.equal(taskElapsedMs(task({ id: "e4", kind: "execution", elapsedMs: Number.POSITIVE_INFINITY, startedAt: "not-a-date", status: "running" })), undefined);
+  assert.equal(taskElapsedMs(task({ id: "e5", kind: "execution", elapsedMs: 65_000, status: "completed" })), 65_000);
+});

@@ -1138,3 +1138,191 @@ export async function startStubForM14(info: TestInfo, options: { replyText?: str
   }
   return { stub, replyText, real, creds: real ?? stubCredentials(stub), suffix };
 }
+
+export interface M14ScriptedToolCall {
+  name: string;
+  arguments: Record<string, unknown>;
+  id?: string;
+}
+
+export interface M14ScriptedModelRequest {
+  stream: boolean;
+  prompt: string;
+  toolNames: string[];
+  messages: unknown[];
+  at: string;
+}
+
+export interface M14ScriptedModelStub {
+  baseUrl: string;
+  model: string;
+  apiToken: string;
+  /** Queue one tool call for the next user turn. A deferred tool first asks
+   *  tool_search for its schema and then calls it in the same turn. */
+  queueToolCall: (name: string, args: Record<string, unknown>, id?: string) => void;
+  pendingToolCalls: () => number;
+  requests: M14ScriptedModelRequest[];
+  setReplyText: (text: string) => void;
+  setWakeReplyText: (text: string) => void;
+  setDelay: (ms: number) => void;
+  setFailure: (mode: "none" | "http-500" | "http-503" | "abort") => void;
+  stop: () => Promise<void>;
+}
+
+function scriptedTextOf(message: any): string {
+  if (typeof message?.content === "string") return message.content;
+  if (Array.isArray(message?.content)) {
+    return message.content.map((part: any) => typeof part?.text === "string" ? part.text : "").join("");
+  }
+  return "";
+}
+
+function scriptedVisiblePrompt(messages: any[]): string {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message?.role !== "user") continue;
+    const text = scriptedTextOf(message);
+    if (text.startsWith("<runtime_context_data ") || text.startsWith("<system-reminder>")) continue;
+    const contract = /^<run_contract>[\s\S]*?\nContract:\n([\s\S]*?)\n<\/run_contract>$/u.exec(text);
+    if (contract) return contract[1]!;
+    if (text.startsWith("<run_contract>")) continue;
+    return text;
+  }
+  return "";
+}
+
+function scriptedExactMarker(prompt: string): string | undefined {
+  const explicit = /Reply with exactly\s+([^\s,.;:!?"']+)/u.exec(prompt);
+  if (explicit) return explicit[1];
+  const short = /Reply with\s+([^\s,.;:!?"']+)/u.exec(prompt);
+  return short?.[1];
+}
+
+/**
+ * Deterministic OpenAI-compatible loopback model that can issue real tool
+ * calls (run_shell, schedule_create/edit) through the packaged Hyperbot tool
+ * loop without E2E_LLM_* credentials. Tool calls are queued per user turn;
+ * after a tool result (or a tool_search discovery) the stub answers with a
+ * short final reply. Scheduled prompts carrying "Reply with exactly X" answer
+ * X, and notification wakes use the wake reply text.
+ */
+export async function startM14ScriptedModelStub(options: {
+  replyText?: string;
+  wakeReplyText?: string;
+  model?: string;
+  apiToken?: string;
+} = {}): Promise<M14ScriptedModelStub> {
+  const model = options.model ?? "m14-scripted-model";
+  const apiToken = options.apiToken ?? "m14-scripted-stub-token";
+  let replyText = options.replyText ?? "M14-SCRIPTED-REPLY";
+  let wakeReplyText = options.wakeReplyText ?? replyText;
+  let delayMs = 0;
+  let failureMode: "none" | "http-500" | "http-503" | "abort" = "none";
+  let seq = 0;
+  let callSeq = 0;
+  const toolQueue: M14ScriptedToolCall[] = [];
+  const requests: M14ScriptedModelRequest[] = [];
+  let lastEmittedTool: { name: string; messageCount: number } | undefined;
+  const server: Server = createServer((req, res) => {
+    const url = req.url ?? "/";
+    if (req.method === "GET" && url.endsWith("/models")) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ object: "list", data: [{ id: model, object: "model" }] }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    req.on("end", async () => {
+      let body: any = {};
+      try { body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch { body = {}; }
+      if (failureMode !== "none") {
+        if (failureMode === "abort") { req.socket.destroy(); return; }
+        const status = failureMode === "http-500" ? 500 : 503;
+        res.writeHead(status, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: `scripted stub injected ${status}`, type: "server_error" } }));
+        return;
+      }
+      if (delayMs > 0) await delay(delayMs);
+      if (res.destroyed) return;
+      const messages: any[] = Array.isArray(body.messages) ? body.messages : [];
+      const toolNames: string[] = Array.isArray(body.tools)
+        ? body.tools.map((tool: any) => String(tool?.function?.name ?? tool?.name ?? "")).filter(Boolean)
+        : [];
+      const prompt = scriptedVisiblePrompt(messages);
+      requests.push({ at: new Date().toISOString(), messages, prompt, stream: body.stream === true, toolNames });
+      const last = messages.at(-1);
+      const hasLastTool = last?.role === "tool" || last?.role === "function";
+      let emitTool: { id: string; name: string; arguments: Record<string, unknown> } | undefined;
+      if (toolNames.length > 0 && toolQueue.length > 0) {
+        const planned = toolQueue[0]!;
+        const offered = toolNames.includes(planned.name);
+        if (!hasLastTool && last?.role === "user") {
+          if (offered) {
+            emitTool = { id: planned.id ?? `m14-call-${++callSeq}`, name: planned.name, arguments: planned.arguments };
+            toolQueue.shift();
+          } else if (toolNames.includes("tool_search")) {
+            emitTool = { id: `m14-search-${++callSeq}`, name: "tool_search", arguments: { query: `select:${planned.name}` } };
+          }
+        } else if (hasLastTool) {
+          const assistant = [...messages].reverse().find((message) => message?.role === "assistant" && Array.isArray(message.tool_calls));
+          const lastCallName = String(assistant?.tool_calls?.at(-1)?.function?.name ?? "");
+          const afterSearch = lastCallName === "tool_search"
+            || (lastEmittedTool?.name === "tool_search" && messages.length > lastEmittedTool.messageCount);
+          if (afterSearch && offered) {
+            emitTool = { id: planned.id ?? `m14-call-${++callSeq}`, name: planned.name, arguments: planned.arguments };
+            toolQueue.shift();
+          }
+        }
+      }
+      if (emitTool) lastEmittedTool = { name: emitTool.name, messageCount: messages.length };
+      const exact = scriptedExactMarker(prompt);
+      const isWake = /\[Execution notifications\]|\[Interruption notice\]|Background task .* finished/u.test(prompt);
+      const content = exact ?? (isWake ? wakeReplyText : replyText);
+      seq += 1;
+      const id = `chatcmpl-m14-scripted-${seq}`;
+      const created = Math.floor(Date.now() / 1000);
+      const activeModel = body.model || model;
+      const delta = emitTool
+        ? { role: "assistant", tool_calls: [{ index: 0, id: emitTool.id, type: "function", function: { name: emitTool.name, arguments: JSON.stringify(emitTool.arguments) } }] }
+        : { role: "assistant", content };
+      const finishReason = emitTool ? "tool_calls" : "stop";
+      const usage = { prompt_tokens: 10, completion_tokens: 6, total_tokens: 16 };
+      if (body.stream) {
+        res.writeHead(200, { "cache-control": "no-cache", "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model: activeModel, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
+        res.write(`data: ${JSON.stringify({ id, object: "chat.completion.chunk", created, model: activeModel, choices: [{ index: 0, delta: {}, finish_reason: finishReason }], usage })}\n\n`);
+        res.end("data: [DONE]\n\n");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        id, object: "chat.completion", created, model: activeModel,
+        choices: [{ index: 0, message: delta, finish_reason: finishReason }], usage,
+      }));
+    });
+  });
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once("error", rejectListen);
+    server.listen(0, "127.0.0.1", () => resolveListen());
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("scripted model stub did not bind a TCP port");
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    model,
+    apiToken,
+    requests,
+    queueToolCall: (name, args, id) => {
+      toolQueue.push({ name, arguments: args, ...(id ? { id } : {}) });
+    },
+    pendingToolCalls: () => toolQueue.length,
+    setReplyText: (text) => { replyText = text; },
+    setWakeReplyText: (text) => { wakeReplyText = text; },
+    setDelay: (ms) => { delayMs = Math.max(0, Math.floor(ms)); },
+    setFailure: (mode) => { failureMode = mode; },
+    stop: () => new Promise<void>((resolveClose) => {
+      server.close(() => resolveClose());
+      server.closeAllConnections();
+    }),
+  };
+}

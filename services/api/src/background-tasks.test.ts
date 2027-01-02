@@ -248,3 +248,30 @@ test("idea list projection extracts nested, flat and single research states", ()
   assert.deepEqual(ideaResearchStates({ items: [] }), []);
   assert.deepEqual(ideaResearchStates(null), []);
 });
+
+
+// M14 gap scan 2026-12-30: B4 malformed duration/progress source values.
+test("B4: future, invalid and non-numeric source fields never produce NaN elapsed time", () => {
+  const future = executionTaskView(execution({ startedAt: "2099-01-01T00:00:00.000Z", state: "running" }), { now: NOW });
+  assert.equal(future.startedAt, "2099-01-01T00:00:00.000Z");
+  assert.equal(future.elapsedMs, 0, "a future start clamps instead of going negative");
+  const invalid = executionTaskView(execution({
+    startedAt: "not-a-date", finishedAt: "also-bad", state: "running", completedAt: undefined,
+  } as never), { now: NOW });
+  assert.equal(invalid.startedAt, new Date(0).toISOString());
+  assert.equal(invalid.finishedAt, undefined);
+  assert.ok(Number.isFinite(invalid.elapsedMs) && invalid.elapsedMs! >= 0, "an invalid start falls back to the epoch without NaN");
+  const numericTime = executionTaskView(execution({
+    startedAt: 1_767_225_600_000 as never, finishedAt: "also-bad", state: "completed",
+  }), { now: NOW });
+  assert.equal(numericTime.startedAt, "2026-01-01T00:00:00.000Z");
+  assert.equal(numericTime.finishedAt, undefined);
+  assert.ok(Number.isFinite(numericTime.elapsedMs) && numericTime.elapsedMs! >= 0);
+
+  const brokenProgress = ideaTaskView(idea({ batch: ["a", "b"], batchCompleted: "1" as never }), { now: NOW });
+  assert.equal(brokenProgress.progress, undefined, "a non-number batchCompleted yields no progress");
+  const emptyBatch = ideaTaskView(idea({ batch: [] as never, batchCompleted: 1 }), { now: NOW });
+  assert.equal(emptyBatch.progress, undefined, "an empty batch yields no progress");
+  assert.ok(!JSON.stringify(ideaTaskView(idea({ batch: ["a"], batchCompleted: Number.NaN }), { now: NOW })).includes("NaN"),
+    "NaN fields serialize as null rather than leaking NaN text");
+});

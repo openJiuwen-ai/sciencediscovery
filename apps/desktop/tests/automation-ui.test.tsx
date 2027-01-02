@@ -42,7 +42,7 @@ import {
 import { TEXT } from "../src/text.js";
 import { AutomationPage } from "../src/views/AutomationPage.js";
 import { Rail } from "../src/views/Rail.js";
-import { ScheduleTaskCards, scheduleAnchorFor } from "../src/views/ScheduleTaskCards.js";
+import { ScheduleTaskCards, scheduleAnchorFor, useScheduleCards, type ScheduleCreateCardModel } from "../src/views/ScheduleTaskCards.js";
 import { act, create, type ReactTestInstance, type ReactTestRenderer } from "./support/dom-renderer.js";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -793,5 +793,143 @@ test("H3 pause, resume and delete conflicts keep the task open and succeed after
     assert.equal(closed, 1, "delete succeeds after refresh");
   } finally {
     await act(async () => { view.unmount(); });
+  }
+});
+
+
+// M14 gap scan 2026-12-30: B5 creation-card storage boundaries and S3 anchor/cache lifecycle.
+function sessionClient(tasksBySession: Record<string, ScheduleTask[]>) {
+  const calls: string[] = [];
+  const client = {
+    request: async <T,>(path: string) => {
+      calls.push(path);
+      const match = /^\/api\/sessions\/([^/]+)\/schedules/.exec(path);
+      const sessionId = match?.[1] ? decodeURIComponent(match[1]) : "";
+      const tasks = tasksBySession[sessionId] ?? [];
+      return { schedules: tasks, total: tasks.length } as T;
+    },
+  } as unknown as ApiClient;
+  return { client, calls };
+}
+
+function CardsProbe({ api, sessionId, messages, options, onCards }: {
+  api: ApiClient;
+  sessionId: string;
+  messages: Array<{ id: string; role: string; createdAt: string }>;
+  options: { detailReady?: boolean; turnActive?: boolean };
+  onCards: (cards: ScheduleCreateCardModel[]) => void;
+}) {
+  onCards(useScheduleCards(api, sessionId, messages, options));
+  return null;
+}
+
+test("B5: stored creation cards tolerate non-array payloads, older entries and quota failures", async () => {
+  const storage = new Map<string, string>();
+  let quota = false;
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      if (quota) throw new Error("QuotaExceededError");
+      storage.set(key, value);
+    },
+    removeItem: (key: string) => { storage.delete(key); },
+  } });
+  const task = sampleTask({ id: "server-task", title: "服务器任务" });
+  try {
+    for (const stored of [
+      '{"not":"an array"}',
+      '"string"',
+      "123",
+      "null",
+      JSON.stringify([
+        { id: "old-entry", title: "旧格式任务", timing: task.timing },
+        { title: "缺少 id" },
+        null,
+      ]),
+    ]) {
+      storage.set("schedule-create-cards:s1", stored);
+      const { client } = sessionClient({ s1: [task] });
+      quota = true;
+      let view!: ReactTestRenderer;
+      await act(async () => { view = create(<ScheduleTaskCards client={client} onOpen={() => {}} sessionId="s1" />); await flush(); });
+      try {
+        assert.ok(nodeText(view.root).includes("服务器任务"), "the server task still renders despite a malformed cache");
+      } finally {
+        await act(async () => { view.unmount(); });
+        quota = false;
+      }
+    }
+
+    // Quota failures while writing after a successful read keep the card usable.
+    storage.delete("schedule-create-cards:s1");
+    const { client } = sessionClient({ s1: [task] });
+    quota = true;
+    const opened: ScheduleTask[] = [];
+    let view!: ReactTestRenderer;
+    await act(async () => { view = create(<ScheduleTaskCards client={client} onOpen={(value) => opened.push(value)} sessionId="s1" />); await flush(); });
+    try {
+      const card = view.root.findAll((node) => node.type === "button")
+        .find((node) => node.props["aria-label"] === TEXT.automation.card.openLabel("服务器任务"));
+      assert.ok(card, "a quota write failure did not prevent the card from rendering");
+      await click(view, card);
+      assert.deepEqual(opened.map((entry) => entry.id), ["server-task"]);
+    } finally {
+      await act(async () => { view.unmount(); });
+      quota = false;
+    }
+  } finally {
+    delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
+
+test("S3: creation cards stay unresolved until the transcript settles and caches stay per Session", async () => {
+  const storage = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+    removeItem: (key: string) => { storage.delete(key); },
+  } });
+  const task = sampleTask({ id: "anchor-task", title: "锚点任务", createdAt: "2026-01-01T00:02:00.000Z" });
+  const messages = [{ id: "assistant-1", role: "assistant", createdAt: "2026-01-01T00:01:00.000Z" }];
+  const { client } = sessionClient({ s1: [task] });
+  let cards: ScheduleCreateCardModel[] = [];
+  let view!: ReactTestRenderer;
+  try {
+    await act(async () => {
+      view = create(<CardsProbe api={client} messages={messages} onCards={(value) => { cards = value; }} options={{ detailReady: false, turnActive: false }} sessionId="s1" />);
+      await flush();
+    });
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0]!.anchorMessageId, undefined, "an unsettled transcript leaves the anchor unresolved");
+    assert.notEqual(cards[0]!.anchorResolved, true);
+
+    await act(async () => {
+      view.update(<CardsProbe api={client} messages={messages} onCards={(value) => { cards = value; }} options={{ detailReady: true, turnActive: false }} sessionId="s1" />);
+      await flush();
+    });
+    assert.equal(cards[0]!.anchorMessageId, "assistant-1", "the settled fallback anchors to the last message");
+    assert.equal(cards[0]!.anchorResolved, true);
+
+    const s2Task = sampleTask({ id: "s2-task", title: "会话二任务", createdAt: "2026-01-01T00:03:00.000Z" });
+    const page = sessionClient({ s1: [task], s2: [s2Task] });
+    const s1Cache = storage.get("schedule-create-cards:s1");
+    assert.ok(s1Cache?.includes("anchor-task"));
+    cards = [];
+    await act(async () => {
+      view.update(<CardsProbe api={page.client} messages={messages} onCards={(value) => { cards = value; }} options={{ detailReady: true }} sessionId="s2" />);
+      await flush();
+    });
+    assert.deepEqual(cards.map((card) => card.id), ["s2-task"], "switching Sessions shows only the new Session's cards");
+    assert.ok(storage.get("schedule-create-cards:s1")?.includes("anchor-task"), "the previous Session cache is not overwritten");
+    assert.ok(storage.get("schedule-create-cards:s2")?.includes("s2-task"));
+    cards = [];
+    await act(async () => {
+      view.update(<CardsProbe api={page.client} messages={messages} onCards={(value) => { cards = value; }} options={{ detailReady: true }} sessionId="s1" />);
+      await flush();
+    });
+    assert.deepEqual(cards.map((card) => card.id), ["anchor-task"]);
+  } finally {
+    await act(async () => { view?.unmount(); });
+    delete (globalThis as { localStorage?: unknown }).localStorage;
   }
 });

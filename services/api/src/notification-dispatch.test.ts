@@ -182,3 +182,50 @@ test("a background completion rides the same inbox as executions and timers", (t
   assert.equal(notice.backgrounds, 1);
   assert.equal(notice.timers, 0);
 });
+
+
+// M14 gap scan 2026-12-30: F5 retains unread notices across an enqueue that
+// returns no run (model unavailable), retries once when idle, and merges one
+// owner's notices into a single wake run.
+test("F5: an enqueue that returns no run keeps notices unread and retries once when idle", async (t) => {
+  const db = new DatabaseSync(":memory:"); t.after(() => db.close());
+  let now = 1_000;
+  const notifications = new AgentNotifications(db, () => false, () => now);
+  const owner = { sessionId: "session", agentId: "main" };
+  const runs: SessionRun[] = [];
+  const store = {
+    notifications, getSession: () => ({}), listSessionRuns: async () => runs,
+  } as unknown as SessionStore;
+  const attempts: string[][] = [];
+  let scheduled = 0;
+  const dispatcher = new NotificationDispatcher(store, async (batch) => {
+    attempts.push(batch.notifications.map((notice) => notice.sourceId));
+    if (attempts.length === 1) return undefined;
+    const run = { status: "queued", notificationDelivery: batch } as SessionRun;
+    runs.push(run);
+    return run;
+  }, () => { scheduled += 1; });
+
+  notifications.background(owner, "bg-fail", "background task finished");
+  now = 2_000;
+  notifications.complete(owner, "exec-fail", "execution failed");
+  await dispatcher.tick();
+  assert.deepEqual(attempts, [["bg-fail", "exec-fail"]], "both notices are offered as one batch");
+  assert.equal(notifications.unread(owner).length, 2, "an admission that returns no run acknowledges nothing");
+  assert.equal(scheduled, 0);
+  await dispatcher.tick();
+  assert.equal(attempts.length, 2, "the next idle tick retries the same retained batch once");
+  assert.deepEqual(attempts[1], ["bg-fail", "exec-fail"]);
+  assert.equal(scheduled, 1);
+  assert.equal(notifications.unread(owner).length, 2, "enqueue alone does not mark the notices read");
+  await dispatcher.tick();
+  assert.equal(attempts.length, 2, "the queued wake run keeps the owner busy until it settles");
+
+  const delivered = runs[0]!.notificationDelivery!;
+  assert.equal(notifications.acknowledge(delivered), true);
+  assert.equal(notifications.unread(owner).length, 0);
+  runs.length = 0;
+  await dispatcher.tick();
+  assert.equal(attempts.length, 2, "an acknowledged batch is never woken again");
+  dispatcher.close();
+});

@@ -490,3 +490,51 @@ test("the background task stylesheet is loaded and respects reduced motion", () 
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?background-task-spinner[\s\S]*?animation:\s*none;/u);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?background-task-title\.is-overflowing:hover \.background-task-title-inner\s*\{[^}]*animation:\s*none;/u);
 });
+
+
+test("B5: older stored shapes, non-string keys and quota write failures keep the menu usable", async () => {
+  const store = new Map<string, string>();
+  let quota = false;
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      if (quota) throw new Error("QuotaExceededError");
+      store.set(key, value);
+    },
+    removeItem: (key: string) => { store.delete(key); },
+  } });
+  try {
+    for (const stored of [
+      "[]",
+      '{"dismissed":[123,null,"execution:stale"],"endedOpen":false,"liveAll":true,"endedAll":false}',
+      '{"dismissed":[],"endedOpen":null,"liveAll":false,"endedAll":false}',
+    ]) {
+      store.set("background-tasks:session-1", stored);
+      const view = await mountBar([runningEvolve, completedExecution]);
+      try {
+        await openPopover(view);
+        assert.ok(text(oneByClass(view, "background-tasks-popover")).includes("提升催化剂稳定性"));
+        await click(oneByClass(view, "background-tasks-group-toggle"));
+      } finally {
+        await act(async () => { view.unmount(); });
+      }
+    }
+
+    store.set("background-tasks:session-1", "{}");
+    quota = true;
+    const view = await mountBar([runningEvolve, completedExecution]);
+    try {
+      await openPopover(view);
+      await click(oneByClass(view, "background-tasks-group-toggle"));
+      await click(oneByClass(view, "background-tasks-clear"));
+      assert.equal(view.root.findAll((node) => node.props["data-task-key"] === "execution:x1").length, 0,
+        "a failed storage write still clears the ended row in the current window");
+      assert.ok(text(oneByClass(view, "background-tasks-entry")).includes("1"));
+    } finally {
+      await act(async () => { view.unmount(); });
+      quota = false;
+    }
+  } finally {
+    delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});

@@ -6,7 +6,14 @@ const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux",
 import assert from "node:assert/strict";
 
 import { ScheduleError } from "./errors.js";
-import { nextOccurrenceAfter, parseStoredTiming, parseTiming } from "./timing.js";
+import {
+  MAX_RRULE_COUNT,
+  MAX_RRULE_INTERVAL,
+  MAX_SCHEDULE_INTERVAL_SECONDS,
+  nextOccurrenceAfter,
+  parseStoredTiming,
+  parseTiming,
+} from "./timing.js";
 
 const iso = (instant: number) => new Date(instant).toISOString().replace(".000Z", "Z");
 const at = (text: string) => Date.parse(text);
@@ -137,4 +144,135 @@ test("rrule reports an exhausted rule as no future occurrence", () => {
     kind: "rrule", rrule: "DTSTART:20200101T090000Z\nRRULE:FREQ=DAILY;COUNT=2",
   }).timing);
   assert.equal(nextOccurrenceAfter(past, at("2026-01-01T00:00:00Z"), 0), undefined);
+});
+
+
+// M14 gap scan 2026-12-30: B1 rule/API boundaries, B3 DST and calendar edges.
+// Each case below is deterministic at the timing layer; the HTTP/service
+// counterparts live in service.test.ts and schedule-routes.st.test.ts.
+
+test("B1: after/every enforce the 10-year upper bound and reject non-integer or non-finite intervals", () => {
+  assert.equal(MAX_SCHEDULE_INTERVAL_SECONDS, 10 * 366 * 24 * 60 * 60);
+  for (const kind of ["after", "every"] as const) {
+    const boundary = parseTiming({ kind, seconds: MAX_SCHEDULE_INTERVAL_SECONDS });
+    assert.equal(boundary.timing.expression, String(MAX_SCHEDULE_INTERVAL_SECONDS));
+    expectCode(() => parseTiming({ kind, seconds: MAX_SCHEDULE_INTERVAL_SECONDS + 1 }), "SCHEDULE_INVALID_TIMING", /too long/);
+    expectCode(() => parseTiming({ kind, seconds: Number.MAX_SAFE_INTEGER + 1 }), "SCHEDULE_INVALID_TIMING", /integer/);
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, 60.5, "60", null]) {
+      expectCode(() => parseTiming({ kind, seconds: bad }), "SCHEDULE_INVALID_TIMING", /integer/);
+    }
+  }
+});
+
+test("B1: cron covers month ends, leap years, year rollover and weekday 0/7 equivalence", () => {
+  const cron = (expression: string, timezone = "UTC") =>
+    parseStoredTiming(parseTiming({ kind: "cron", expression, timezone }).timing);
+  const leapDay = cron("0 0 29 2 *");
+  assert.equal(iso(nextOccurrenceAfter(leapDay, at("2026-01-01T00:00:00Z"), 0)!.at), "2028-02-29T00:00:00Z");
+  assert.equal(iso(nextOccurrenceAfter(leapDay, at("2028-02-29T00:00:00Z"), 0)!.at), "2032-02-29T00:00:00Z");
+  const monthEnd = cron("0 0 31 * *");
+  assert.equal(iso(nextOccurrenceAfter(monthEnd, at("2026-04-01T00:00:00Z"), 0)!.at), "2026-05-31T00:00:00Z");
+  assert.equal(iso(nextOccurrenceAfter(monthEnd, at("2026-12-31T00:00:00Z"), 0)!.at), "2027-01-31T00:00:00Z");
+  const newYear = cron("0 0 1 1 *");
+  assert.equal(iso(nextOccurrenceAfter(newYear, at("2026-01-01T00:00:00Z"), 0)!.at), "2027-01-01T00:00:00Z");
+  const sundayZero = cron("0 0 * * 0");
+  const sundaySeven = cron("0 0 * * 7");
+  assert.equal(sundayZero.timing.expression, "0 0 * * 0");
+  assert.equal(sundaySeven.timing.expression, "0 0 * * 7", "the stored cron keeps its canonical five-field text");
+  assert.equal(iso(nextOccurrenceAfter(sundayZero, at("2026-01-04T00:00:00Z"), 0)!.at), "2026-01-11T00:00:00Z");
+  assert.equal(
+    nextOccurrenceAfter(sundayZero, at("2026-01-04T00:00:00Z"), 0)!.at,
+    nextOccurrenceAfter(sundaySeven, at("2026-01-04T00:00:00Z"), 0)!.at,
+  );
+  for (const bad of ["*/0 * * * *", "0 0 * * 8", "0, * * * *", "1-2-3 * * * *", "0 9 * * * *"]) {
+    expectCode(() => parseTiming({ kind: "cron", expression: bad, timezone: "UTC" }), "SCHEDULE_INVALID_TIMING");
+  }
+});
+
+test("B1: rrule bounds INTERVAL/COUNT and rejects malformed DTSTART/TZID/BYDAY/BYMONTHDAY combinations", () => {
+  assert.equal(MAX_RRULE_INTERVAL, 10_000);
+  assert.equal(MAX_RRULE_COUNT, 10_000);
+  const base = "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY";
+  for (const accepted of [`${base};INTERVAL=${MAX_RRULE_INTERVAL}`, `${base};COUNT=${MAX_RRULE_COUNT}`]) {
+    assert.equal(parseTiming({ kind: "rrule", rrule: accepted }).timing.kind, "rrule");
+  }
+  for (const rejected of [
+    `${base};INTERVAL=0`,
+    `${base};INTERVAL=${MAX_RRULE_INTERVAL + 1}`,
+    `${base};INTERVAL=1.5`,
+    `${base};COUNT=0`,
+    `${base};COUNT=${MAX_RRULE_COUNT + 1}`,
+    `${base};BYMONTHDAY=0`,
+    `${base};BYMONTHDAY=32`,
+    `${base};BYMONTHDAY=-32`,
+    `${base};BYMONTH=13`,
+    `${base};BYDAY=0MO`,
+    `${base};BYDAY=XX`,
+    `${base};BYHOUR=24`,
+    `${base};BYMINUTE=60`,
+    "DTSTART;TZID=Not/AZone:20260101T090000\nRRULE:FREQ=DAILY",
+    "DTSTART;TZID=:20260101T090000\nRRULE:FREQ=DAILY",
+    "DTSTART;TZID=America/New_York:20260101T090000Z\nRRULE:FREQ=DAILY",
+    "DTSTART:20260101T240000Z\nRRULE:FREQ=DAILY",
+    "DTSTART:20261301T090000Z\nRRULE:FREQ=DAILY",
+    "DTSTART:20260101T090000Z\nDTSTART:20260102T090000Z\nRRULE:FREQ=DAILY",
+    "DTSTART:20260101T090000Z\nRRULE:FREQ=YEARLY;BYDAY=1MO",
+    "DTSTART:20260101T090000Z\nRRULE:FREQ=DAILY\nEXDATE:20260102T090000Z",
+  ]) {
+    expectCode(() => parseTiming({ kind: "rrule", rrule: rejected }), "SCHEDULE_INVALID_TIMING");
+  }
+
+  const lastDay = parseStoredTiming(parseTiming({
+    kind: "rrule", rrule: "DTSTART:20260101T000000Z\nRRULE:FREQ=MONTHLY;BYMONTHDAY=31;COUNT=4",
+  }).timing);
+  let from = at("2025-12-01T00:00:00Z");
+  const monthEnds: string[] = [];
+  for (let index = 0; index < 4; index += 1) {
+    const next = nextOccurrenceAfter(lastDay, from, 0, index)!;
+    monthEnds.push(iso(next.at));
+    from = next.at;
+  }
+  assert.deepEqual(monthEnds, ["2026-01-31T00:00:00Z", "2026-03-31T00:00:00Z", "2026-05-31T00:00:00Z", "2026-07-31T00:00:00Z"],
+    "months without a 31st are skipped");
+
+  const intersection = parseStoredTiming(parseTiming({
+    kind: "rrule", rrule: "DTSTART:20260101T000000Z\nRRULE:FREQ=MONTHLY;BYMONTHDAY=1,15;BYDAY=MO;COUNT=3",
+  }).timing);
+  from = at("2025-12-01T00:00:00Z");
+  const mondays: string[] = [];
+  for (let index = 0; index < 3; index += 1) {
+    const next = nextOccurrenceAfter(intersection, from, 0, index)!;
+    mondays.push(iso(next.at));
+    from = next.at;
+  }
+  assert.deepEqual(mondays, ["2026-06-01T00:00:00Z", "2026-06-15T00:00:00Z", "2027-02-01T00:00:00Z"],
+    "BYMONTHDAY and BYDAY intersect for MONTHLY");
+});
+
+test("B3: DST fall-back and spring-forward resolve once per wall time for cron and rrule", () => {
+  const cron = (expression: string, timezone: string) =>
+    parseStoredTiming(parseTiming({ kind: "cron", expression, timezone }).timing);
+  // 2026-11-01 01:30 happens twice in America/New_York; the next occurrence is
+  // the following day's 01:30 EST, not the repeated wall time on the same day.
+  const fallCron = cron("30 1 * * *", "America/New_York");
+  const firstFall = nextOccurrenceAfter(fallCron, at("2026-11-01T04:00:00Z"), 0)!;
+  assert.equal(iso(firstFall.at), "2026-11-01T05:30:00Z");
+  assert.equal(iso(nextOccurrenceAfter(fallCron, firstFall.at, 0)!.at), "2026-11-02T06:30:00Z");
+
+  // 2026-03-08 02:30 does not exist in America/New_York; the day is skipped.
+  const springCron = cron("30 2 * * *", "America/New_York");
+  assert.equal(iso(nextOccurrenceAfter(springCron, at("2026-03-08T00:00:00Z"), 0)!.at), "2026-03-09T06:30:00Z");
+  assert.equal(iso(nextOccurrenceAfter(springCron, at("2026-03-09T06:30:00Z"), 0)!.at), "2026-03-10T06:30:00Z");
+
+  const rrule = (expression: string) => parseStoredTiming(parseTiming({ kind: "rrule", rrule: expression }).timing);
+  const fallRule = rrule("DTSTART;TZID=America/New_York:20261101T013000\nRRULE:FREQ=DAILY;COUNT=3");
+  assert.equal(iso(nextOccurrenceAfter(fallRule, at("2026-11-01T04:00:00Z"), 0)!.at), "2026-11-01T05:30:00Z");
+  assert.equal(iso(nextOccurrenceAfter(fallRule, at("2026-11-01T05:30:00Z"), 0, 1)!.at), "2026-11-02T06:30:00Z");
+  assert.equal(iso(nextOccurrenceAfter(fallRule, at("2026-11-02T06:30:00Z"), 0, 2)!.at), "2026-11-03T06:30:00Z");
+
+  const springRule = rrule("DTSTART;TZID=America/New_York:20260307T023000\nRRULE:FREQ=DAILY;COUNT=3");
+  assert.equal(iso(nextOccurrenceAfter(springRule, at("2026-03-07T00:00:00Z"), 0)!.at), "2026-03-07T07:30:00Z");
+  assert.equal(iso(nextOccurrenceAfter(springRule, at("2026-03-07T08:00:00Z"), 0, 1)!.at), "2026-03-09T06:30:00Z",
+    "the nonexistent 02:30 on 2026-03-08 is skipped, not shifted");
+  assert.equal(iso(nextOccurrenceAfter(springRule, at("2026-03-09T06:30:00Z"), 0, 2)!.at), "2026-03-10T06:30:00Z");
 });

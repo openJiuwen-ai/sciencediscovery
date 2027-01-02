@@ -65,13 +65,18 @@ interface Fixture {
   origin: string;
   projectId: string;
   sessionId: string;
+  otherSessionId: string;
   subagentId: string;
   evolveRunId: string;
   terminalEvolveRunId: string;
   ideaCommands: Array<Record<string, unknown>>;
+  ideaAvailability: { unavailable: boolean };
 }
 
-async function startFixture(context: TestContext, options: { ideaUnavailable?: boolean } = {}): Promise<Fixture> {
+async function startFixture(
+  context: TestContext,
+  options: { ideaUnavailable?: boolean; ideaAvailability?: { unavailable: boolean } } = {},
+): Promise<Fixture> {
   const dataDir = resolve(process.cwd(), ".tmp", `background-tasks-http-${Date.now()}-${process.pid}-${Math.random().toString(16).slice(2)}`);
   await mkdir(dataDir, { recursive: true });
   const project = { createdAt: NOW, id: "project-bg", name: "Background project", updatedAt: NOW };
@@ -79,7 +84,12 @@ async function startFixture(context: TestContext, options: { ideaUnavailable?: b
     approvalMode: "always_allow" as const, createdAt: NOW, id: "session-bg",
     projectId: project.id, title: "Background session", updatedAt: NOW,
   };
-  await writeFile(resolve(dataDir, "catalog.json"), `${JSON.stringify({ projects: [project], sessions: [session] }, null, 2)}\n`, "utf8");
+  const otherSession = {
+    approvalMode: "always_allow" as const, createdAt: NOW, id: "session-bg-other",
+    projectId: project.id, title: "Other background session", updatedAt: NOW,
+  };
+  await writeFile(resolve(dataDir, "catalog.json"), `${JSON.stringify({ projects: [project], sessions: [session, otherSession] }, null, 2)}\n`, "utf8");
+  const ideaAvailability = options.ideaAvailability ?? { unavailable: options.ideaUnavailable === true };
 
   const research = researchState("research-1", "Explore allosteric pockets", "running");
   const ideaCommands: Array<Record<string, unknown>> = [];
@@ -104,12 +114,23 @@ async function startFixture(context: TestContext, options: { ideaUnavailable?: b
       request.on("end", () => {
         const command = JSON.parse(body) as Record<string, unknown>;
         ideaCommands.push(command);
-        if (options.ideaUnavailable) {
+        if (ideaAvailability.unavailable) {
           response.writeHead(503, { "content-type": "application/json" });
           response.end(JSON.stringify({ detail: "Idea Tree engine unavailable" }));
           return;
         }
         const operation = String(command.operation);
+        const requestedSession = typeof command.sessionId === "string" ? command.sessionId : session.id;
+        if (requestedSession !== session.id) {
+          if (operation === "list") {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ items: [] }));
+          } else {
+            response.writeHead(404, { "content-type": "application/json" });
+            response.end(JSON.stringify({ detail: "Research not found" }));
+          }
+          return;
+        }
         if (operation === "list") {
           response.writeHead(200, { "content-type": "application/json" });
           response.end(JSON.stringify({ items: [{ research: { ...research } }] }));
@@ -201,7 +222,8 @@ async function startFixture(context: TestContext, options: { ideaUnavailable?: b
 
   return {
     dataDir,
-    origin, projectId: project.id, sessionId: session.id, subagentId: child.id, evolveRunId, terminalEvolveRunId, ideaCommands,
+    origin, projectId: project.id, sessionId: session.id, otherSessionId: otherSession.id,
+    subagentId: child.id, evolveRunId, terminalEvolveRunId, ideaCommands, ideaAvailability,
   };
 }
 
@@ -359,4 +381,114 @@ test("an unavailable Idea Tree engine hides only its own tasks and keeps local s
   assert.equal(listed.status, 200);
   const sessions = await listed.json() as Array<{ id: string; background?: { active: number; blocked: number; paused: number } }>;
   assert.deepEqual(sessions.find((session) => session.id === f.sessionId)?.background, { active: 2, blocked: 0, paused: 0 });
+});
+
+
+// M14 gap scan 2026-12-30: A4/A6 cross-Session stop and F3 engine fault recovery.
+test("A4/A6: background stops and the agent-activity cancel route reject another Session for all three kinds", async (context) => {
+  const f = await startFixture(context);
+  const action = (sessionId: string, kind: string, id: string, name = "stop") => fetch(
+    `${f.origin}/api/sessions/${sessionId}/background-tasks/${kind}/${encodeURIComponent(id)}/actions/${name}`,
+    { method: "POST", headers },
+  );
+  const other = f.otherSessionId;
+  for (const [kind, id] of [
+    ["evolve", f.evolveRunId],
+    ["idea", "research-1"],
+    ["execution", backgroundExecutionId],
+  ] as const) {
+    const refused = await action(other, kind, id);
+    assert.equal(refused.status, 404, `${kind} stop from another Session`);
+  }
+  const otherList = await fetch(`${f.origin}/api/sessions/${other}/background-tasks`, { headers });
+  assert.equal(otherList.status, 200);
+  assert.deepEqual((await otherList.json() as { tasks: unknown[] }).tasks, [],
+    "another Session sees none of this Session's tasks");
+  for (const [path, method] of [
+    [`/api/sessions/${other}/agent-activity/executions/${encodeURIComponent(backgroundExecutionId)}/cancel`, "POST"],
+    [`/api/sessions/${other}/agent-activity/executions/missing-execution/cancel`, "POST"],
+    [`/api/sessions/${f.sessionId}/agent-activity/executions/${encodeURIComponent(backgroundExecutionId)}/reconcile`, "DELETE"],
+  ] as const) {
+    const response = await fetch(`${f.origin}${path}`, { method, headers });
+    assert.equal(response.status, path.includes("/missing-execution/") ? 404 : path.endsWith("/reconcile") ? 405 : 404, `${method} ${path}`);
+  }
+  // Nothing was mutated in the owning Session by the refused cross-Session calls.
+  const list = await fetch(`${f.origin}/api/sessions/${f.sessionId}/background-tasks`, { headers });
+  assert.equal(list.status, 200);
+  const tasks = (await list.json() as { tasks: Array<{ id: string; kind: string; status: string }> }).tasks;
+  for (const [kind, id] of [["evolve", f.evolveRunId], ["idea", "research-1"], ["execution", backgroundExecutionId]] as const) {
+    assert.equal(tasks.find((task) => task.kind === kind && task.id === id)?.status, "running", `${kind} stayed running`);
+  }
+});
+
+test("F3: an unavailable Idea engine refuses idea stop with a readable 5xx, then recovers without faking stopped", async (context) => {
+  const f = await startFixture(context, { ideaUnavailable: true });
+  const action = (sessionId: string, kind: string, id: string, name = "stop") => fetch(
+    `${f.origin}/api/sessions/${sessionId}/background-tasks/${kind}/${encodeURIComponent(id)}/actions/${name}`,
+    { method: "POST", headers },
+  );
+  const refused = await action(f.sessionId, "idea", "research-1");
+  assert.ok([502, 503].includes(refused.status), `idea stop status ${refused.status}`);
+  const refusal = await refused.json() as { error?: string; task?: unknown };
+  assert.match(String(refusal.error), /Idea Tree engine unavailable|unavailable/u);
+  assert.equal(refusal.task, undefined, "an unavailable engine never reports a fake stopped task");
+
+  f.ideaAvailability.unavailable = false;
+  const recoveredList = await fetch(`${f.origin}/api/sessions/${f.sessionId}/background-tasks`, { headers });
+  assert.equal(recoveredList.status, 200);
+  const recovered = await recoveredList.json() as { tasks: Array<{ id: string; kind: string; status: string }> };
+  assert.equal(recovered.tasks.find((task) => task.kind === "idea" && task.id === "research-1")?.status, "running");
+  const stopped = await action(f.sessionId, "idea", "research-1");
+  assert.equal(stopped.status, 200);
+  const stoppedTask = (await stopped.json() as { task: { status: string; actions: string[] } }).task;
+  assert.equal(stoppedTask.status, "stopped");
+  assert.deepEqual(stoppedTask.actions, []);
+  assert.equal((await action(f.sessionId, "idea", "research-1")).status, 409, "a repeated stop is a conflict");
+});
+
+
+// M14 gap scan 2026-12-30: A5 sub-agent background execution belongs to its
+// Session aggregate and stops by exact kind+id without touching main's tasks.
+test("A5: a sub-agent background execution appears in the Session aggregate and stops precisely", async (context) => {
+  const f = await startFixture(context);
+  const subExecutionId = "exec-subagent-aggregate";
+  const db = new DatabaseSync(resolve(f.dataDir, "catalog.sqlite"));
+  try {
+    db.prepare("INSERT INTO shell_executions VALUES (?, ?, ?, ?)").run(
+      subExecutionId, f.sessionId, `subagent:${f.subagentId}`, JSON.stringify({
+        sessionId: f.sessionId, agentId: `subagent:${f.subagentId}`, id: subExecutionId, runnerId: "local",
+        workspaceId: `workspace-${f.subagentId}`, turnId: "sub-turn-1", state: "unknown",
+        queuedAt: NOW, startedAt: NOW, accepted: true, background: true, provenance: "unconfirmed", error: "outcome unconfirmed",
+      }),
+    );
+  } finally { db.close(); }
+  const listed = await fetch(`${f.origin}/api/sessions/${f.sessionId}/background-tasks`, { headers });
+  assert.equal(listed.status, 200);
+  const body = await listed.json() as { tasks: Array<{ id: string; kind: string; status: string; actions: string[] }> };
+  const subTask = body.tasks.find((task) => task.id === subExecutionId);
+  assert.ok(subTask, "the sub-agent background execution is aggregated into the Session");
+  assert.equal(subTask!.kind, "execution");
+  assert.equal(subTask!.status, "running");
+  assert.deepEqual(subTask!.actions, ["stop"]);
+  const activity = await fetch(`${f.origin}/api/sessions/${f.sessionId}/agent-activity`, { headers });
+  assert.equal(activity.status, 200);
+  const executions = (await activity.json() as { executions: Array<{ id: string; agentId: string }> }).executions;
+  assert.equal(executions.find((entry) => entry.id === subExecutionId)?.agentId, `subagent:${f.subagentId}`);
+  const other = await fetch(`${f.origin}/api/sessions/${f.otherSessionId}/background-tasks/${subExecutionId}`, { headers });
+  assert.equal(other.status, 404, "there is no detail route for a background task");
+
+  // Another Session cannot stop it.
+  const cross = await fetch(`${f.origin}/api/sessions/${f.otherSessionId}/background-tasks/execution/${subExecutionId}/actions/stop`, { method: "POST", headers });
+  assert.equal(cross.status, 404);
+  const stopped = await fetch(`${f.origin}/api/sessions/${f.sessionId}/background-tasks/execution/${subExecutionId}/actions/stop`, { method: "POST", headers });
+  assert.equal(stopped.status, 200);
+  const stoppedTask = (await stopped.json() as { task: { status: string; actions: string[]; id: string } }).task;
+  assert.equal(stoppedTask.id, subExecutionId);
+  assert.equal(stoppedTask.status, "stopped");
+  assert.deepEqual(stoppedTask.actions, []);
+  assert.equal((await fetch(`${f.origin}/api/sessions/${f.sessionId}/background-tasks/execution/${subExecutionId}/actions/stop`, { method: "POST", headers })).status, 409);
+  const after = await fetch(`${f.origin}/api/sessions/${f.sessionId}/background-tasks`, { headers });
+  const afterTasks = (await after.json() as { tasks: Array<{ id: string; status: string; actions: string[] }> }).tasks;
+  assert.equal(afterTasks.find((task) => task.id === subExecutionId)?.status, "stopped");
+  assert.equal(afterTasks.find((task) => task.id === backgroundExecutionId)?.status, "running", "the main Agent task is untouched");
 });
