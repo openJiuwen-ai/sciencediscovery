@@ -534,6 +534,10 @@ export function McpServers({ client, onConfirm, onToast, onTry }: Props) {
       }
       return;
     }
+    if (current.transport === "stdio" && current.command.trim() === "") {
+      setFailure(TEXT.settings.system.mcp.commandRequired);
+      return;
+    }
     if (!form.reportValidity()) return;
     // Every hidden batch entry is checked before the first write.
     if (importOpen && importEntries && importEntries.length > 1) {
