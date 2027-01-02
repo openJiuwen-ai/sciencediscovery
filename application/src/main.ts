@@ -29,6 +29,7 @@ import {
 } from "./ports.ts";
 import { parseRegDword, parseRegQueryValue, parseScutilProxy, proxyEnvFromSystem, type SystemProxySettings as SystemProxySettingsT } from "./proxy.ts";
 import { uninstallFootprints, type DataFootprint } from "./uninstall-data.ts";
+import { launchUninstallCleanup } from "./uninstall-cleanup.ts";
 import { COLD_BACKEND_TIMEOUT_MS, killStackTree, spawnStack, startupBudgetMs, stopExternalStack, summarizeStackFailure, waitHealthy, waitHealthyOrExited, type StackHandle } from "./stack.ts";
 import { shouldRetryUiLoad, UI_LOAD_RETRY_LIMIT, uiLoadRetryDelayMs, waitForUiOrigin } from "./ui-retry.ts";
 import { installShellNavigation, openExternalUrl } from "./navigation-guard.ts";
@@ -2923,7 +2924,7 @@ void app.whenReady().then(async () => {
               finally { stackStopInFlight = false; externalStackAlive = false; }
             }
           };
-          void stopEverything().then(() => {
+          void stopEverything().then(async () => {
             const failures: string[] = [];
             for (const f of footprints) {
               if (!f.path) continue;
@@ -2955,6 +2956,34 @@ void app.whenReady().then(async () => {
                 : dialog.showMessageBox(failureBox));
               return;
             }
+            // Issue #3122: Electron writes Preferences/Cache/window-state.json
+            // back into userData while app.quit() shuts down, so the final
+            // userData removal must run AFTER this shell process is gone. A
+            // detached helper waits for our PID to exit, deletes the directory
+            // (retrying + confirming), and shows a native dialog if it still
+            // cannot be removed.
+            const userDataDir = app.getPath("userData");
+            const scheduled = await launchUninstallCleanup({
+              userDataDir,
+              home: app.getPath("home"),
+              shellPid: process.pid,
+            });
+            if (!scheduled.ok) {
+              logToDisk(`uninstall dialog: post-exit cleanup helper failed to start: ${scheduled.error}`);
+              const helperFailureBox = {
+                type: "error" as const,
+                title: "删除未完成",
+                message: "无法安排退出后的用户数据清理。",
+                detail: `${scheduled.error}\n\n应用未退出；请重试，或手动删除：\n${userDataDir}`,
+                buttons: ["确定"],
+                noLink: true,
+              };
+              void (mainWindow
+                ? dialog.showMessageBox(mainWindow, helperFailureBox)
+                : dialog.showMessageBox(helperFailureBox));
+              return;
+            }
+            logToDisk(`uninstall dialog: post-exit cleanup helper scheduled (pid ${scheduled.pid})`);
             app.quit();
           });
         });
