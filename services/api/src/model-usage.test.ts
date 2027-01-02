@@ -22,7 +22,9 @@ import {
   addCapturedModelUsage,
   appendDelegatedModelUsage,
   modelInvocationOutcomeForSubagentStatus,
+  snapshotDelegatedUsageLeg,
   unreportedModelUsage,
+  type DelegatedUsageLeg,
 } from "./model-usage/index.js";
 import type { ModelInvocationUsage } from "@sciencediscovery/schema";
 import type { SessionStore } from "./store.js";
@@ -504,6 +506,68 @@ test("a delegated row records its outcome and stays provider-not-reported when u
   assert.equal(row.usageStatus, "provider-not-reported");
   assert.deepEqual([row.inputTokens, row.outputTokens, row.totalTokens], [null, null, null]);
   assert.equal(rows.length, 1);
+});
+
+test("a finished child leg that never reported usage is snapshotted before the next leg resets", () => {
+  const legRows: DelegatedUsageLeg[] = [];
+  const first = snapshotDelegatedUsageLeg({
+    finishedAt: "2026-01-01T00:00:01.000Z",
+    reportedTurns: 0,
+    sawModelTurn: true,
+    startedAt: "2026-01-01T00:00:00.000Z",
+    suffix: undefined,
+    summarized: false,
+    turnUsage: unreportedModelUsage(),
+  });
+  assert.ok(first, "the prior leg still gets a row when no terminal usage event arrived");
+  legRows.push(first);
+  const second = snapshotDelegatedUsageLeg({
+    finishedAt: "2026-01-01T00:00:03.000Z",
+    reportedTurns: 1,
+    sawModelTurn: true,
+    startedAt: "2026-01-01T00:00:01.000Z",
+    suffix: ":foreground-confirmation",
+    summarized: false,
+    turnUsage: {
+      cacheReadTokens: null,
+      cacheWriteTokens: null,
+      inputTokens: 7,
+      outputTokens: 3,
+      reasoningTokens: null,
+      totalTokens: 10,
+      usageStatus: "reported",
+    },
+  });
+  assert.ok(second);
+  legRows.push(second);
+  assert.equal(legRows.length, 2);
+  assert.deepEqual(legRows.map(leg => [leg.suffix, leg.turnsRecorded, leg.usage.usageStatus]), [
+    [undefined, 0, "provider-not-reported"],
+    [":foreground-confirmation", 1, "reported"],
+  ]);
+  assert.equal(legRows[0]?.startedAt, "2026-01-01T00:00:00.000Z");
+  for (const field of ["inputTokens", "outputTokens", "totalTokens"] as const) {
+    assert.equal(legRows[0]?.usage[field], null);
+  }
+  assert.equal(legRows[1]?.usage.totalTokens, 10);
+  assert.equal(snapshotDelegatedUsageLeg({
+    finishedAt: "2026-01-01T00:00:03.000Z",
+    reportedTurns: 1,
+    sawModelTurn: true,
+    startedAt: "2026-01-01T00:00:01.000Z",
+    suffix: ":foreground-confirmation",
+    summarized: true,
+    turnUsage: unreportedModelUsage(),
+  }), undefined, "a leg already snapshotted by its terminal usage event is not duplicated");
+  assert.equal(snapshotDelegatedUsageLeg({
+    finishedAt: "2026-01-01T00:00:01.000Z",
+    reportedTurns: 0,
+    sawModelTurn: false,
+    startedAt: "2026-01-01T00:00:00.000Z",
+    suffix: undefined,
+    summarized: false,
+    turnUsage: unreportedModelUsage(),
+  }), undefined, "a leg with no model turn writes no row");
 });
 
 test("analytics reports missing and partial token fields separately from reported zeros", () => {
