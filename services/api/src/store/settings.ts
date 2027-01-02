@@ -352,22 +352,34 @@ const TIMEOUT_SETTING_FIELDS = [
   "runnerExecTimeoutMs",
 ] as const satisfies readonly (keyof SystemTimeoutSettings)[];
 
+/**
+ * A body this module refuses is the caller's own input, whatever wording the
+ * validator chose. The code is the stable signal the HTTP catch-all maps to
+ * 400, so the route keeps answering 500 for the catalog write that follows the
+ * validation in the same save.
+ */
+const INVALID_TIMEOUT_SETTINGS = "INVALID_TIMEOUT_SETTINGS";
+
+function rejectTimeoutSettings(message: string): Error {
+  return Object.assign(new Error(message), { code: INVALID_TIMEOUT_SETTINGS });
+}
+
 export function normalizeTimeoutSettings(value: unknown): SystemTimeoutSettings {
-  if (!isRecord(value)) throw new Error("Timeout settings must be an object");
+  if (!isRecord(value)) throw rejectTimeoutSettings("Timeout settings must be an object");
   const unknown = Object.keys(value).find((key) => !TIMEOUT_SETTING_FIELDS.includes(key as keyof SystemTimeoutSettings));
-  if (unknown) throw new Error(`Unknown timeout setting: ${unknown}`);
+  if (unknown) throw rejectTimeoutSettings(`Unknown timeout setting: ${unknown}`);
   const result = {} as SystemTimeoutSettings;
   for (const field of TIMEOUT_SETTING_FIELDS) {
     const setting = value[field];
     if (!Number.isSafeInteger(setting) || (setting as number) < 0) {
-      throw new Error(`${field} must be a non-negative integer number of milliseconds`);
+      throw rejectTimeoutSettings(`${field} must be a non-negative integer number of milliseconds`);
     }
     result[field] = setting as number;
   }
   if (result.gatewayIdleTimeoutMs > 0
     && result.gatewayTurnTimeoutMs > 0
     && result.gatewayTurnTimeoutMs < result.gatewayIdleTimeoutMs) {
-    throw new Error(
+    throw rejectTimeoutSettings(
       "gatewayTurnTimeoutMs must be greater than or equal to gatewayIdleTimeoutMs when both timeouts are finite",
     );
   }

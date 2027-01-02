@@ -19,7 +19,7 @@ import assert from "node:assert/strict";
 
 import { DEFAULT_IDEA_TREE_SETTINGS, DEFAULT_WEB_SETTINGS, DEFAULT_SYSTEM_QUOTA_SETTINGS, IDEA_TREE_PROMPT_MAX_LENGTH } from "@sciencediscovery/schema";
 
-import { normalizeIdeaTreeOverride, normalizeIdeaTreeSettings, resolveIdeaTreeSettings, normalizeWebSettings, normalizeQuotaSettings, resolveQuotaSettings } from "./settings.js";
+import { normalizeIdeaTreeOverride, normalizeIdeaTreeSettings, resolveIdeaTreeSettings, normalizeWebSettings, normalizeQuotaSettings, normalizeTimeoutSettings, resolveQuotaSettings } from "./settings.js";
 
 test("subagent concurrency quota validates input and survives catalog normalization", () => {
   for (const value of [0, -1, 11, 1.5, "2", null]) {
@@ -30,6 +30,40 @@ test("subagent concurrency quota validates input and survives catalog normalizat
     assert.equal(resolveQuotaSettings(JSON.parse(JSON.stringify(saved)), DEFAULT_SYSTEM_QUOTA_SETTINGS).maxConcurrentSubagents, limit);
   }
   assert.equal(resolveQuotaSettings({}, DEFAULT_SYSTEM_QUOTA_SETTINGS).maxConcurrentSubagents, undefined);
+});
+
+test("timeout settings rejections carry the stable client-input code", () => {
+  const valid = {
+    gatewayIdleTimeoutMs: 1_000,
+    gatewayTurnTimeoutMs: 0,
+    kernelIdleTimeoutMs: 0,
+    permissionWaitTimeoutMs: 0,
+    runnerExecTimeoutMs: 0,
+  };
+  const cases: Array<{ input: unknown; message: string }> = [
+    { input: null, message: "Timeout settings must be an object" },
+    { input: { ...valid, unknownExtraTimeoutMs: 1 }, message: "Unknown timeout setting: unknownExtraTimeoutMs" },
+    {
+      input: { ...valid, runnerExecTimeoutMs: -1 },
+      message: "runnerExecTimeoutMs must be a non-negative integer number of milliseconds",
+    },
+    {
+      input: { ...valid, gatewayIdleTimeoutMs: 1_000, gatewayTurnTimeoutMs: 500 },
+      message: "gatewayTurnTimeoutMs must be greater than or equal to gatewayIdleTimeoutMs when both timeouts are finite",
+    },
+  ];
+  for (const { input, message } of cases) {
+    assert.throws(
+      () => normalizeTimeoutSettings(input),
+      (error: unknown) => {
+        assert.equal((error as Error).message, message);
+        assert.equal((error as { code?: string }).code, "INVALID_TIMEOUT_SETTINGS");
+        return true;
+      },
+      message,
+    );
+  }
+  assert.deepEqual(normalizeTimeoutSettings(valid), valid);
 });
 
 const base = {
