@@ -1034,10 +1034,11 @@ function inspectZip(bytes: Buffer): void {
       { reason: "too-large", limit: "entries", actual: entries, cap: SKILL_LIMITS.files },
     );
   }
+  if (centralOffset > eocd) throw validationError("Skill ZIP central directory is malformed");
   let offset = centralOffset;
   let extractedBytes = 0;
   for (let index = 0; index < entries; index += 1) {
-    if (offset + 46 > bytes.length || bytes.readUInt32LE(offset) !== 0x02014b50) {
+    if (offset + 46 > eocd || bytes.readUInt32LE(offset) !== 0x02014b50) {
       throw validationError("Skill ZIP central directory is malformed");
     }
     const madeBy = bytes.readUInt16LE(offset + 4);
@@ -1048,6 +1049,8 @@ function inspectZip(bytes: Buffer): void {
     const extraLength = bytes.readUInt16LE(offset + 30);
     const commentLength = bytes.readUInt16LE(offset + 32);
     const externalAttributes = bytes.readUInt32LE(offset + 38);
+    const entryEnd = offset + 46 + nameLength + extraLength + commentLength;
+    if (entryEnd > eocd) throw validationError("Skill ZIP central directory is malformed");
     if (flags & 1) throw validationError("Encrypted ZIP entries are not supported");
     if (compression !== 0 && compression !== 8) throw validationError(`Unsupported ZIP compression method: ${compression}`);
     if ((madeBy >> 8) === 3 && ((externalAttributes >>> 16) & 0o170000) === 0o120000) {
@@ -1067,7 +1070,7 @@ function inspectZip(bytes: Buffer): void {
         { reason: "too-large", limit: "extracted-bytes", actual: extractedBytes, cap: SKILL_LIMITS.extractedBytes },
       );
     }
-    offset += 46 + nameLength + extraLength + commentLength;
+    offset = entryEnd;
   }
 }
 
