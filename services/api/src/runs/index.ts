@@ -309,7 +309,9 @@ import {
   appendModelUsageForManifest,
   addCapturedModelUsage,
   capturedModelUsage,
+  modelInvocationOutcomeForSubagentStatus,
   unreportedModelUsage,
+  type CapturedModelUsage,
 } from "../model-usage/index.js";
 import { timeoutFailure, timeoutMessage } from "../timeouts/index.js";
 
@@ -2965,6 +2967,30 @@ async function executeAgentRun(
          *  ledger row sums — `turnCount` also counts a turn that started and
          *  was aborted before its model call (#1109 review). */
         let subagentReportedTurns = 0;
+        /** Sum of the current leg's reported per-turn figures, used when the
+         *  leg ends abnormally without a whole-loop `usage` summary. */
+        let subagentTurnUsage: CapturedModelUsage = unreportedModelUsage();
+        /** Whether the current leg produced any model turn. A `model_usage`
+         *  event proves it directly; assistant/tool output also proves a model
+         *  response happened when a provider omitted its usage block. */
+        let subagentSawModelTurn = false;
+        /** The current leg's terminal `usage` event already snapshotted a row. */
+        let subagentLegSummarized = false;
+        /** One row per finished leg of this child execution, persisted at
+         *  settlement with the child's actual terminal outcome. */
+        const subagentUsageLegs: Array<{
+          finishedAt: string;
+          startedAt: string;
+          suffix: string | undefined;
+          turnsRecorded: number;
+          usage: CapturedModelUsage;
+        }> = [];
+        const resetSubagentLegUsage = () => {
+          subagentReportedTurns = 0;
+          subagentTurnUsage = unreportedModelUsage();
+          subagentSawModelTurn = false;
+          subagentLegSummarized = false;
+        };
         let progressFlushFailure: unknown;
         let progressFlushTimer: ReturnType<typeof setTimeout> | undefined;
         let progressFlushQueue = Promise.resolve();
@@ -3420,7 +3446,14 @@ async function executeAgentRun(
             progress?.observe(step);
             publishStep(step, event.evidence);
           }
-          if (event.type === "model_usage" && event.usageReported) subagentReportedTurns += 1;
+          if (event.type === "model_usage") {
+            subagentSawModelTurn = true;
+            if (event.usageReported) {
+              subagentReportedTurns += 1;
+              subagentTurnUsage = addCapturedModelUsage(subagentTurnUsage, capturedModelUsage(event));
+            }
+          }
+          if (event.type === "message_update" || event.type === "tool_execution_start") subagentSawModelTurn = true;
           if (event.type === "usage") {
             const usage = capturedModelUsage({ usage: event.usage, usageReported: true });
             if (additionalLegStartedAt && subagent.usage) {
@@ -3443,20 +3476,18 @@ async function executeAgentRun(
             // model that differs from the parent's profile, and its
             // `invocationId` names one execution so a resumed child appends its
             // own row instead of a second one under the same id (#1109 review).
-            void appendDelegatedModelUsage(store, {
-              finishedAt: new Date().toISOString(),
-              invocationId: `subagent:${subagent.id}:${runId}${additionalLegSuffix ?? ""}`,
-              model: subagent.model?.model ?? effectiveModel.model,
-              modelProfileId: subagent.model?.id ?? effectiveModel.id,
-              modelProfileName: subagent.model?.name ?? effectiveModel.name,
-              parentRunId: runId,
-              sessionId,
-              startedAt: additionalLegStartedAt ?? subagent.createdAt,
-              turnsRecorded: Math.max(1, subagentReportedTurns),
-              usage,
-            }).catch((error: unknown) => {
-              runLog.warn("subagent_usage_persist_failed", { errorMessage: shortErrorMessage(error), subagentId: subagent.id });
-            });
+            // The row is persisted at settlement so its outcome carries the
+            // child's terminal status, including a later post-loop failure.
+            if (!subagentLegSummarized) {
+              subagentLegSummarized = true;
+              subagentUsageLegs.push({
+                finishedAt: new Date().toISOString(),
+                startedAt: additionalLegStartedAt ?? subagent.createdAt,
+                suffix: additionalLegSuffix,
+                turnsRecorded: Math.max(1, subagentReportedTurns),
+                usage,
+              });
+            }
           }
         };
         const subagentExecutionPrompt = [formatSubagentExecutionPrompt(subagent.input, handoff),
@@ -3594,7 +3625,7 @@ async function executeAgentRun(
           const confirmationStartStep = steps.length;
           additionalLegStartedAt = new Date().toISOString();
           additionalLegSuffix = ":foreground-confirmation";
-          subagentReportedTurns = 0;
+          resetSubagentLegUsage();
           subagentRunHandle = runSubagentTask({
             ...subagentRunOptions,
             bindings: {
@@ -3643,7 +3674,7 @@ async function executeAgentRun(
             const repairStartStep = steps.length;
             additionalLegStartedAt = new Date().toISOString();
             additionalLegSuffix = `:schema-repair-${attempt}`;
-            subagentReportedTurns = 0;
+            resetSubagentLegUsage();
             subagentRunHandle = runSubagentTask({
               ...subagentRunOptions,
               history: closedModelContext(prior.finalMessages),
@@ -3761,6 +3792,19 @@ async function executeAgentRun(
             steps,
           };
         }
+        // The terminal status this execution reached before a continuation
+        // folds a prior task failure back onto the record.
+        const executionStatus = subagent.status;
+        if (!subagentLegSummarized && subagentSawModelTurn) {
+          subagentLegSummarized = true;
+          subagentUsageLegs.push({
+            finishedAt: subagent.finishedAt ?? new Date().toISOString(),
+            startedAt: additionalLegStartedAt ?? subagent.createdAt,
+            suffix: additionalLegSuffix,
+            turnsRecorded: subagentReportedTurns > 0 ? subagentReportedTurns : 0,
+            usage: subagentReportedTurns > 0 ? subagentTurnUsage : unreportedModelUsage(),
+          });
+        }
         const confirmedForeground = subagent.status === "completed" ? foregroundDelivery : undefined;
         if (continuation) {
           // The wake run reports on its own turn; the record keeps the task's history.
@@ -3773,6 +3817,23 @@ async function executeAgentRun(
         // one when the turn did not settle to a prior outcome (#2702).
         subagent = { ...subagent, stopReason: subagent.stopReason ?? subagentStopReason(subagent) };
         subagent = await store.updateSubagent(subagent);
+        for (const leg of subagentUsageLegs) {
+          await appendDelegatedModelUsage(store, {
+            finishedAt: leg.finishedAt,
+            invocationId: `subagent:${subagent.id}:${runId}${leg.suffix ?? ""}`,
+            model: subagent.model?.model ?? effectiveModel.model,
+            modelProfileId: subagent.model?.id ?? effectiveModel.id,
+            modelProfileName: subagent.model?.name ?? effectiveModel.name,
+            outcome: modelInvocationOutcomeForSubagentStatus(executionStatus),
+            parentRunId: runId,
+            sessionId,
+            startedAt: leg.startedAt,
+            turnsRecorded: leg.turnsRecorded,
+            usage: leg.usage,
+          }).catch((error: unknown) => {
+            runLog.warn("subagent_usage_persist_failed", { errorMessage: shortErrorMessage(error), subagentId: subagent.id });
+          });
+        }
         if (confirmedForeground) store.notifications.acknowledge(confirmedForeground);
         await emit({ subagent, type: "subagent.updated" });
         // Mirror the subagent's terminal state into its scope SubTask node.

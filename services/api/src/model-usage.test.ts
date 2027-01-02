@@ -18,8 +18,14 @@ import assert from "node:assert/strict";
 
 
 import { normalizeUsage } from "@sciencediscovery/model";
-import { addCapturedModelUsage, unreportedModelUsage } from "./model-usage/index.js";
+import {
+  addCapturedModelUsage,
+  appendDelegatedModelUsage,
+  modelInvocationOutcomeForSubagentStatus,
+  unreportedModelUsage,
+} from "./model-usage/index.js";
 import type { ModelInvocationUsage } from "@sciencediscovery/schema";
+import type { SessionStore } from "./store.js";
 
 import {
   estimateInvocationCost,
@@ -465,6 +471,39 @@ test("a run row sums its turns and says how many it summed", () => {
   // A run whose turns never reported stays unknown rather than becoming zeros.
   assert.equal(addCapturedModelUsage(unreported, unreported).inputTokens, null);
   assert.equal(addCapturedModelUsage(unreported, unreported).usageStatus, "provider-not-reported");
+});
+
+test("a delegated child's terminal status maps onto the public ledger outcome enum", () => {
+  assert.equal(modelInvocationOutcomeForSubagentStatus("completed"), "completed");
+  assert.equal(modelInvocationOutcomeForSubagentStatus("cancelled"), "cancelled");
+  assert.equal(modelInvocationOutcomeForSubagentStatus("failed"), "failed");
+  assert.equal(modelInvocationOutcomeForSubagentStatus("timed_out"), "failed");
+});
+
+test("a delegated row records its outcome and stays provider-not-reported when usage is unknown", async () => {
+  const rows: ModelInvocationUsage[] = [];
+  const store = {
+    appendModelInvocationUsage: async (record: ModelInvocationUsage) => { rows.push(record); },
+    getSession: () => undefined,
+  } as unknown as SessionStore;
+  const row = await appendDelegatedModelUsage(store, {
+    finishedAt: "2026-01-01T00:00:02.000Z",
+    invocationId: "subagent:child:run",
+    model: "test-model",
+    modelProfileId: "model-a",
+    modelProfileName: "Model A",
+    outcome: modelInvocationOutcomeForSubagentStatus("timed_out"),
+    parentRunId: "run",
+    sessionId: "session-a",
+    startedAt: "2026-01-01T00:00:00.000Z",
+    turnsRecorded: 0,
+    usage: unreportedModelUsage(),
+  });
+  assert.equal(row.outcome, "failed");
+  assert.equal(row.invocationKind, "delegation-track");
+  assert.equal(row.usageStatus, "provider-not-reported");
+  assert.deepEqual([row.inputTokens, row.outputTokens, row.totalTokens], [null, null, null]);
+  assert.equal(rows.length, 1);
 });
 
 test("analytics reports missing and partial token fields separately from reported zeros", () => {
