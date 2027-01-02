@@ -310,8 +310,10 @@ import {
   addCapturedModelUsage,
   capturedModelUsage,
   modelInvocationOutcomeForSubagentStatus,
+  snapshotDelegatedUsageLeg,
   unreportedModelUsage,
   type CapturedModelUsage,
+  type DelegatedUsageLeg,
 } from "../model-usage/index.js";
 import { timeoutFailure, timeoutMessage } from "../timeouts/index.js";
 
@@ -2978,13 +2980,24 @@ async function executeAgentRun(
         let subagentLegSummarized = false;
         /** One row per finished leg of this child execution, persisted at
          *  settlement with the child's actual terminal outcome. */
-        const subagentUsageLegs: Array<{
-          finishedAt: string;
-          startedAt: string;
-          suffix: string | undefined;
-          turnsRecorded: number;
-          usage: CapturedModelUsage;
-        }> = [];
+        const subagentUsageLegs: DelegatedUsageLeg[] = [];
+        /** Snapshot the current leg before resetting it for a new leg or at
+         *  settlement. A terminal `usage` event already marked the leg
+         *  summarized, so this never adds a duplicate row. */
+        const snapshotCurrentSubagentLeg = (finishedAt = new Date().toISOString()) => {
+          const leg = snapshotDelegatedUsageLeg({
+            finishedAt,
+            reportedTurns: subagentReportedTurns,
+            sawModelTurn: subagentSawModelTurn,
+            startedAt: additionalLegStartedAt ?? subagent.createdAt,
+            suffix: additionalLegSuffix,
+            summarized: subagentLegSummarized,
+            turnUsage: subagentTurnUsage,
+          });
+          if (!leg) return;
+          subagentLegSummarized = true;
+          subagentUsageLegs.push(leg);
+        };
         const resetSubagentLegUsage = () => {
           subagentReportedTurns = 0;
           subagentTurnUsage = unreportedModelUsage();
@@ -3623,7 +3636,9 @@ async function executeAgentRun(
             createdAt: new Date().toISOString(), id: randomUUID(), kind: "system", status: "completed",
           });
           const confirmationStartStep = steps.length;
-          additionalLegStartedAt = new Date().toISOString();
+          const confirmationStartedAt = new Date().toISOString();
+          snapshotCurrentSubagentLeg(confirmationStartedAt);
+          additionalLegStartedAt = confirmationStartedAt;
           additionalLegSuffix = ":foreground-confirmation";
           resetSubagentLegUsage();
           subagentRunHandle = runSubagentTask({
@@ -3672,7 +3687,9 @@ async function executeAgentRun(
             publishStep({ content: `Repairing structured JSON result (${attempt}/2)`,
               createdAt: new Date().toISOString(), id: randomUUID(), kind: "system", status: "completed" });
             const repairStartStep = steps.length;
-            additionalLegStartedAt = new Date().toISOString();
+            const repairStartedAt = new Date().toISOString();
+            snapshotCurrentSubagentLeg(repairStartedAt);
+            additionalLegStartedAt = repairStartedAt;
             additionalLegSuffix = `:schema-repair-${attempt}`;
             resetSubagentLegUsage();
             subagentRunHandle = runSubagentTask({
@@ -3795,16 +3812,7 @@ async function executeAgentRun(
         // The terminal status this execution reached before a continuation
         // folds a prior task failure back onto the record.
         const executionStatus = subagent.status;
-        if (!subagentLegSummarized && subagentSawModelTurn) {
-          subagentLegSummarized = true;
-          subagentUsageLegs.push({
-            finishedAt: subagent.finishedAt ?? new Date().toISOString(),
-            startedAt: additionalLegStartedAt ?? subagent.createdAt,
-            suffix: additionalLegSuffix,
-            turnsRecorded: subagentReportedTurns > 0 ? subagentReportedTurns : 0,
-            usage: subagentReportedTurns > 0 ? subagentTurnUsage : unreportedModelUsage(),
-          });
-        }
+        snapshotCurrentSubagentLeg(subagent.finishedAt ?? new Date().toISOString());
         const confirmedForeground = subagent.status === "completed" ? foregroundDelivery : undefined;
         if (continuation) {
           // The wake run reports on its own turn; the record keeps the task's history.

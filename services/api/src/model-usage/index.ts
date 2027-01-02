@@ -159,6 +159,43 @@ export function modelInvocationOutcomeForSubagentStatus(
   return "failed";
 }
 
+export interface DelegatedUsageLeg {
+  finishedAt: string;
+  startedAt: string;
+  suffix: string | undefined;
+  turnsRecorded: number;
+  usage: CapturedModelUsage;
+}
+
+/**
+ * Turn the current child leg's tracked usage into a ledger row candidate.
+ *
+ * A leg that never reached a model turn has no spend to record, and a leg
+ * whose terminal `usage` event already snapshotted its row is not duplicated.
+ * A leg whose provider reported no usage still gets an unreported row with
+ * null token fields so the session's unreported counter carries it. Call this
+ * before resetting a finished leg to start a foreground-confirmation or
+ * schema-repair leg, otherwise an unreported previous leg is lost.
+ */
+export function snapshotDelegatedUsageLeg(options: {
+  finishedAt: string;
+  reportedTurns: number;
+  sawModelTurn: boolean;
+  startedAt: string;
+  suffix: string | undefined;
+  summarized: boolean;
+  turnUsage: CapturedModelUsage;
+}): DelegatedUsageLeg | undefined {
+  if (options.summarized || !options.sawModelTurn) return undefined;
+  return {
+    finishedAt: options.finishedAt,
+    startedAt: options.startedAt,
+    suffix: options.suffix,
+    turnsRecorded: options.reportedTurns > 0 ? options.reportedTurns : 0,
+    usage: options.reportedTurns > 0 ? options.turnUsage : unreportedModelUsage(),
+  };
+}
+
 /**
  * One delegated child's spend, as its own row.
  *
