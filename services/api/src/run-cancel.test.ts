@@ -23,7 +23,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { TestContext } from "node:test";
 
 
-import type { CancelRunResult, ModelProfile, Project, RunnerHealth, Session, SessionDetail, SessionRun, SessionRunEvent, SessionUsageSummary } from "@sciencediscovery/schema";
+import type { CancelRunResult, ModelProfile, Project, RunnerHealth, Session, SessionDetail, SessionRun, SessionRunEvent, SessionUsageSummary, Subagent } from "@sciencediscovery/schema";
 
 import { DEFAULT_WAIT_TIMEOUT_MS, waitUntil } from "../../../test/helpers/wait-until.js";
 import { watchDataDirQuiet } from "./testing/data-dir-quiet.js";
@@ -437,6 +437,78 @@ function startMultiTurnUsageGateway(context: TestContext): Promise<{ origin: str
   return new Promise((ready) => {
     server.listen(0, "127.0.0.1", () => ready({
       origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      runCount: () => runCount,
+    }));
+  });
+}
+
+/** Delegates one `task` whose child is capped at one model turn. The child's
+ *  first turn calls a tool, then the next turn start trips the turn budget, so
+ *  the child terminates abnormally without a whole-loop `usage` summary.
+ *  `reportChildUsage` controls whether that turn carries provider usage. */
+function startTurnCappedDelegatedGateway(
+  context: TestContext,
+  options: { reportChildUsage: boolean },
+): Promise<{ origin: string; runCount: () => number; childRunCount: () => number }> {
+  let runCount = 0;
+  let childRunCount = 0;
+  const server = createHttpServer(async (request, response) => {
+    if (request.url === "/chat/completions" && request.method === "POST") {
+      runCount += 1;
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+        messages?: Array<{ role?: string; content?: string; tool_call_id?: string }>;
+        tools?: Array<{ function?: { name?: string } }>;
+      };
+      const isChild = body.messages?.some(message => message.role === "system"
+        && message.content?.includes("Applied subagent preset general-purpose"));
+      const hasTaskResult = body.messages?.some(message => message.role === "tool" && message.tool_call_id === "call-task");
+      const hasTaskTool = body.tools?.some(tool => tool.function?.name === "task");
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      if (isChild) {
+        childRunCount += 1;
+        writeSseEvent(response, { choices: [{ delta: { tool_calls: [{ index: 0, id: "call-read", type: "function", function: { name: "read_file", arguments: JSON.stringify({ path: "absent.txt" }) } }] } }] });
+        if (options.reportChildUsage) {
+          writeSseEvent(response, { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } });
+        }
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      } else if (!hasTaskResult && !hasTaskTool) {
+        writeSseEvent(response, { choices: [{ delta: { tool_calls: [{ index: 0, id: "call-discover-task", type: "function",
+          function: { name: "tool_search", arguments: JSON.stringify({ query: "select:task" }) } }] } }] });
+        writeSseEvent(response, { choices: [], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      } else if (!hasTaskResult) {
+        writeSseEvent(response, {
+          choices: [{ delta: { tool_calls: [{ index: 0, id: "call-task", type: "function", function: {
+            name: "task", arguments: JSON.stringify({
+              description: "Cap the child at one turn",
+              max_turns: 1,
+              prompt: "Call a tool so the turn budget stops you.",
+            }),
+          } }] } }],
+        });
+        writeSseEvent(response, { choices: [], usage: { prompt_tokens: 7, completion_tokens: 3, total_tokens: 10 } });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "tool_calls" }] });
+      } else {
+        writeSseEvent(response, { choices: [{ delta: { content: "Done" } }] });
+        writeSseEvent(response, { choices: [], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } });
+        writeSseEvent(response, { choices: [{ delta: {}, finish_reason: "stop" }] });
+      }
+      response.write("data: [DONE]\n\n");
+      response.end();
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  context.after(() => new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  }));
+  return new Promise((ready) => {
+    server.listen(0, "127.0.0.1", () => ready({
+      origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      childRunCount: () => childRunCount,
       runCount: () => runCount,
     }));
   });
@@ -1180,6 +1252,70 @@ test("a delegated child writes exactly one delegation-track usage row", { tags: 
     assert.equal(usage.totals.totalTokens, 24);
   } finally {
     const current = (await listRuns(api, sessionId)).find((candidate) => candidate.id === run.id);
+    if (current && ["queued", "running", "blocked"].includes(current.status)) {
+      await cancelRunById(api, sessionId, run.id);
+      await waitForRunStatus(api, sessionId, run.id, "cancelled", true);
+    }
+  }
+});
+
+test("a turn-capped delegated child writes one failed delegation-track row with its summed usage", async (context) => {
+  const api = await startApi(context, "usage-delegated-turn-cap", ctx => startTurnCappedDelegatedGateway(ctx, { reportChildUsage: true }));
+  const sessionId = await createSession(api, "Usage delegated turn cap");
+
+  const run = await createRun(api, sessionId, "Delegate a child that spends its turn budget");
+  try {
+    await waitForRunStatus(api, sessionId, run.id, "completed", true);
+
+    const subagentResponse = await fetch(`${api.origin}/api/sessions/${sessionId}/subagents`, { headers: authorization });
+    assert.equal(subagentResponse.status, 200);
+    const subagents = await subagentResponse.json() as Subagent[];
+    assert.equal(subagents.length, 1);
+    assert.equal(subagents[0]?.status, "timed_out");
+    assert.equal(subagents[0]?.stopReason, "turn_capped");
+
+    const usage = await getUsage(api, sessionId);
+    const delegated = usage.invocations.filter(invocation => invocation.invocationKind === "delegation-track");
+    assert.equal(delegated.length, 1, "the turn-capped child writes exactly one row");
+    assert.equal(delegated[0]?.runId, run.id);
+    assert.equal(delegated[0]?.outcome, "failed");
+    assert.equal(delegated[0]?.usageStatus, "reported");
+    assert.equal(delegated[0]?.inputTokens, 7);
+    assert.equal(delegated[0]?.outputTokens, 3);
+    assert.equal(delegated[0]?.totalTokens, 10);
+    assert.equal(delegated[0]?.turnsRecorded, 1);
+    assert.equal(usage.totals.reportedInvocationCount, 2);
+    assert.equal(usage.totals.unreportedInvocationCount, 0);
+  } finally {
+    const current = (await listRuns(api, sessionId)).find(candidate => candidate.id === run.id);
+    if (current && ["queued", "running", "blocked"].includes(current.status)) {
+      await cancelRunById(api, sessionId, run.id);
+      await waitForRunStatus(api, sessionId, run.id, "cancelled", true);
+    }
+  }
+});
+
+test("a turn-capped delegated child that reported no usage is counted as unreported", async (context) => {
+  const api = await startApi(context, "usage-delegated-turn-cap-unreported", ctx => startTurnCappedDelegatedGateway(ctx, { reportChildUsage: false }));
+  const sessionId = await createSession(api, "Usage delegated turn cap unreported");
+
+  const run = await createRun(api, sessionId, "Delegate a child with unknown model spend");
+  try {
+    await waitForRunStatus(api, sessionId, run.id, "completed", true);
+
+    const usage = await getUsage(api, sessionId);
+    const delegated = usage.invocations.filter(invocation => invocation.invocationKind === "delegation-track");
+    assert.equal(delegated.length, 1, "the turn-capped child writes exactly one row");
+    assert.equal(delegated[0]?.runId, run.id);
+    assert.equal(delegated[0]?.outcome, "failed");
+    assert.equal(delegated[0]?.usageStatus, "provider-not-reported");
+    for (const field of ["inputTokens", "outputTokens", "totalTokens", "cacheReadTokens", "cacheWriteTokens", "reasoningTokens"] as const) {
+      assert.equal(delegated[0]?.[field], null, `${field} stays unknown`);
+    }
+    assert.equal(usage.totals.reportedInvocationCount, 1);
+    assert.equal(usage.totals.unreportedInvocationCount, 1);
+  } finally {
+    const current = (await listRuns(api, sessionId)).find(candidate => candidate.id === run.id);
     if (current && ["queued", "running", "blocked"].includes(current.status)) {
       await cancelRunById(api, sessionId, run.id);
       await waitForRunStatus(api, sessionId, run.id, "cancelled", true);
