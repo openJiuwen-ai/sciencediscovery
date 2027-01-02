@@ -604,6 +604,31 @@ async function removeTestRoot(root: string): Promise<void> {
   await rm(root, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 });
 }
 
+async function startEvolveSidecar(context: TestContext): Promise<{ url: string; internalToken: string }> {
+  const sidecar = createHttpServer((request, response) => {
+    request.resume();
+    if (request.method === "GET" && request.url === "/health") {
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "healthy" }));
+      return;
+    }
+    if (request.method === "POST" && /^\/runs\/readiness-[^/]+\/stop$/.test(request.url ?? "")
+        && request.headers.authorization === "Bearer evolve-test-token") {
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ stopped: false }));
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  await new Promise<void>(done => sidecar.listen(0, "127.0.0.1", done));
+  context.after(() => new Promise<void>(done => {
+    sidecar.close(() => done());
+    sidecar.closeAllConnections();
+  }));
+  return {
+    url: `http://127.0.0.1:${(sidecar.address() as AddressInfo).port}`,
+    internalToken: "evolve-test-token",
+  };
+}
+
 async function startTestApi(
   context: TestContext,
   dataDir: string,
@@ -1544,7 +1569,10 @@ async function createTestModel(
 test("Evolve draft validates task and model, and records usable and unusable mock replies", async (context) => {
   const root = resolve(process.cwd(), ".tmp", `evolve-draft-${randomUUID()}`);
   context.after(() => removeTestRoot(root));
-  const { origin } = await startTestApi(context, root);
+  const evolve = await startEvolveSidecar(context);
+  const { origin } = await startTestApi(context, root, undefined, {
+    evolve: { url: evolve.url, internalToken: evolve.internalToken },
+  });
   const headers = { ...authorization, "content-type": "application/json" };
   const project = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
     method: "POST", headers, body: JSON.stringify({ name: "Evolve draft test" }),

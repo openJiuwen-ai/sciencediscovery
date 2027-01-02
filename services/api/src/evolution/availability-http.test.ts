@@ -16,6 +16,7 @@ import { createTest } from "../../../../test/support/tagged/compat.mjs";
 const { test } = createTest(import.meta.url, { tags: ["category:ut", "os:linux", "arch:amd64", "arch:arm64"] });
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
+import { createServer as createHttpServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createApiServer, closeApiServer } from "../http/index.js";
@@ -91,6 +92,82 @@ test("public status/init require API auth; uninitialized Tasks/API paths refuse 
     }
     assert.equal(sidecarRequests, before);
   } finally { await closeApiServer(server); globalThis.fetch = original; await rm(data, { recursive: true, force: true }); }
+});
+test("unready Evolve draft returns 503 before session/model work with no model call or usage side effect", async () => {
+  const data = await mkdtemp(join(tmpdir(), "evolve-draft-unready-"));
+  let modelCalls = 0;
+  const provider = createHttpServer((request, response) => {
+    request.resume();
+    modelCalls++;
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      choices: [{ message: { role: "assistant", content: JSON.stringify({ baseline: { weight: 1 }, editable: ["weight"] }) } }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    }));
+  });
+  await new Promise<void>(done => provider.listen(0, "127.0.0.1", done));
+  const providerOrigin = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
+  const config = loadServerConfig({
+    SCIENCE_AGENT_AUTH_TOKEN: "synthetic-access",
+    SCIENCE_AGENT_RUNNER_TOKEN: "synthetic-runner",
+    SCIENCE_AGENT_DATA_DIR: data,
+    SCIENCE_AGENT_MEMORY_GRAPH_AVAILABLE: "0",
+    SCIENCE_AGENT_PORT: "0",
+  });
+  const server = createApiServer(config);
+  try {
+    await new Promise<void>(done => server.listen(0, "127.0.0.1", done));
+    const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const headers = { authorization: "Bearer synthetic-access", "content-type": "application/json" };
+    const modelResponse = await fetch(`${origin}/api/models`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        apiToken: "synthetic-model-token",
+        baseUrl: `${providerOrigin}/v1`,
+        model: "fixture",
+        name: "Unready draft fixture model",
+      }),
+    });
+    assert.equal(modelResponse.status, 201);
+    const model = await modelResponse.json() as { id: string };
+    const projectResponse = await fetch(`${origin}/api/projects`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ name: "Unready Evolve draft" }),
+    });
+    assert.equal(projectResponse.status, 201);
+    const project = await projectResponse.json() as { id: string };
+    const sessionResponse = await fetch(`${origin}/api/projects/${project.id}/sessions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title: "Unready Evolve draft", modelId: model.id }),
+    });
+    assert.equal(sessionResponse.status, 201);
+    const session = await sessionResponse.json() as { id: string };
+
+    const draft = await fetch(`${origin}/api/sessions/${session.id}/evolve/draft`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ task: "Tune the policy" }),
+    });
+    assert.equal(draft.status, 503);
+    assert.match(await draft.text(), /not initialized/);
+    assert.equal(modelCalls, 0, "the unready draft route must not call the model provider");
+
+    const usageResponse = await fetch(`${origin}/api/sessions/${session.id}/usage`, {
+      headers: { authorization: "Bearer synthetic-access" },
+    });
+    assert.equal(usageResponse.status, 200);
+    const usage = await usageResponse.json() as { invocations: unknown[] };
+    assert.deepEqual(usage.invocations, [], "the unready draft route must not record draft usage");
+  } finally {
+    await closeApiServer(server);
+    await new Promise<void>(done => {
+      provider.close(() => done());
+      provider.closeAllConnections();
+    });
+    await rm(data, { recursive: true, force: true });
+  }
 });
 test("native Evolve/research tools are absent until the launcher reports authenticated readiness", async () => {
   const data = await mkdtemp(join(tmpdir(), "evolve-native-test-")); const original = globalThis.fetch;
