@@ -30,6 +30,8 @@ import type { SkillMarketplaceCatalog, SkillMarketplaceEntryDetail } from "@scie
 
 const authorization = { authorization: "Bearer test-token" };
 const ABALIGN = "biology/bioinformatics/abalign";
+const COMMUNITY = "biology/bioinformatics/pdb-nanobody-verify";
+const COMMUNITY_DISPLAY_NAME = "单域抗体结构核验";
 const DIGEST = "1a".repeat(32);
 
 function testConfig(dataDir: string, skillHubBaseUrl?: string): ServerConfig {
@@ -81,11 +83,15 @@ function skillPackage(name = "abalign"): Buffer {
 }
 
 /** The hub as the marketplace finds it on the loopback interface. */
-async function fakeHub(context: TestContext, options: { package?: Buffer; advertisedSha256?: string } = {}) {
+async function fakeHub(context: TestContext, options: { package?: Buffer; communityPackage?: Buffer; advertisedSha256?: string } = {}) {
   const pkg = options.package;
+  const communityPkg = options.communityPackage;
   const download = pkg === undefined
     ? { sha256: DIGEST, size: 1859 }
     : { sha256: options.advertisedSha256 ?? sha256(pkg), size: pkg.length };
+  const communityDownload = communityPkg === undefined
+    ? { sha256: "2a".repeat(32), size: 1200 }
+    : { sha256: sha256(communityPkg), size: communityPkg.length };
   const requests: string[] = [];
   let catalogBody = JSON.stringify({
     code: 200,
@@ -109,6 +115,19 @@ async function fakeHub(context: TestContext, options: { package?: Buffer; advert
         },
         // The hub lists the bundled Skill as well. The marketplace does not offer it.
         { id: "literature-searcher", kind: "skill", name: "literature-searcher", description: "Bundled.", version: "1.0.0", download: { sha256: DIGEST, size: 900 } },
+        ...(communityPkg === undefined ? [] : [{
+          id: COMMUNITY,
+          kind: "skill",
+          name: COMMUNITY_DISPLAY_NAME,
+          description: "Community Skill with a display name.",
+          version: "0.1.1",
+          source: "community",
+          author: "Antibody team",
+          category: { domain: "biology", subdomain: "bioinformatics" },
+          download: communityDownload,
+          hardware: "cpu",
+          type: "know-how",
+        }]),
       ],
       categories: {},
       sources: {},
@@ -126,9 +145,19 @@ async function fakeHub(context: TestContext, options: { package?: Buffer; advert
       response.end("# Abalign\n\nAlign antibody repertoires.\n");
       return;
     }
+    if (request.url?.startsWith(`/api/v1/assets/${encodeURIComponent(COMMUNITY)}/readme`)) {
+      response.writeHead(200, { "content-type": "text/markdown" });
+      response.end("# PDB nanobody verify\n\nVerify nanobody structures.\n");
+      return;
+    }
     if (pkg && request.url?.startsWith(`/api/v1/artifacts/${encodeURIComponent(ABALIGN)}/content`)) {
       response.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(pkg.length) });
       response.end(pkg);
+      return;
+    }
+    if (communityPkg && request.url?.startsWith(`/api/v1/artifacts/${encodeURIComponent(COMMUNITY)}/content`)) {
+      response.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(communityPkg.length) });
+      response.end(communityPkg);
       return;
     }
     response.writeHead(404);
@@ -195,6 +224,7 @@ test("the Skill marketplace routes answer with the hub's catalog, and only to a 
   assert.equal(catalog.refreshing, false);
   assert.match(catalog.snapshotId, /^[a-f0-9]{64}$/u);
   assert.deepEqual(catalog.entries.map((entry) => entry.name), ["abalign"]);
+  assert.equal(catalog.entries[0]?.displayName, "abalign");
   assert.deepEqual(catalog.entries[0]?.labels?.domain, { en: "Biology", zh: "生物学" });
   assert.equal(catalog.entries[0]?.installation.kind, "not-installed");
   assert.deepEqual(hub.requests, ["/api/v1/catalog"]);
@@ -213,6 +243,7 @@ test("the Skill marketplace routes answer with the hub's catalog, and only to a 
   assert.equal(detail.status, 200);
   const entry = detail.body as unknown as SkillMarketplaceEntryDetail;
   assert.equal(entry.name, "abalign");
+  assert.equal(entry.displayName, "abalign");
   assert.equal(entry.instructions, "# Abalign\n\nAlign antibody repertoires.\n");
   assert.equal(entry.installation.kind, "not-installed");
   assert.deepEqual(hub.requests.at(-1), `/api/v1/assets/${encoded}/readme?format=text`);
@@ -305,6 +336,40 @@ test("installing an entry writes the Skill, and the next catalog read says it ca
   assert.deepEqual(entries.map((entry) => entry.name), ["abalign"]);
   assert.deepEqual(entries[0]?.installation, {
     kind: "installed", locallyModified: false, revision: 1, skillId: "abalign", updateAvailable: false,
+  });
+});
+
+test("a community entry with a non-ASCII display name is listed with displayName and installed under its package name", async (context) => {
+  const repository = await temporaryRepository();
+  const communityPkg = skillPackage("pdb-nanobody-verify");
+  const hub = await fakeHub(context, { communityPackage: communityPkg });
+  const { origin } = await startApi(context, repository, hub.url);
+
+  const listed = await get(origin, "/api/skill-marketplace/catalog");
+  assert.equal(listed.status, 200);
+  const catalog = listed.body as unknown as SkillMarketplaceCatalog;
+  const community = catalog.entries.find((entry) => entry.assetId === COMMUNITY);
+  assert.ok(community);
+  assert.equal(community.name, "pdb-nanobody-verify");
+  assert.equal(community.displayName, COMMUNITY_DISPLAY_NAME);
+  assert.equal(community.installation.kind, "not-installed");
+
+  const detail = await get(origin, `/api/skill-marketplace/entries/${encodeURIComponent(COMMUNITY)}?snapshotId=${catalog.snapshotId}`);
+  assert.equal(detail.status, 200);
+  assert.equal((detail.body as unknown as SkillMarketplaceEntryDetail).name, "pdb-nanobody-verify");
+  assert.equal((detail.body as unknown as SkillMarketplaceEntryDetail).displayName, COMMUNITY_DISPLAY_NAME);
+
+  const installed = await post(origin, "/api/skill-marketplace/install", { assetId: COMMUNITY, snapshotId: catalog.snapshotId });
+  assert.equal(installed.status, 201, JSON.stringify(installed.body));
+  assert.equal(installed.body.status, "imported");
+  assert.equal((installed.body.skill as { id: string }).id, "pdb-nanobody-verify");
+  assert.equal(hub.requests.at(-1), `/api/v1/artifacts/${encodeURIComponent(COMMUNITY)}/content?version=0.1.1`);
+
+  const after = await get(origin, "/api/skill-marketplace/catalog");
+  const installedCommunity = (after.body as unknown as SkillMarketplaceCatalog).entries.find((entry) => entry.assetId === COMMUNITY);
+  assert.equal(installedCommunity?.displayName, COMMUNITY_DISPLAY_NAME);
+  assert.deepEqual(installedCommunity?.installation, {
+    kind: "installed", locallyModified: false, revision: 1, skillId: "pdb-nanobody-verify", updateAvailable: false,
   });
 });
 

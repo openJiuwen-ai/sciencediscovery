@@ -31,11 +31,13 @@ const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 let outcome = 'BLOCKED', sha, origin, port, product, hub, catalog, snapshotId;
 let logs = '';
 let abalignPackage, astropyDigest = '0'.repeat(64);
-let abalignV2Package = Buffer.alloc(0);
+let abalignV2Package = Buffer.alloc(0), communityPackage = Buffer.alloc(0);
 class Blocked extends Error {}
 
 const ABALIGN = 'biology/bioinformatics/abalign';
 const ASTROPY = 'astronomy/astronomical_analysis/astropy';
+const COMMUNITY = 'biology/bioinformatics/pdb-nanobody-verify';
+const COMMUNITY_DISPLAY_NAME = '单域抗体结构核验';
 const V1 = '# Abalign\n\nAlign antibody repertoires.\n';
 const V2 = '# Abalign\n\nAlign antibody repertoires, now with paired-chain support.\n';
 
@@ -53,6 +55,11 @@ const catalogAnswer = () => ({
         id: ASTROPY, kind: 'skill', name: 'astropy', description: 'Core astronomy data structures.', version: '1.0.0',
         category: {domain: 'astronomy', subdomain: 'astronomical_analysis'},
         download: {sha256: astropyDigest, size: abalignV2Package.length}, hardware: 'cpu-gpu', type: 'python-package',
+      },
+      {
+        id: COMMUNITY, kind: 'skill', name: COMMUNITY_DISPLAY_NAME, description: 'Community Skill with a display name.', version: '0.1.1',
+        source: 'community', author: 'Antibody team', category: {domain: 'biology', subdomain: 'bioinformatics'},
+        download: {sha256: digest(communityPackage), size: communityPackage.length}, hardware: 'cpu', type: 'know-how',
       },
     ],
   },
@@ -142,7 +149,7 @@ try {
       }
       if (artifact) {
         const id = decodeURIComponent(artifact[1]);
-        const body = id === ABALIGN ? abalignPackage : id === ASTROPY ? abalignV2Package : undefined;
+        const body = id === ABALIGN ? abalignPackage : id === ASTROPY ? abalignV2Package : id === COMMUNITY ? communityPackage : undefined;
         if (!body) { response.writeHead(404); response.end(); return; }
         response.writeHead(200, {'content-type': 'application/octet-stream', 'content-length': String(body.length)});
         response.end(body);
@@ -168,11 +175,19 @@ try {
     // A second package for the listing that will advertise a digest it cannot produce.
     abalignV2Package = await bytes('GET', '/api/skills/abalign/package');
     await call('DELETE', '/api/skills/abalign');
-    assert.ok(!(await call('GET', '/api/skills')).some((skill) => skill.id === 'abalign'));
+
+    // A community package whose hub entry publishes a display name instead of its package name.
+    await call('POST', '/api/skills', {body: {name: 'pdb-nanobody-verify', description: 'A seeded community Skill.', instructions: '# PDB nanobody verify'}, expected: 201});
+    communityPackage = await bytes('GET', '/api/skills/pdb-nanobody-verify/package');
+    await call('DELETE', '/api/skills/pdb-nanobody-verify');
+    assert.ok(!(await call('GET', '/api/skills')).some((skill) => skill.id === 'abalign' || skill.id === 'pdb-nanobody-verify'));
 
     catalog = await call('GET', '/api/skill-marketplace/catalog');
     snapshotId = catalog.snapshotId;
-    assert.deepEqual(catalog.entries.map((entry) => entry.name), ['astropy', 'abalign']);
+    assert.deepEqual(catalog.entries.map((entry) => entry.name), ['astropy', 'abalign', 'pdb-nanobody-verify']);
+    const community = catalog.entries.find((entry) => entry.assetId === COMMUNITY);
+    assert.equal(community.displayName, COMMUNITY_DISPLAY_NAME);
+    assert.equal(catalog.entries[1].displayName, 'abalign');
     assert.ok(catalog.entries.every((entry) => entry.installation.kind === 'not-installed'));
   });
   outcome = 'FAIL';
@@ -247,6 +262,23 @@ try {
     assert.equal(reinstalled.status, 'imported');
     assert.equal(reinstalled.skill.currentRevision, 1);
     assert.ok((await call('GET', '/api/skills')).some((skill) => skill.id === 'abalign'));
+  });
+  await step('8. A community entry with a non-ASCII display name installs under its package name and keeps the display name', async () => {
+    const listed = await call('GET', '/api/skill-marketplace/catalog');
+    const community = listed.entries.find((entry) => entry.assetId === COMMUNITY);
+    assert.equal(community.name, 'pdb-nanobody-verify');
+    assert.equal(community.displayName, COMMUNITY_DISPLAY_NAME);
+    assert.equal(community.installation.kind, 'not-installed');
+    const installed = await call('POST', '/api/skill-marketplace/install', {body: {assetId: COMMUNITY, snapshotId: listed.snapshotId}, expected: 201});
+    assert.equal(installed.status, 'imported');
+    assert.equal(installed.skill.id, 'pdb-nanobody-verify');
+    assert.equal(installed.skill.skillHub?.assetId, COMMUNITY);
+    assert.ok((await call('GET', '/api/skills')).some((skill) => skill.id === 'pdb-nanobody-verify'));
+    const after = await call('GET', '/api/skill-marketplace/catalog');
+    const entry = after.entries.find((candidate) => candidate.assetId === COMMUNITY);
+    assert.equal(entry.displayName, COMMUNITY_DISPLAY_NAME);
+    assert.equal(entry.installation.kind, 'installed');
+    assert.equal(entry.installation.skillId, 'pdb-nanobody-verify');
   });
   outcome = 'PASS';
 } catch (error) {
