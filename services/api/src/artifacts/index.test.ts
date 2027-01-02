@@ -22,6 +22,7 @@ import type {
   ArtifactVersionProvenance,
   CreateProjectResponse,
   ExecutionRun,
+  ScientificArtifact,
   ScientificArtifactVersion,
 } from "@sciencediscovery/schema";
 
@@ -163,6 +164,93 @@ test("artifact provenance resolves process environment for store and graph paths
   assert.deepEqual(orphanedFromGraph.executionLog, []);
   assert.equal(orphanedFromGraph.sourceSessionDeleted, true);
 });
+test("artifact provenance preserves graph source_file dependencies and marks unresolved files unavailable", async () => {
+  const sourceArtifact: ScientificArtifact = {
+    createdAt: "2026-08-07T00:00:00.000Z",
+    createdInSessionId: "session-source",
+    createdInSessionTitle: "Source uploads",
+    currentVersion: 2,
+    id: "upload-source",
+    kind: "dataset",
+    logicalName: "raw.csv",
+    name: "raw.csv",
+    origin: "user_upload",
+    projectId: "project-1",
+    sessionId: "session-source",
+    updatedAt: "2026-08-07T00:01:00.000Z",
+  };
+  const sourceVersion1: ScientificArtifactVersion = {
+    ...version,
+    artifactId: sourceArtifact.id,
+    id: "source-v1",
+    mediaType: "text/csv",
+    sessionId: "session-source",
+    sourcePath: "raw.csv",
+    version: 1,
+  };
+  const sourceVersion2: ScientificArtifactVersion = {
+    ...sourceVersion1,
+    id: "source-v2",
+    version: 2,
+  };
+  const store = {
+    getArtifactVersion: (_sessionId: string, versionId: string) => versionId === version.id ? version : undefined,
+    getSession: (id: string) => id === version.sessionId || id === sourceArtifact.sessionId ? { id } : undefined,
+    listArtifactVersions: (_sessionId: string, artifactId: string) =>
+      artifactId === sourceArtifact.id ? [sourceVersion1, sourceVersion2] : [],
+    listArtifacts: (sessionId: string) => sessionId === sourceArtifact.sessionId ? [sourceArtifact] : [],
+    listEnvironmentRevisions: () => [],
+    listExecutionRuns: async () => [],
+    listPromptManifests: async () => [],
+    listReviews: async () => [],
+    readMessages: async () => [],
+  } as unknown as Parameters<typeof artifactVersionProvenance>[0];
+  const recorder = { cas: { read: async () => Buffer.from("") } } as unknown as Parameters<typeof artifactVersionProvenance>[1];
+  const graph = {
+    getArtifactProvenance: async () => ({
+      artifactId: version.artifactId,
+      contentHash: version.content.hash,
+      dependencies: [
+        {
+          fileId: "source_file:session:session-source:raw.csv",
+          kind: "source_file",
+          mediaType: "text/csv",
+          name: "raw.csv",
+          path: "raw.csv",
+        },
+        {
+          fileId: "source_file:session:session-source:missing.csv",
+          kind: "source_file",
+          mediaType: "text/csv",
+          name: "missing.csv",
+          path: "data/missing.csv",
+        },
+      ],
+      version: version.version,
+    }),
+  } as unknown as NonNullable<Parameters<typeof artifactVersionProvenance>[2]>;
+
+  const result = await artifactVersionProvenance(store, recorder, graph, version.sessionId, version.id);
+  assert.equal(result.dependencies.length, 2, "source_file dependencies are preserved, not dropped");
+  const resolved = result.dependencies[0]!;
+  assert.equal(resolved.kind, "source_file");
+  if (resolved.kind !== "source_file") throw new Error("expected a source_file dependency");
+  assert.equal(resolved.artifact?.id, sourceArtifact.id);
+  assert.equal(resolved.version?.id, sourceVersion2.id, "the newest matching upload version is resolved");
+  assert.equal(resolved.unavailableReason, undefined);
+
+  const missing = result.dependencies[1]!;
+  assert.equal(missing.kind, "source_file");
+  if (missing.kind !== "source_file") throw new Error("expected a source_file dependency");
+  assert.equal(missing.artifact, undefined);
+  assert.equal(missing.version, undefined);
+  assert.equal(missing.fileId, "source_file:session:session-source:missing.csv");
+  assert.equal(missing.name, "missing.csv");
+  assert.equal(missing.path, "data/missing.csv");
+  assert.equal(missing.mediaType, "text/csv");
+  assert.equal(missing.unavailableReason, "source_file_not_in_catalog");
+});
+
 test("damaged stored envSnapshot is a coded server fault on store and graph paths", async () => {
   const damagedEnvironment = { hash: "env-damaged", size: 32 };
   const damagedRun = executionRun("run-current", damagedEnvironment);

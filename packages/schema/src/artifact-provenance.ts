@@ -164,9 +164,33 @@ export interface ArtifactExecutionLogProvenance {
   workingDirectory: string;
 }
 
+/** One upstream input of an Artifact version. An `artifact` row always points at
+ *  a catalog Artifact version. A `source_file` row is a graph-mirrored uploaded
+ *  file: it carries the resolved catalog Artifact/version when one matches, or
+ *  the graph's file metadata plus an explicit `unavailableReason` when no
+ *  uploaded version can be located. */
+export type ArtifactVersionProvenanceDependency =
+  | {
+      artifact: ScientificArtifact;
+      kind?: "artifact";
+      version: ScientificArtifactVersion;
+    }
+  | {
+      artifact?: ScientificArtifact;
+      /** Deterministic SourceFile id (`source_file:session:<sid>:<path>`). */
+      fileId?: string;
+      kind: "source_file";
+      mediaType?: string;
+      name?: string;
+      path?: string;
+      /** Set when the source file has no matching uploaded catalog version. */
+      unavailableReason?: string;
+      version?: ScientificArtifactVersion;
+    };
+
 export interface ArtifactVersionProvenance {
   code: ArtifactCodeProvenance[];
-  dependencies: Array<{ artifact: ScientificArtifact; version: ScientificArtifactVersion; kind?: "artifact" | "source_file" }>;
+  dependencies: ArtifactVersionProvenanceDependency[];
   environments: EnvironmentRevision[];
   executionLog: ArtifactExecutionLogProvenance[];
   messages: ChatMessage[];

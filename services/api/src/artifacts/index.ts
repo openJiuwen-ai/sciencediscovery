@@ -328,6 +328,81 @@ export async function artifactVersionProvenance(
   return artifactVersionProvenanceFromStore(store, recorder, sessionId, sourceSessionId, version);
 }
 
+type GraphProvenanceDependency = NonNullable<ArtifactProvenanceGraphResult["dependencies"]>[number];
+type GraphSourceFileDependency = Extract<GraphProvenanceDependency, { kind: "source_file" }>;
+
+const SOURCE_FILE_ID_PATTERN = /^source_file:session:([^:]+):(.+)$/u;
+const SOURCE_FILE_UNAVAILABLE_REASON = "source_file_not_in_catalog";
+
+function normalizedDependencyPath(value: string | null | undefined): string {
+  if (!value) return "";
+  return value.trim()
+    .replaceAll("\\", "/")
+    .replace(/^\.\/+/, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "")
+    .toLowerCase();
+}
+
+function dependencyBasename(value: string): string {
+  const normalized = value.replaceAll("\\", "/");
+  return normalized.slice(normalized.lastIndexOf("/") + 1);
+}
+
+/** Resolve a graph `source_file` dependency to the uploaded catalog Artifact
+ * version it names. Uploads register `origin: "user_upload"` artifacts whose
+ * logical/display name (and version sourcePath) is the uploaded path, so the
+ * graph's path/name/fileId key is matched against those catalog entries. */
+function resolveGraphSourceFile(
+  store: SessionStore,
+  scopeSessionId: string,
+  version: ScientificArtifactVersion,
+  dependency: GraphSourceFileDependency,
+): { artifact: ScientificArtifact; version: ScientificArtifactVersion } | undefined {
+  const fileMatch = SOURCE_FILE_ID_PATTERN.exec(dependency.fileId);
+  const fileSessionId = fileMatch?.[1];
+  const filePath = fileMatch?.[2];
+  const rawPaths = [dependency.path, filePath, dependency.name]
+    .filter((value): value is string => typeof value === "string" && value.trim() !== "");
+  const fullPaths = new Set(rawPaths.map(normalizedDependencyPath).filter(Boolean));
+  const basenames = new Set([...fullPaths].map(dependencyBasename).filter(Boolean));
+  if (fullPaths.size === 0) return undefined;
+  const sessionIds = [...new Set([fileSessionId, version.sessionId, scopeSessionId]
+    .filter((value): value is string => typeof value === "string" && value !== ""))];
+  let match: { artifact: ScientificArtifact; exact: boolean; versions: ScientificArtifactVersion[] } | undefined;
+  for (const sessionId of sessionIds) {
+    if (!store.getSession(sessionId)) continue;
+    const artifacts = store.listArtifacts(sessionId)
+      .filter((artifact) => artifact.origin === "user_upload");
+    for (const artifact of artifacts) {
+      const versions = store.listArtifactVersions(sessionId, artifact.id);
+      const artifactPaths = [artifact.logicalName, artifact.name, ...versions.map((candidate) => candidate.sourcePath)]
+        .filter((value): value is string => typeof value === "string" && value.trim() !== "")
+        .map(normalizedDependencyPath);
+      if (artifactPaths.some((path) => fullPaths.has(path))) {
+        match = { artifact, exact: true, versions };
+        break;
+      }
+      if (match === undefined
+        && artifactPaths.map(dependencyBasename).some((name) => basenames.has(name))) {
+        match = { artifact, exact: false, versions };
+      }
+    }
+    if (match !== undefined) break;
+  }
+  if (match === undefined) return undefined;
+  // Prefer the version whose immutable sourcePath is the graph's file path;
+  // otherwise use the newest version, matching the memory card preview.
+  const exactVersion = match.exact
+    ? match.versions.findLast((candidate) => {
+      const path = normalizedDependencyPath(candidate.sourcePath);
+      return path !== "" && fullPaths.has(path);
+    })
+    : undefined;
+  const chosen = exactVersion ?? match.versions.at(-1);
+  return chosen ? { artifact: match.artifact, version: chosen } : undefined;
+}
+
 const GRAPH_EXECUTION_STATUS: Record<string, ExecutionRun["status"]> = {
   cancelled: "cancelled",
   // The memory-graph sidecar unifies its display vocabulary on `completed`
@@ -414,20 +489,39 @@ async function artifactVersionProvenanceFromGraph(
   // dependencies: input-edge endpoints from the graph; fall back to the
   // store's inputArtifactVersionIds when derived-from has not landed input
   // edges yet (dependencies empty). A ``source_file`` dependency (an uploaded
-  // file the run read) has no Artifact version in the store, so it is skipped
-  // here — the frontend's graph-overlay path (getMemoryArtifactProvenance)
-  // renders SourceFile dependencies directly from the sidecar payload, so
-  // skipping them here only drops them from the legacy store-shape row, which
-  // the overlay then re-adds with the right SourceFile rendering.
-  const dependencies = (graph.dependencies && graph.dependencies.length)
-    ? graph.dependencies.flatMap((dep) => {
+  // file the run read) is resolved to its uploaded catalog Artifact/version
+  // when one matches; otherwise the row is preserved with the graph's file
+  // metadata and an explicit unavailable reason so the dialog can still show
+  // and explain it instead of silently dropping the upstream input.
+  const dependencies: ArtifactVersionProvenance["dependencies"] = (graph.dependencies && graph.dependencies.length)
+    ? graph.dependencies.flatMap<ArtifactVersionProvenance["dependencies"][number]>((dep) => {
+      if (dep.kind === "source_file") {
+        const resolved = resolveGraphSourceFile(store, scopeSessionId, version, dep);
+        if (resolved) {
+          return [{ artifact: resolved.artifact, kind: "source_file" as const, version: resolved.version }];
+        }
+        const fileMatch = SOURCE_FILE_ID_PATTERN.exec(dep.fileId);
+        const filePath = fileMatch?.[2];
+        const name = dep.name
+          ?? (filePath ? dependencyBasename(filePath) : undefined)
+          ?? (dep.path ? dependencyBasename(dep.path) : undefined);
+        const path = dep.path ?? filePath;
+        return [{
+          kind: "source_file" as const,
+          ...(dep.fileId ? { fileId: dep.fileId } : {}),
+          ...(name ? { name } : {}),
+          ...(path ? { path } : {}),
+          ...(dep.mediaType ? { mediaType: dep.mediaType } : {}),
+          unavailableReason: SOURCE_FILE_UNAVAILABLE_REASON,
+        }];
+      }
       if (dep.kind !== "artifact") return [];
       const dependencyVersion = store.listArtifactVersions(scopeSessionId, dep.artifactId).find((candidate) => candidate.version === dep.version);
       if (!dependencyVersion) return [];
       const artifact = store.getArtifact(scopeSessionId, dependencyVersion.artifactId);
       return artifact ? [{ artifact, version: dependencyVersion }] : [];
     })
-    : version.inputArtifactVersionIds.flatMap((dependencyId) => {
+    : version.inputArtifactVersionIds.flatMap<ArtifactVersionProvenance["dependencies"][number]>((dependencyId) => {
       const dependencyVersion = store.getArtifactVersion(scopeSessionId, dependencyId);
       if (!dependencyVersion) return [];
       const artifact = store.getArtifact(scopeSessionId, dependencyVersion.artifactId);

@@ -6783,7 +6783,7 @@ test("API runs a configured OpenAI-compatible model through the gateway and Pyth
   // actually enables scientific environments.
   assert.equal(chartProvenance.body.messages.at(-1)?.content, "Analyze the CSV and make a chart.");
   assert.equal(chartProvenance.body.review.length, 0);
-  assert.equal(chartProvenance.body.dependencies[0]?.artifact.logicalName, "input.csv");
+  assert.equal(chartProvenance.body.dependencies[0]?.artifact?.logicalName, "input.csv");
   const codeObject = await fetch(`${origin}/api/cas/${execution.code.hash}`, { headers: authorization });
   assert.equal(codeObject.status, 200);
   assert.match(await codeObject.text(), /analysis_summary\.csv/);

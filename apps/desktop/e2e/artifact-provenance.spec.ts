@@ -262,7 +262,7 @@ test("E2E-M07-01 a cited artifact opens the pinned version with its own provenan
 
     await dialog.getByRole("button", { name: "溯源" }).click();
     const prov = dialog.locator(".memory-artifact-provenance");
-    await expect(prov.locator(".memory-dependency.is-file")).toHaveText("raw-a-1.csv");
+    await expect(prov.getByRole("button", { name: /raw-a-1\.csv/u })).toHaveText("raw-a-1.csv v1");
     await expect(prov.getByRole("button", { name: /trend\.csv/u })).toBeVisible();
     await expect(prov.locator(".memory-code-body")).toContainText("raw-a-1.csv");
     await expect(prov.locator(".memory-code-head")).toContainText("python · run-a1b2");
@@ -294,7 +294,7 @@ test("E2E-M07-01 a cited artifact opens the pinned version with its own provenan
     await expect(prov.locator(".memory-log-body")).toContainText("wrote a-v2");
     await expect(prov.locator(".memory-log-body")).not.toContainText("wrote a-v1");
     await expect(prov.locator(".memory-environment")).toContainText("pandas=2.2.0");
-    await expect(prov.locator(".memory-dependency.is-file")).toHaveText("raw-a-2.csv");
+    await expect(prov.getByRole("button", { name: /raw-a-2\.csv/u })).toHaveText("raw-a-2.csv v2");
 
     await dialog.getByRole("button", { name: "预览" }).click();
     await expect(dialog.locator(".data-table tbody")).toContainText("新值");

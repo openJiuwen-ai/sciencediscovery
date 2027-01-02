@@ -1517,6 +1517,8 @@ export const ZH = {
      *  代码、执行日志，以及当时的受管环境。 */
     artifactProvenance: {
       dependencies: "上游文件",
+      unknownSourceFile: "来源文件",
+      sourceFileUnavailable: "不可用（产物目录中没有对应版本）",
       code: "代码",
       downloadScript: "下载脚本",
       execution: "执行日志",

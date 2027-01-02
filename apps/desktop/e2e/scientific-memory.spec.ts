@@ -228,6 +228,15 @@ const TREND_OUTPUT = output("artifact-trend", 1, {
   versionId: "trend-version-1",
 });
 
+/** The uploaded source file an artifact was derived from; the API resolves a
+ *  graph source_file dependency to this catalog version. */
+const SOURCE_RAW_OUTPUT = output("source-raw", 1, {
+  kind: "dataset",
+  mediaType: "text/csv",
+  name: "raw.csv",
+  versionId: "source-version-1",
+});
+
 /** The cited artifact's own record of how it was made, as the 溯源 tab reads
  *  it: the file it was derived from, the code that wrote it, the execution log
  *  and the environment that run used. */
@@ -239,14 +248,9 @@ const INPUT_PROVENANCE: JsonRecord = {
     tool: "python",
   }],
   dependencies: [{
-    artifact: {
-      id: "source-raw",
-      kind: "dataset",
-      logicalName: "raw.csv",
-      name: "raw.csv",
-    },
+    artifact: SOURCE_RAW_OUTPUT.artifact,
     kind: "source_file",
-    version: { id: "source-version-1", version: 1 },
+    version: SOURCE_RAW_OUTPUT.version,
   }, {
     artifact: {
       id: "artifact-trend",
@@ -277,6 +281,21 @@ const INPUT_PROVENANCE: JsonRecord = {
   }],
   messages: [],
   review: [],
+  version: INPUT_OUTPUT.version,
+};
+
+/** The same provenance when the graph-mirrored source file has no matching
+ *  uploaded catalog version: the API keeps the row with an explicit reason. */
+const UNRESOLVED_SOURCE_PROVENANCE: JsonRecord = {
+  ...INPUT_PROVENANCE,
+  dependencies: [{
+    fileId: `source_file:session:${SESSION}:missing.csv`,
+    kind: "source_file",
+    mediaType: "text/csv",
+    name: "missing.csv",
+    path: "data/missing.csv",
+    unavailableReason: "source_file_not_in_catalog",
+  }, ...(INPUT_PROVENANCE.dependencies as JsonRecord[]).filter((dependency) => dependency.kind === "artifact")],
   version: INPUT_OUTPUT.version,
 };
 
@@ -480,10 +499,11 @@ test("a report's artifact chip opens the artifact itself, in a dialog over the r
   const mock = await installMockApi(page, {
     artifactContents: {
       "input-version-1": "样品,强度\nA,12.5\n",
+      "source-version-1": "raw,value\n1,2\n",
       "version-1": REPORT_BODY,
     },
     artifactProvenance: { "input-version-1": INPUT_PROVENANCE },
-    artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT] },
+    artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT, SOURCE_RAW_OUTPUT] },
     artifactVersions: { [`${SESSION}|artifact-input`]: [INPUT_OUTPUT.version] },
     memory: MEMORY,
     sessions: [makeSessionWithTranscript()],
@@ -538,7 +558,8 @@ test("a report's artifact chip opens the artifact itself, in a dialog over the r
   await dialog.getByRole("button", { name: "溯源" }).click();
   const provenance = dialog.locator(".memory-artifact-provenance");
   await expect(provenance).toBeVisible();
-  await expect(provenance.locator(".memory-dependency.is-file")).toHaveText("raw.csv");
+  const sourceFileDependency = provenance.locator("button.memory-dependency.is-file");
+  await expect(sourceFileDependency).toContainText("raw.csv");
   await expect(provenance.locator(".memory-code-body")).toContainText("pd.read_csv");
   await expect(provenance.getByRole("button", { name: "下载脚本" })).toBeVisible();
   await expect(provenance.locator(".memory-log-body")).toContainText("wrote previous.csv");
@@ -716,11 +737,12 @@ test("a 上游文件 link opens the dependency beside the dialog, not in place o
   const mock = await installMockApi(page, {
     artifactContents: {
       "input-version-1": "样品,强度\nA,12.5\n",
+      "source-version-1": "raw,value\n1,2\n",
       "trend-version-1": "月,值\n1,3\n",
       "version-1": REPORT_BODY,
     },
     artifactProvenance: { "input-version-1": INPUT_PROVENANCE },
-    artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT, TREND_OUTPUT] },
+    artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT, SOURCE_RAW_OUTPUT, TREND_OUTPUT] },
     artifactVersions: {
       [`${SESSION}|artifact-input`]: [INPUT_OUTPUT.version],
       [`${SESSION}|artifact-trend`]: [TREND_OUTPUT.version],
@@ -737,9 +759,15 @@ test("a 上游文件 link opens the dependency beside the dialog, not in place o
   await dialog.getByRole("button", { name: "溯源" }).click();
   const provenance = dialog.locator(".memory-artifact-provenance");
 
-  // A dependency that is itself an artifact is a link: an uploaded file is
-  // not, and stays plain text.
-  await expect(provenance.locator(".memory-dependency.is-file")).toHaveText("raw.csv");
+  // A resolved source_file dependency opens its exact uploaded catalog
+  // version beside the dialog, just like an upstream artifact dependency.
+  const sourceFileDependency = provenance.locator("button.memory-dependency.is-file");
+  await expect(sourceFileDependency).toContainText("raw.csv");
+  await sourceFileDependency.click();
+  await expect(panel.locator(".doc-tab.is-active .doc-tab-name")).toHaveText("raw.csv");
+  await expect(panel.locator(".data-table tbody")).toContainText("1");
+  expect(lastCall(mock, `/api/sessions/${SESSION}/artifact-versions/source-version-1/content`)).toBeDefined();
+  await expect(dialog.locator("h2")).toHaveText("previous.csv");
   await provenance.getByRole("button", { name: /trend\.csv/u }).click();
 
   // The dialog is still the document the link was pressed in: the question was
@@ -765,6 +793,41 @@ test("a 上游文件 link opens the dependency beside the dialog, not in place o
   await page.keyboard.press("Escape");
   await expect(page.locator(".artifact-dialog")).toHaveCount(0);
   await expect(panel.locator(".doc-tab.is-active .doc-tab-name")).toHaveText("trend.csv");
+});
+
+test("an unresolved source_file dependency stays a visible button with its explicit reason", async ({ page }) => {
+  await installMockApi(page, {
+    artifactContents: {
+      "input-version-1": "样品,强度\nA,12.5\n",
+      "version-1": REPORT_BODY,
+    },
+    artifactProvenance: { "input-version-1": UNRESOLVED_SOURCE_PROVENANCE },
+    artifactsBySession: { [SESSION]: [REPORT_OUTPUT, INPUT_OUTPUT] },
+    artifactVersions: { [`${SESSION}|artifact-input`]: [INPUT_OUTPUT.version] },
+    memory: MEMORY,
+    sessions: [makeSessionWithTranscript()],
+  });
+  await page.goto("/");
+  const panel = await openReport(page);
+  await panel.locator(".graph-chip").nth(1).click();
+  const dialog = page.locator(".artifact-dialog");
+  await expect(dialog.locator("h2")).toHaveText("previous.csv");
+  await dialog.getByRole("button", { name: "溯源" }).click();
+  const provenance = dialog.locator(".memory-artifact-provenance");
+
+  const missing = provenance.locator("button.memory-dependency.is-file.is-unavailable");
+  await expect(missing).toBeVisible();
+  await expect(missing).toContainText("missing.csv");
+  await expect(missing).toContainText("不可用（产物目录中没有对应版本）");
+  expect(await missing.evaluate((element) => element.tagName)).toBe("BUTTON");
+  await expect(missing).toHaveAttribute("aria-disabled", "true");
+  await expect(missing).toHaveAttribute("title", "不可用（产物目录中没有对应版本）");
+
+  // The unavailable row stays explanatory: pressing it does not pretend to open
+  // a version or replace what the dialog and panel already show.
+  await missing.dispatchEvent("click");
+  await expect(dialog.locator("h2")).toHaveText("previous.csv");
+  await expect(panel.locator(".doc-tab.is-active .doc-tab-name")).toHaveText("report.md");
 });
 
 test("the card names a rejected credential instead of blaming a timeout", async ({ page }) => {

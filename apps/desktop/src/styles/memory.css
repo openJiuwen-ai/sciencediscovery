@@ -496,6 +496,13 @@ button.memory-dependency:hover {
   background: var(--surface-sunk);
   color: var(--muted);
 }
+.memory-dependency.is-unavailable {
+  cursor: help;
+}
+.memory-dependency-unavailable {
+  color: var(--muted-light);
+  font-size: 10.5px;
+}
 .memory-dependency-version { color: var(--muted-light); font-variant-numeric: tabular-nums; }
 
 .memory-code,
