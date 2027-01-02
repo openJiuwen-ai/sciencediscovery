@@ -171,4 +171,4 @@ Ctrl-C 会按启动反序停止由 launcher 启动的服务。
 
 ## Runner SEA
 
-远端 Runner 使用自带 Node runtime 的 SEA 单文件。完整的自动部署、上传、校验与清理机制见[部署运行机制](deployment-runtime.md)。
+远端 Runner 使用自带 Node runtime 的 SEA 单文件。Windows 与 macOS 桌面安装包都随包附带 Linux x64/arm64 两个架构的 SEA（SEA 仅能在 Linux 构建，macOS 打包前需由 Linux 构建产物或 CI `runner-sea-*` artifact 供给到 `services/runner/dist/sea/`）。完整的自动部署、上传、校验与清理机制见[部署运行机制](deployment-runtime.md)。

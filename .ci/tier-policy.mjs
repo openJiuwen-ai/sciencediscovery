@@ -16,12 +16,15 @@ const distributionProfiles = ['pr', 'daily', 'release'];
 const desktopProfiles = ['daily', 'release'];
 const packageJobs = new Map([
   ['linux-windows', ['binary', 'windows-desktop']],
-  ['macos', ['macos-desktop']],
+  // #2940: the macOS payload ships the Linux Runner SEA like Windows does.
+  // The SEA is only built on Linux, so macos-desktop depends on the binary
+  // job and downloads its runner-sea-* artifacts.
+  ['macos', ['binary', 'macos-desktop']],
   // Same jobs as 'macos' but routes the macos-desktop job into the signed +
   // notarized mode (SD_MAC_SIGN=1, Developer ID + notary via repo secrets).
   // Opt-in dispatch profiles: the signed chain adds ~35-45 min of codesign +
   // notarization on a 10x-rate macOS runner, so it is never the default.
-  ['macos-signed', ['macos-desktop']],
+  ['macos-signed', ['binary', 'macos-desktop']],
   // 'all' covers every target and routes macOS through the signed + notarized
   // mode, so one dispatch produces distributable installers. This requires the
   // SD_MAC_* repo secrets, otherwise the macOS job fails its preflight.

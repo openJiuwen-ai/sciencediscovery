@@ -160,4 +160,4 @@ Ctrl-C stops launcher-managed services in reverse startup order.
 
 ## Runner SEA
 
-Remote Runner deployment uses a SEA single file with its own Node runtime. See [Deployment runtime internals](deployment-runtime.md) for upload, verification, lifecycle, and cleanup behavior.
+Remote Runner deployment uses a SEA single file with its own Node runtime. Both the Windows and macOS desktop installers ship the Linux x64/arm64 SEA artifacts (the SEA is Linux-built; a macOS build needs them staged under `services/runner/dist/sea/` from a Linux build or the CI `runner-sea-*` artifacts). See [Deployment runtime internals](deployment-runtime.md) for upload, verification, lifecycle, and cleanup behavior.

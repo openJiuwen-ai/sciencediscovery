@@ -1362,17 +1362,17 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Stage Runner SEA for the Windows desktop package
+      - name: Stage Runner SEA for the desktop packages
         run: |
-          mkdir -p "dist/windows-runner-sea/linux-${{ matrix.sea_dir }}"
+          mkdir -p "dist/runner-sea/linux-${{ matrix.sea_dir }}"
           cp -a "services/runner/dist/sea/linux-${{ matrix.sea_dir }}/." \
-            "dist/windows-runner-sea/linux-${{ matrix.sea_dir }}/"
+            "dist/runner-sea/linux-${{ matrix.sea_dir }}/"
 
-      - name: Upload Runner SEA for the Windows desktop package
+      - name: Upload Runner SEA for the desktop packages
         uses: actions/upload-artifact@v4
         with:
-          name: windows-runner-sea-${{ matrix.sea_dir }}
-          path: dist/windows-runner-sea
+          name: runner-sea-${{ matrix.sea_dir }}
+          path: dist/runner-sea
           if-no-files-found: error
           retention-days: 7
 
@@ -1666,7 +1666,7 @@ jobs:
       - name: Download Linux Runner SEA assets
         uses: actions/download-artifact@v4
         with:
-          pattern: windows-runner-sea-*
+          pattern: runner-sea-*
           path: services/runner/dist/sea
           merge-multiple: true
 
@@ -2222,7 +2222,7 @@ jobs:
 
   macos-desktop:
     name: macOS desktop installer (arm64)
-    needs: [policy, l1]
+    needs: [policy, l1, binary]
     if: ${{ needs.policy.outputs.macos_desktop == 'true' }}
     runs-on: macos-15
     # Measured shape of the signed chain (runs 48252302465, 47790056039,
@@ -2281,6 +2281,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      # #2940: the macOS payload ships the Linux Runner SEA like Windows does;
+      # it can only be built on Linux, so reuse the binary job's artifacts.
+      - name: Download Linux Runner SEA assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: runner-sea-*
+          path: services/runner/dist/sea
+          merge-multiple: true
+
+      # download-artifact does not preserve Unix file modes, so the ELF Runner
+      # binaries land as 0644 while build-mac.sh step 3e requires -x on both
+      # architectures. Restore the executable bit before the build runs.
+      - name: Restore Runner SEA executable bits
+        run: |
+          chmod +x \
+            services/runner/dist/sea/linux-x64/sciencediscovery-runner \
+            services/runner/dist/sea/linux-arm64/sciencediscovery-runner
 
       - uses: pnpm/action-setup@v4
 

@@ -43,7 +43,7 @@ pnpm runner:binary
 services/runner/dist/sea/
 ```
 
-这些文件随产品发布，不提交到源码仓。
+这些文件随产品发布，不提交到源码仓。Windows 与 macOS 桌面安装包同样包含这两个架构的 Runner SEA（远端 Linux 主机部署依赖它们）；SEA 只能在 Linux 上构建，macOS 本机无法执行 `pnpm runner:binary`，因此 macOS 打包前需先在 Linux 上生成（或从 CI `binary` 任务上传的 `runner-sea-*` artifact 下载）并放到 `services/runner/dist/sea/`，`build-mac.sh` 会在组装前校验并随载荷打入安装包。
 
 连接远端时：
 

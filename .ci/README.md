@@ -159,8 +159,12 @@ also support `sign-macos`. The reusable CI workflow accepts the `macos-signed`
 input for `daily` and `release`, and uses the target selection for `package`.
 See the [signed macOS release instructions](../application/scripts/README-signed-release.md).
 
-The Windows NSIS job waits for both Linux Runner SEA artifacts and requires
-them during backend assembly. It uses uv 0.13.7 and the Windows x64 CPython
+Both desktop installer jobs (Windows NSIS and macOS) wait for the `binary`
+job's two Linux Runner SEA artifacts (`runner-sea-x64` / `runner-sea-arm64`)
+and require them during backend assembly — the SEA is Linux-built, and both
+desktop payloads ship it for remote Linux Runner deployment (#2940). The
+macOS `package` targets therefore include `binary` alongside `macos-desktop`;
+the Windows job uses uv 0.13.7 and the Windows x64 CPython
 archive and checksum in [windows-packaging-python.json](windows-packaging-python.json).
 Packaging normalizes shipped venv launchers to the bundled interpreter and
 checks the staged `python/BUILD`. Look for `windows-desktop-diagnostics-<sha>`

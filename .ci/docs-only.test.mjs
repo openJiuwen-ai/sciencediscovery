@@ -358,11 +358,12 @@ test('package policy selects the coupled installers, macOS, or all without test 
   const cases = [
     [undefined, ['binary', 'windows-desktop']],
     ['linux-windows', ['binary', 'windows-desktop']],
-    ['macos', ['macos-desktop']],
+    ['macos', ['binary', 'macos-desktop']],
     // Same job set as 'macos'; 'macos-signed' and 'all' set the signed flag
     // that the workflow reads, not the gate (gate semantics are identical —
-    // only the job's mode differs).
-    ['macos-signed', ['macos-desktop']],
+    // only the job's mode differs). The binary job supplies the Linux-built
+    // Runner SEA the macOS payload ships (#2940).
+    ['macos-signed', ['binary', 'macos-desktop']],
     ['all', ['binary', 'windows-desktop', 'macos-desktop']],
   ];
   for (const event of ['workflow_dispatch', 'push']) {
@@ -396,14 +397,16 @@ test('package policy selects the coupled installers, macOS, or all without test 
   }
 });
 
-test('failed Linux binary blocks Windows while macOS can finish in package/all', () => {
+test('a failed Linux binary blocks both desktop installers in package/all (#2940)', () => {
   const needs = selection('workflow_dispatch', null, {
     profile: 'package', packagePlatform: 'all', failures: { binary: 'failure' },
   });
   assert.equal(needs['windows-desktop'].result, 'skipped');
-  assert.equal(needs['macos-desktop'].result, 'success');
+  assert.equal(needs['macos-desktop'].result, 'skipped');
   assert.equal(needs['merge-gate'].result, 'success', 'the aggregate still runs');
-  assert.deepEqual(gate('package', needs), ['binary: failure', 'windows-desktop: skipped']);
+  assert.deepEqual(gate('package', needs), [
+    'binary: failure', 'windows-desktop: skipped', 'macos-desktop: skipped',
+  ]);
 });
 
 test('Desktop browser coverage uses the same affected specs for the PR and merge candidate', () => {
