@@ -604,6 +604,31 @@ async function removeTestRoot(root: string): Promise<void> {
   await rm(root, { force: true, maxRetries: 10, recursive: true, retryDelay: 100 });
 }
 
+async function startEvolveSidecar(context: TestContext): Promise<{ url: string; internalToken: string }> {
+  const sidecar = createHttpServer((request, response) => {
+    request.resume();
+    if (request.method === "GET" && request.url === "/health") {
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "healthy" }));
+      return;
+    }
+    if (request.method === "POST" && /^\/runs\/readiness-[^/]+\/stop$/.test(request.url ?? "")
+        && request.headers.authorization === "Bearer evolve-test-token") {
+      response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ stopped: false }));
+      return;
+    }
+    response.writeHead(404).end();
+  });
+  await new Promise<void>(done => sidecar.listen(0, "127.0.0.1", done));
+  context.after(() => new Promise<void>(done => {
+    sidecar.close(() => done());
+    sidecar.closeAllConnections();
+  }));
+  return {
+    url: `http://127.0.0.1:${(sidecar.address() as AddressInfo).port}`,
+    internalToken: "evolve-test-token",
+  };
+}
+
 async function startTestApi(
   context: TestContext,
   dataDir: string,
@@ -1622,6 +1647,60 @@ test("Evolve draft validates task and model, and records usable and unusable moc
     assert.equal(record.sessionId, configured);
     assert.equal(record.totalTokens, 20);
   }
+});
+
+test("Evolve draft classifies non-JSON, malformed, and oversized provider responses as 502 without usage", async (context) => {
+  const root = resolve(process.cwd(), ".tmp", `evolve-draft-invalid-${randomUUID()}`);
+  context.after(() => removeTestRoot(root));
+  const evolve = await startEvolveSidecar(context);
+  const { origin } = await startTestApi(context, root, undefined, {
+    evolve: { url: evolve.url, internalToken: evolve.internalToken },
+  });
+  const headers = { ...authorization, "content-type": "application/json" };
+  const project = await jsonRequest<CreateProjectResponse>(`${origin}/api/projects`, {
+    method: "POST", headers, body: JSON.stringify({ name: "Evolve invalid draft test" }),
+  });
+  assert.equal(project.response.status, 201);
+  let calls = 0;
+  const provider = createHttpServer((request, response) => {
+    request.resume();
+    calls++;
+    if (calls === 1) {
+      response.writeHead(200, { "content-type": "text/plain" }).end("not a JSON completion");
+      return;
+    }
+    if (calls === 2) {
+      response.writeHead(200, { "content-type": "application/json" }).end('{"choices":');
+      return;
+    }
+    response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
+      choices: [{ message: { role: "assistant", content: "x".repeat(300 * 1024) } }],
+    }));
+  });
+  await new Promise<void>(done => provider.listen(0, "127.0.0.1", done));
+  context.after(() => new Promise<void>(done => {
+    provider.close(() => done());
+    provider.closeAllConnections();
+  }));
+  const baseUrl = `http://127.0.0.1:${(provider.address() as AddressInfo).port}/v1`;
+  const model = await createTestModel(origin, { baseUrl, apiVariant: "openai", name: "Invalid draft mock model" });
+  const session = await jsonRequest<Session>(`${origin}/api/projects/${project.body.id}/sessions`, {
+    method: "POST", headers, body: JSON.stringify({ title: "Tune policy", modelId: model.id }),
+  });
+  assert.equal(session.response.status, 201, JSON.stringify(session.body));
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await fetch(`${origin}/api/sessions/${session.body.id}/evolve/draft`, {
+      method: "POST", headers, body: JSON.stringify({ task: "Tune policy" }),
+    });
+    const body = await response.json() as ApiError;
+    assert.equal(response.status, 502, JSON.stringify(body));
+    assert.equal(body.code, "model_response_invalid");
+    assert.match(body.error, /model provider returned an invalid response/i);
+  }
+  assert.equal(calls, 3);
+  const usage = await jsonRequest<SessionUsageSummary>(`${origin}/api/sessions/${session.body.id}/usage`, { headers });
+  assert.equal(usage.response.status, 200);
+  assert.deepEqual(usage.body.invocations, []);
 });
 
 test("authenticated proxy REST returns complete settings URLs and manages MCP policies", async (context) => {
