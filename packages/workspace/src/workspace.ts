@@ -3526,13 +3526,16 @@ export function createSubagentTools(options: Pick<WorkspaceToolOptions, "runSuba
         const analysisHandoff = options.analysisPreflightEnabled ? analysisTaskHandoff(subagent) : undefined;
         const summary = { ...await summarizeSubagentResult(subagent, options.saveSubagentResult), artifacts,
           ...(analysisHandoff ? { analysis_handoff: analysisHandoff } : {}),
-          ...(subagent.handoff?.workspaceId ? { workspace_id: subagent.handoff.workspaceId } : {}),
+          ...(subagent.handoff?.workspaceId ? {
+            workspace_id: subagent.handoff.workspaceId,
+            workspace_scope: "child-private, not a transfer source",
+          } : {}),
           ...(subagent.handoff?.sourceSnapshots?.length ? { input_snapshots: subagent.handoff.sourceSnapshots.map(source => ({
             subagent_id: source.subagentId, snapshot_id: source.snapshot.digest, paths: source.paths,
             ...(source.checkpointId ? { checkpoint_id: source.checkpointId } : {}),
             ...(source.snapshotFromTaskId ? { snapshot_from_task_id: source.snapshotFromTaskId } : {}),
           })) } : {}),
-          artifact_read_hint: `Use ${projectArtifactReadTool} with artifact_id and version. Child workspace paths are not parent-local paths.` };
+          artifact_read_hint: `Use ${projectArtifactReadTool} with artifact_id and version, or input_snapshots for retained files. Child workspace paths are not parent-local paths; workspace_id is child-private and not a workspace_transfer source.` };
         return { content: [{ type: "text", text: JSON.stringify(summary) }], details: { subagent, summary } };
       },
       isConcurrencySafe: () => true,
