@@ -28,6 +28,12 @@ import { fileURLToPath } from "node:url";
 import { _electron as electron, errors, expect, type ElectronApplication, type Page, type TestInfo } from "@playwright/test";
 
 import type { ModelProfile } from "../../packages/schema/src/index.ts";
+import {
+  FIRST_RUN_MODEL_PROBE_MAX_ATTEMPTS,
+  FIRST_RUN_MODEL_PROBE_RETRY_DELAY_MS,
+  shouldRetryFirstRunModelProbe,
+  type FirstRunModelProbeVerdict,
+} from "./first-run-model-probe.ts";
 import { healthUrlForPorts, portsForEpoch, uiUrlForPorts, type StackPorts } from "../src/ports.ts";
 import { portAvailability, portOccupant } from "../../scripts/lib/stack-platform.mjs";
 
@@ -864,8 +870,8 @@ export async function configureModelThroughFirstRunUi(
       && /^\/api\/projects\/[^/]+\/sessions$/.test(new URL(response.url()).pathname),
   { timeout: 90_000 }).catch(() => undefined);
 
-  let verdict: { ok?: boolean; category?: string; providerStatus?: number } = {};
-  for (let attempt = 0; attempt < 6; attempt += 1) {
+  let verdict: FirstRunModelProbeVerdict = {};
+  for (let attempt = 0; attempt < FIRST_RUN_MODEL_PROBE_MAX_ATTEMPTS; attempt += 1) {
     const probe = win.waitForResponse(response => {
       const path = new URL(response.url()).pathname;
       return response.request().method() === "POST"
@@ -873,12 +879,10 @@ export async function configureModelThroughFirstRunUi(
     }, { timeout: 90_000 });
     const [connection] = await Promise.all([probe, win.getByRole("button", { name: "测试并继续" }).click()]);
     expect(connection.ok(), `First-run model probe returned HTTP ${connection.status()}`).toBe(true);
-    verdict = await connection.json() as { ok?: boolean; category?: string; providerStatus?: number };
+    verdict = await connection.json() as FirstRunModelProbeVerdict;
     if (verdict.ok) break;
-    const transient = (verdict.category === "provider_error" && [429, 502, 503, 504].includes(Number(verdict.providerStatus)))
-      || verdict.category === "network" || verdict.category === "timeout";
-    if (!transient || attempt === 5) break;
-    await win.waitForTimeout(5_000);
+    if (!shouldRetryFirstRunModelProbe(verdict, attempt)) break;
+    await win.waitForTimeout(FIRST_RUN_MODEL_PROBE_RETRY_DELAY_MS);
   }
   expect(verdict.ok, `First-run model probe: ${verdict.category ?? "unknown"} (provider HTTP ${verdict.providerStatus ?? "n/a"})`)
     .toBe(true);
