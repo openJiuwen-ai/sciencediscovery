@@ -1177,11 +1177,13 @@ export const AssistantTurns = memo(function AssistantTurns({
    *  panel they open in. Absent in a transcript with no workspace. */
   workspaceMedia?: WorkspaceMedia;
   /** The artifacts this turn wrote, already selected per run (#1252). The
-   *  strip is only drawn once the run is terminal. */
+   *  strip is only drawn once the run is terminal; declared artifacts also
+   *  suppress the fallback file list on a cleanly completed turn (#2951). */
   artifacts?: TurnArtifacts;
   /** The files this turn wrote that its artifact cards do not show, already
-   *  selected per run (#1797). Like the strip, only listed once the run is
-   *  terminal. */
+   *  selected per run (#1797). The fallback list is only drawn once the run is
+   *  terminal and either the run did not complete cleanly or the turn declared
+   *  no artifacts (#2951). */
   files?: readonly TurnFile[];
   /** Open one of those files in the right panel, where the workspace's files
    *  are read. Absent where the transcript is read-only. */
@@ -1219,12 +1221,16 @@ export const AssistantTurns = memo(function AssistantTurns({
   // With no streamed response there is no slot to detach from the fold.
   const showFinal = finalBody !== undefined && answer === undefined;
   const live = !run.terminal;
-  // The turn's files are listed once it has ended, the same moment as its
-  // artifact cards, and ahead of them: what the turn wrote comes before what it
-  // chose to hand over. It is passed to the status line because a stopped run
-  // names its files between the word that says it stopped and the listing of
-  // the whole workspace.
-  const written = run.terminal
+  // The turn's files are a fallback shown once it has ended: a cleanly
+  // completed turn that already declared artifacts shows only its artifact
+  // cards (#2951). Completed turns with no declared artifacts and every
+  // non-clean terminal run — failed, cancelled, interrupted, status-less, or
+  // completed with an error — keep the list. It is passed to the status line
+  // because a stopped run names its files between the word that says it
+  // stopped and the listing of the whole workspace.
+  const declaredArtifacts = artifacts !== undefined && artifacts.visible.length + artifacts.hidden > 0;
+  const cleanlyCompleted = run.status === "completed" && run.error === undefined;
+  const written = run.terminal && (!cleanlyCompleted || !declaredArtifacts)
     ? (
         <TurnFilesCard
           files={files}

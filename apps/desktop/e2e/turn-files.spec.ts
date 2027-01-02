@@ -1,9 +1,9 @@
 /**
  * E2E-META
- * Purpose: Exercise the Desktop turn file list against the deterministic API fixture.
+ * Purpose: Exercise the Desktop fallback turn file list and declared artifact cards against the deterministic API fixture.
  * Steps:
- *   1. Open a Session whose finished runs wrote files; one declared artifacts, one failed, one delegated a child.
- *   2. Assert a finished turn lists the files it wrote, before/after its artifact cards, without a heading.
+ *   1. Open a Session whose finished runs wrote files; one cleanly completed run declared artifacts, one cleanly completed run declared none, one failed, and one delegated a child.
+ *   2. Assert the declared completed turn hides its fallback file list and keeps its artifact cards, while the undeclared completed turn lists its files without a heading.
  *   3. Assert the failed run's file is named between the failure and the workspace listing.
  *   4. Assert a child agent's file is not listed under the turn that delegated it.
  *   5. Assert a row opens the run's change to the file in the right panel, and a binary change says so.
@@ -38,6 +38,7 @@ import { CREATED_AT, installMockApi, makeSession, TOKEN, TOKEN_STORAGE_KEY } fro
 
 const SESSION = "session-1";
 const DONE = "run-pillars";
+const UNDECLARED = "run-undeclared";
 const FAILED = "run-retry";
 const DELEGATED = "run-delegated";
 const ref = { hash: "a".repeat(64), size: 96 };
@@ -99,7 +100,7 @@ test.beforeEach(async ({ page }) => {
   );
 });
 
-test("a finished turn names the files it wrote, in the session workspace", async ({ page }) => {
+test("a finished turn falls back to its file list only when needed", async ({ page }) => {
   const session = makeSession({
     title: "支柱",
     messages: [
@@ -108,6 +109,8 @@ test("a finished turn names the files it wrote, in the session workspace", async
       { content: "prompt-run-retry", createdAt: CREATED_AT, id: "user-2", role: "user" },
       { content: "prompt-run-delegated", createdAt: CREATED_AT, id: "user-3", role: "user" },
       { content: "另存了一份说明。", createdAt: CREATED_AT, id: "assistant-3", role: "assistant" },
+      { content: "prompt-run-undeclared", createdAt: CREATED_AT, id: "user-4", role: "user" },
+      { content: "补充分析已写入工作区。", createdAt: CREATED_AT, id: "assistant-4", role: "assistant" },
     ],
   });
   await installMockApi(page, {
@@ -121,6 +124,11 @@ test("a finished turn names the files it wrote, in the session workspace", async
           ...execution("exec-pillars", DONE, [
             "report.md", "figures/pillars.svg", "gen_pillars.py", "data/metrics.json",
             "__pycache__/gen_pillars.cpython-312.pyc",
+          ]),
+        },
+        {
+          ...execution("exec-undeclared", UNDECLARED, [
+            "gen_pillars.py", "data/metrics.json", "__pycache__/gen_pillars.cpython-312.pyc",
           ]),
           lineChanges: {
             "data/metrics.json": { added: 4, deleted: 1 },
@@ -170,6 +178,13 @@ test("a finished turn names the files it wrote, in the session workspace", async
           { delta: "另存了一份说明。", responseId: "response-3", turn: 1, type: "assistant.delta" },
           { files: FILES, message: { id: "assistant-3", role: "assistant", content: "另存了一份说明。", createdAt: CREATED_AT }, type: "run.completed" },
         ]),
+        replay(runOf(UNDECLARED, "user-4", "completed", "assistant-4"), [
+          { run: { ...runOf(UNDECLARED, "user-4", "running"), status: "running" }, type: "run.queued" },
+          { model: { name: "Qwen Max" }, runId: UNDECLARED, settings: {}, type: "run.started" },
+          { responseId: "response-4", turn: 1, type: "assistant.response.started" },
+          { delta: "补充分析已写入工作区。", responseId: "response-4", turn: 1, type: "assistant.delta" },
+          { files: FILES, message: { id: "assistant-4", role: "assistant", content: "补充分析已写入工作区。", createdAt: CREATED_AT }, type: "run.completed" },
+        ]),
       ],
     },
     sessions: [session],
@@ -184,7 +199,7 @@ test("a finished turn names the files it wrote, in the session workspace", async
   await page.route(`**/api/sessions/${SESSION}/file?*`, route => route.fulfill({
     body: SVG, contentType: "image/svg+xml", status: 200,
   }));
-  await page.route(`**/api/sessions/${SESSION}/runs/${DONE}/file-diff?*`, route => route.fulfill({
+  await page.route(`**/api/sessions/${SESSION}/runs/${UNDECLARED}/file-diff?*`, route => route.fulfill({
     body: JSON.stringify({
       added: 2, before: true, deleted: 2, kind: "text", path: "gen_pillars.py",
       hunks: [{
@@ -218,26 +233,29 @@ test("a finished turn names the files it wrote, in the session workspace", async
     .locator(".side-session").filter({ hasText: session.title }).click();
   await expect(page.locator("#composer-textarea")).toBeEnabled();
 
-  // One list per turn that wrote files: the completed one, the failed one, and
-  // the turn whose own execution wrote a note. The child's file is not listed.
+  // The cleanly completed turn that declared artifacts shows only its artifact
+  // cards; its supporting files stay hidden. One fallback list remains per
+  // turn that needs it: the undeclared completed one, the failed one, and the
+  // turn whose own execution wrote a note. The child's file is not listed.
   const lists = page.locator(".turn-files");
   await expect(lists).toHaveCount(3);
+  await expect(page.locator(".turn-files .turn-file-row")).toHaveCount(2);
   await expect(page.getByText("sub/notes.md")).toHaveCount(0);
-
-  // The completed turn names its two undeclared files above the artifact cards,
-  // which carry the model's descriptions and no heading.
-  const declared = lists.first();
-  await expect(declared).toContainText("已编辑 2 个文件");
-  await expect(declared).toContainText("data/metrics.json");
-  await expect(declared).toContainText("gen_pillars.py");
-  // A file the run only generated a cache for is not the reader's file.
-  await expect(declared).not.toContainText("__pycache__");
-  // The counts the server reported, per row and summed in the heading.
-  await expect(declared).toContainText("+120");
-  await expect(declared).toContainText("+4");
-  await expect(declared).toContainText("−1");
-  await expect(page.locator(".turn-artifacts-title")).toHaveCount(0);
+  await expect(page.locator(".turn-artifacts")).toBeVisible();
   await expect(page.locator(".turn-artifacts")).toContainText("五大架构竞争力支柱架构图");
+  await expect(page.locator(".turn-artifacts-title")).toHaveCount(0);
+
+  // The undeclared completed turn names its two files without a heading, and
+  // carries the counts the server reported per row and summed in the heading.
+  const undeclared = lists.filter({ hasText: "已编辑 2 个文件" });
+  await expect(undeclared).toHaveCount(1);
+  await expect(undeclared).toContainText("data/metrics.json");
+  await expect(undeclared).toContainText("gen_pillars.py");
+  // A file the run only generated a cache for is not the reader's file.
+  await expect(undeclared).not.toContainText("__pycache__");
+  await expect(undeclared).toContainText("+120");
+  await expect(undeclared).toContainText("+4");
+  await expect(undeclared).toContainText("−1");
 
   // The failed run's file is named between the failure and the workspace
   // listing, and its row opens the file in the right panel.
@@ -247,19 +265,18 @@ test("a finished turn names the files it wrote, in the session workspace", async
   await expect(failed).toHaveCount(1);
   const failure = page.locator(".run-failure").first();
   await failure.scrollIntoViewIfNeeded();
-  const order = await page.evaluate(() => {
-    const lists = [...document.querySelectorAll(".turn-files")];
-    const top = (node: Element) => node.getBoundingClientRect().top;
+  const order = await failed.evaluate((node) => {
+    const top = (element: Element) => element.getBoundingClientRect().top;
     return {
       error: top(document.querySelector(".run-failure")!),
-      list: top(lists[1]!),
+      list: top(node),
       workspace: top(document.querySelector(".stopped-files")!),
     };
   });
   expect(order.error).toBeLessThan(order.list);
   expect(order.list).toBeLessThan(order.workspace);
   // A row opens what the run did to the file: the comparison, not the file.
-  await page.locator(".turn-files button.turn-file-row").filter({ hasText: "gen_pillars.py" }).click();
+  await undeclared.locator("button.turn-file-row").filter({ hasText: "gen_pillars.py" }).click();
   const diff = page.locator(".file-diff");
   await expect(diff).toBeVisible();
   await expect(diff).toContainText("@@ -1,3 +1,3 @@");

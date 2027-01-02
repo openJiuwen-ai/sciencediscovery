@@ -587,8 +587,8 @@
 /* What one turn produced (#1252). The strip spans the transcript column rather
    than the answer's text column: these are the turn's files, not a paragraph
    under its answer, and an indent left a gap that read as a missing column.
-   The cards keep their heading-free look, since the file list above them says
-   what the turn wrote.
+   The cards keep their heading-free look, since the fallback-only file list
+   above them (when shown) says what the turn wrote.
 
    Cards, two to a line, not full-width rows: a row per file reads as a table of
    contents and pushes the next answer down the page. The `min(100%, 320px)`

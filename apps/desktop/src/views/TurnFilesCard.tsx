@@ -77,14 +77,20 @@ function totals(files: readonly TurnFile[]): ReactNode {
 }
 
 /**
- * The files a turn wrote, listed under the answer once the run has ended
- * (#1797).
+ * The fallback files a turn wrote, listed once the run has ended (#1797).
  *
- * A turn's artifact cards show what the model declared. This is the rest: the
- * scripts, the intermediate outputs, and — when the model declared nothing — the
- * result itself. The list is read off the run's execution records rather than
- * off anything the model said, so it is there after a run that failed before it
- * declared an artifact, and after one that never tried.
+ * The transcript draws this only when the terminal run did not complete
+ * cleanly or declared no artifacts (#2951): a cleanly completed turn with
+ * declared artifacts shows its artifact cards instead, while failed, cancelled,
+ * interrupted, status-less and completed-with-error runs keep this list even
+ * when they already have partial artifacts.
+ *
+ * A turn's artifact cards show what the model declared. This is the fallback:
+ * the scripts, the intermediate outputs, and — when the model declared nothing —
+ * the result itself. The list is read off the run's execution records rather
+ * than off anything the model said, so it is there after a run that failed
+ * before it declared an artifact, after one that never tried, and after one
+ * that stopped with only part of its deliverables declared.
  *
  * One file is a single row that names it. Several are a heading with the count
  * and one row per file, the first four shown and the rest behind an expander:
