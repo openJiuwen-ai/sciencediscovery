@@ -313,6 +313,85 @@ test("Edit after creation opens the selected saved record", async () => {
   await act(async () => renderer.unmount());
 });
 
+for (const outcome of ["authorized", "denied", "cancelled", "unmounted"] as const) {
+  test(`OAuth details survive slow source reads until consent is ${outcome}`, async (context) => {
+    context.mock.timers.enable({ apis: ["setInterval"] });
+    const sources = Promise.withResolvers<void>();
+    const latePoll = Promise.withResolvers<void>();
+    const base = fakeClient();
+    let state = "required";
+    let error: string | undefined;
+    let reads = 0;
+    let sourceReads = 0;
+    let delayPoll = false;
+    const api = Object.assign(Object.create(null), base, {
+      request: async (path: string, init?: { body?: string; method?: string }) => {
+        if (path.endsWith("/oauth/start")) state = "authorizing";
+        if (path.endsWith("/oauth/cancel")) state = "required";
+        if (path === "/api/mcp/sources" && ++sourceReads > 1) await sources.promise;
+        if (path === "/api/mcp/servers") {
+          reads += 1;
+          const authorization = { state, error };
+          if (delayPoll) {
+            delayPoll = false;
+            await latePoll.promise;
+          }
+          return [server({ authorization, transport: "http", authMode: "oauth", url: "https://provider.test/mcp" })];
+        }
+        return base.request(path, init);
+      },
+    }) as ApiClient;
+    const renderer = await mount(api);
+    const tick = () => act(async () => { context.mock.timers.tick(1_500); await flush(); });
+    const links = () => renderer.root.findAllByType("a").filter(node => node.props.href === "https://provider.test/authorize");
+    let mounted = true;
+    try {
+      await openDetails(renderer);
+      await act(async () => { button(renderer.root, t.authorize).props.onClick(); });
+      await tick();
+      await tick();
+      assert.equal(text(renderer.root.findByProps({ className: "mcp-authorization" })).includes(t.authorizing), true);
+      assert.equal(links().length, 1);
+      assert.equal(button(renderer.root, t.authorize).props.disabled, true);
+      assert.equal(button(renderer.root, t.cancelAuthorization).props.disabled, false);
+      assert.equal(sourceReads, 2, "consent polls do not restart the pending page load");
+
+      if (outcome === "cancelled" || outcome === "unmounted") {
+        delayPoll = true;
+        state = "authorized";
+        await tick();
+        if (outcome === "cancelled") {
+          await act(async () => { button(renderer.root, t.cancelAuthorization).props.onClick(); });
+        } else {
+          await act(async () => renderer.unmount());
+          mounted = false;
+        }
+        await act(async () => { latePoll.resolve(); });
+      } else {
+        state = outcome === "authorized" ? "authorized" : "required";
+        if (outcome === "denied") error = "Consent denied";
+        await tick();
+        assert.equal(links().length, 0);
+        assert.ok(text(renderer.root).includes(outcome === "authorized" ? t.authorized : "Consent denied"));
+      }
+      await act(async () => { sources.resolve(); });
+      if (mounted) {
+        assert.equal(links().length, 0);
+        assert.equal(button(renderer.root, t.authorize).props.disabled, false);
+        assert.ok(text(renderer.root).includes(outcome === "authorized" ? t.authorized : t.unauthorized));
+      }
+      const stopped = reads;
+      await tick();
+      assert.equal(reads, stopped);
+      assert.equal(base.calls.filter(call => call.path.endsWith("/test")).length, outcome === "authorized" ? 1 : 0);
+    } finally {
+      sources.resolve();
+      latePoll.resolve();
+      if (mounted) await act(async () => renderer.unmount());
+    }
+  });
+}
+
 test("a row waiting on its consent page is re-read until the grant lands, then tested and unlocked", async () => {
   // The fake list answers `authorizing` until the third read, as the route does
   // once the provider callback has run.
